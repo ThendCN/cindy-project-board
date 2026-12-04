@@ -200,6 +200,72 @@ test('总览摘要：统计未完成 / 已完成待办，不是 Git 仓库时 gi
   assert.deepEqual(await call('project/summary', { dir }), { openTodos: 2, doneTodos: 1, candidates: 0, git: null });
 });
 
+test('导出 Markdown：标题、可选的项目介绍、待办按完成状态分组并保留原分组、资料最新在前', async () => {
+  const dir = await project({
+    '.cindy/project.md': '# 看板\n\n一句话定位。\n\n## 技术栈\n\n```sh\n# 注释不算标题\n```\n',
+    '.cindy/todos.md': '# 待办清单\n\n- [ ] 没分组的\n\n## 工程\n- [ ] 补测试\n- [x] 写文档\n\n## 设计\n- [x] 画图标\n',
+    '.cindy/project-knowledge/notes.md': '## 2026-12-01 10:00 #aaaaaa\n\n旧的一条\n\n## 2026-12-02 11:00 #bbbbbb\n\n## 资料里的标题\n新的一条\n',
+  });
+  const { name, content } = await call('project/export', { dir, title: '看板/v2', lang: 'zh-CN', intro: true });
+  const date = /> 导出于 (\d{4}-\d{2}-\d{2})/.exec(content)[1];
+  assert.equal(name, `看板-v2-${date}.md`); // 文件名去掉路径分隔符
+  assert.equal(content, `# 看板/v2
+
+> 导出于 ${date}
+
+## 项目介绍
+
+一句话定位。
+
+### 技术栈
+
+\`\`\`sh
+# 注释不算标题
+\`\`\`
+
+## 待办
+
+### 未完成
+
+- [ ] 没分组的
+
+#### 工程
+
+- [ ] 补测试
+
+### 已完成
+
+#### 工程
+
+- [x] 写文档
+
+#### 设计
+
+- [x] 画图标
+
+## 收集的资料
+
+### 2026-12-02 11:00
+
+##### 资料里的标题
+新的一条
+
+### 2026-12-01 10:00
+
+旧的一条
+`);
+});
+
+test('导出：不要介绍时不带介绍；没有待办和资料时写「无」；未知语言回退英文', async () => {
+  const dir = await project({ '.cindy/project.md': '# 介绍\n\n内容\n' });
+  const zh = await call('project/export', { dir, title: '空项目', lang: 'zh-CN', intro: false });
+  assert.doesNotMatch(zh.content, /项目介绍|内容/);
+  assert.match(zh.content, /## 待办\n\n### 未完成\n\n无\n\n### 已完成\n\n无\n\n## 收集的资料\n\n无\n$/);
+  const en = await call('project/export', { dir, lang: 'xx', intro: true });
+  assert.match(en.content, new RegExp(`^# ${path.basename(dir)}\n\n> Exported on `));
+  assert.match(en.content, /## Project introduction\n\n内容\n\n## To-dos/);
+});
+
 test('项目简介：只取 project.md 开头一段并合并空白，没有文件时为 null', async () => {
   const dir = await project({ '.cindy/project.md': `# 标题\n\n**定位**：${'长'.repeat(500)}` });
   const { intro } = await call('project/brief', { dir });

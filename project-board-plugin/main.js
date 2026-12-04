@@ -103,6 +103,7 @@ const OPS = {
   uploadAbort: (args) => node('project/upload-abort', args),
   fileUrl: (args) => node('project/file-url', args),
   openFile: (args) => node('project/open-file', args),
+  exportProject: (args) => node('project/export', args),
   writeDoc: (args) => node('project/write-doc', args),
   addEntry: (args) => node('project/add-entry', args),
   acceptCandidate: (args) => node('project/accept-candidate', args),

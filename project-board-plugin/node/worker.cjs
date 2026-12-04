@@ -460,6 +460,78 @@ async function snapshot({ dir }) {
   };
 }
 
+// ---------- 导出：把一个项目的待办和资料整理成一份 Markdown ----------
+const EXPORT = {
+  'zh-CN': { exported: '导出于 {d}', intro: '项目介绍', todos: '待办', open: '未完成', done: '已完成', notes: '收集的资料', none: '无' },
+  'zh-TW': { exported: '匯出於 {d}', intro: '專案介紹', todos: '待辦', open: '未完成', done: '已完成', notes: '收集的資料', none: '無' },
+  ja: { exported: '{d} にエクスポート', intro: 'プロジェクト紹介', todos: 'ToDo', open: '未完了', done: '完了', notes: '集めたメモ', none: 'なし' },
+  ko: { exported: '{d} 내보냄', intro: '프로젝트 소개', todos: '할 일', open: '미완료', done: '완료', notes: '모은 자료', none: '없음' },
+  es: { exported: 'Exportado el {d}', intro: 'Presentación del proyecto', todos: 'Pendientes', open: 'Por hacer', done: 'Hechos', notes: 'Notas recopiladas', none: 'Ninguno' },
+  fr: { exported: 'Exporté le {d}', intro: 'Présentation du projet', todos: 'Tâches', open: 'À faire', done: 'Terminées', notes: 'Notes recueillies', none: 'Aucune' },
+  de: { exported: 'Exportiert am {d}', intro: 'Projektbeschreibung', todos: 'To-dos', open: 'Offen', done: 'Erledigt', notes: 'Gesammelte Notizen', none: 'Keine' },
+  'pt-BR': { exported: 'Exportado em {d}', intro: 'Apresentação do projeto', todos: 'Pendências', open: 'Abertas', done: 'Concluídas', notes: 'Notas coletadas', none: 'Nenhuma' },
+  'pt-PT': { exported: 'Exportado em {d}', intro: 'Apresentação do projeto', todos: 'Tarefas pendentes', open: 'Por fazer', done: 'Concluídas', notes: 'Notas recolhidas', none: 'Nenhuma' },
+  en: { exported: 'Exported on {d}', intro: 'Project introduction', todos: 'To-dos', open: 'Open', done: 'Done', notes: 'Collected notes', none: 'None' },
+};
+
+/** 标题整体降级，嵌进导出文件后不和外层的标题抢层级；代码块里的 # 不动。 */
+function demote(markdown, by) {
+  let fenced = false;
+  return markdown.split(/\r?\n/).map((line) => {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    if (fenced) return line;
+    return line.replace(/^(#{1,6})(?=\s)/, (marks) => '#'.repeat(Math.min(6, marks.length + by)));
+  }).join('\n');
+}
+
+const localDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** 导出：标题、可选的项目介绍、待办按完成状态分组（保留原来的分组）、收集的资料（最新在前）。 */
+async function exportProject({ dir, title, lang, intro }) {
+  const L = EXPORT[lang] || EXPORT.en;
+  const name = typeof title === 'string' && title.trim() ? title.trim().slice(0, 200) : path.basename(dir);
+  const date = localDate(new Date());
+  const out = [`# ${name}`, '', `> ${L.exported.replace('{d}', date)}`, ''];
+
+  const introDoc = intro ? await readDoc(dir, DOCS.intro) : null;
+  if (introDoc?.content.trim()) {
+    // 介绍开头的一级标题就是项目名，和导出文件的标题重复，去掉。
+    const lines = introDoc.content.split(/\r?\n/);
+    const first = lines.findIndex((line) => line.trim());
+    if (first >= 0 && isDocTitle(lines, first)) lines.splice(first, 1);
+    out.push(`## ${L.intro}`, '', demote(lines.join('\n'), 1).trim(), '');
+  }
+
+  const todosDoc = await readDoc(dir, DOCS.todos);
+  const todos = todosDoc ? parseTodos(todosDoc.content) : [];
+  out.push(`## ${L.todos}`, '');
+  for (const [heading, done] of [[L.open, false], [L.done, true]]) {
+    const items = todos.filter((t) => t.done === done);
+    out.push(`### ${heading}`, '');
+    if (!items.length) out.push(L.none, '');
+    let group = '';
+    let list = [];
+    const flush = () => { if (list.length) out.push(...list, ''); list = []; };
+    for (const t of items) {
+      if (t.group !== group) {
+        flush();
+        group = t.group;
+        if (group) out.push(`#### ${group}`, '');
+      }
+      list.push(`- [${done ? 'x' : ' '}] ${t.text}`);
+    }
+    flush();
+  }
+
+  const notesDoc = await readDoc(dir, DOCS.notes);
+  const notes = notesDoc ? parseNotes(notesDoc.content) : [];
+  out.push(`## ${L.notes}`, '');
+  if (!notes.length) out.push(L.none, '');
+  for (const note of notes) out.push(`### ${note.at}`, '', demote(note.text, 3), '');
+
+  return { name: `${name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '-')}-${date}.md`, content: out.join('\n') };
+}
+
 // 先写临时文件再改名：AI 同时读这个文件时不会读到写了一半的内容。
 async function writeAtomic(file, content) {
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -768,6 +840,7 @@ const METHODS = {
   'project/upload-abort': uploadAbort,
   'project/file-url': fileUrl,
   'project/open-file': openFile,
+  'project/export': exportProject,
   'project/add-entry': serialized(addEntry),
   'project/propose-knowledge': serialized(proposeKnowledge),
   'project/accept-candidate': serialized(acceptCandidate),

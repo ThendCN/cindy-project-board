@@ -956,6 +956,63 @@ function editDoc(id, content) {
   area.setSelectionRange(0, 0);
 }
 
+// ---------- 导出：把当前项目的待办和资料整理成一份 Markdown，保存到用户选的位置 ----------
+async function openExport() {
+  const dir = current.id;
+  const hasIntro = Boolean(snap?.docs.intro?.content.trim());
+  const box = h('input');
+  box.type = 'checkbox';
+  box.checked = hasIntro;
+  box.disabled = !hasIntro;
+  const option = h('label', 'export-opt');
+  option.append(box, h('span', '', S.export.intro));
+  const preview = h('div', 'md scroll');
+  const body = h('div');
+  body.append(option, preview);
+  let file = null;
+  const save = todoButton(S.export.save, () => saveExport(file), 'primary');
+  const refresh = async () => {
+    save.disabled = true;
+    try {
+      file = await call('exportProject', { dir, title: current.label, lang, intro: box.checked });
+      preview.innerHTML = markdown(file.content);
+      save.disabled = false;
+    } catch (err) {
+      preview.replaceChildren(text(fmt(S.failed, { m: err.message })));
+    }
+  };
+  box.addEventListener('change', refresh);
+  showViewer(fmt(S.export.title, { p: current.label }), body, [closeButton(), save]);
+  await refresh();
+}
+
+// 能弹「另存为」就让用户选位置；嵌入页里不让弹（或旧版内核没有这个接口）时退回下载。
+async function saveExport(file) {
+  const blob = new Blob([file.content], { type: 'text/markdown;charset=utf-8' });
+  if (typeof window.showSaveFilePicker === 'function') {
+    try {
+      const handle = await window.showSaveFilePicker({ suggestedName: file.name, types: [{ description: 'Markdown', accept: { 'text/markdown': ['.md'] } }] });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      $('viewer').close();
+      toast(fmt(S.export.saved, { f: handle.name }));
+      return;
+    } catch (err) {
+      if (err.name === 'AbortError') return; // 用户在选择窗口里点了取消
+    }
+  }
+  const a = h('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = file.name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  $('viewer').close();
+  toast(fmt(S.export.downloaded, { f: file.name }));
+}
+
 function openAsk(next) {
   ask = next;
   $('ask-title').textContent = next.heading;
@@ -1497,6 +1554,7 @@ function switchTo(id) {
     current = projects.find((p) => p.id === id);
   }
   remember(id);
+  $('export').hidden = view === 'all';
   $('title').textContent = view === 'all' ? S.allProjects : current.label;
   renderRail();
   return load();
@@ -1554,6 +1612,8 @@ async function init() {
     if (files.length && current) uploadFiles(files);
   });
   $('intro-edit').addEventListener('click', startIntroEdit);
+  $('export').textContent = S.export.button;
+  $('export').addEventListener('click', () => { if (current && snap) openExport(); });
   $('todo-select').addEventListener('click', toggleSelecting);
   $('todo-select-task').addEventListener('click', askForSelected);
   $('refresh').addEventListener('click', () => load());

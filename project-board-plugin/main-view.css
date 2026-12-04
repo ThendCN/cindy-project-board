@@ -144,7 +144,8 @@ dialog.wide { width: min(880px, 94vw); }
 .scroll { max-height: 60vh; overflow: auto; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px; max-width: 90vw; box-shadow: 0 4px 16px rgba(0,0,0,.12); }
-
+/* 导出 */
+.export-opt { display: flex; gap: 6px; align-items: center; font-size: 12px; margin-bottom: 8px; }
 /* 待办旁的任务状态 */
 .link-chip { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; font-size: 11px; line-height: 20px; color: var(--muted); background: transparent; }
 .link-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
