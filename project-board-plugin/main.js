@@ -121,6 +121,12 @@ const OPS = {
   tunnelInvite: ({ dir }) => tunnel('tunnel/invite', { dir }),
   tunnelLogin,
   openUrl: ({ url }) => tunnel('tunnel/open-url', { url }),
+  // 端口登记在隧道进程里（和隧道设置同一个本机目录）；读登记随 tunnelList 一起交回。
+  allocatePort: async (args) => {
+    await requireProject(args.dir);
+    return tunnel('ports/allocate', args);
+  },
+  releasePort: ({ dir, name }) => tunnel('ports/release', { dir, name }),
 };
 
 function codeError(code, message) {
@@ -216,6 +222,7 @@ const TOOL_ERRORS = {
   UNKNOWN_PROJECT: 'This project is not registered in Cindy. Call list_projects and use one of the returned ids.',
   ITEM_NOT_FOUND: 'The item was not found, or more than one item matches. Nothing was changed. Check the to-do list or notes before retrying.',
   INVALID_ITEM: 'Pass the item object returned by add_todo or add_note, or {kind:"todo", text}.',
+  PORT_TAKEN: 'That port is already reserved by another project. Nothing was changed. Omit port to get a free one.',
 };
 
 // 写入前重读项目列表：项目刚从 Cindy 移除时不能再写。
@@ -249,6 +256,14 @@ const TOOLS = {
     else if (item?.kind === 'note') await write('project/remove-note', project, { id: item.id });
     else throw codeError('INVALID_ITEM');
     return { project, removed: true };
+  },
+  // 宿主没有「创建项目」的事件，插件没法在建项目时分端口；由 AI 在需要固定端口时主动来申请。
+  async allocate_port({ project, name, port }) {
+    await listProjects();
+    await requireProject(project);
+    const result = await tunnel('ports/allocate', { dir: project, name, port });
+    if (!result.existing) channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+    return { project, name: result.name, port: result.port, existing: result.existing, listening: result.listening, ports: result.ports };
   },
   async propose_knowledge({ project, kind, file, text, replaces, evidence }) {
     const { id } = await write('project/propose-knowledge', project, { kind, file, text, replaces, evidence });

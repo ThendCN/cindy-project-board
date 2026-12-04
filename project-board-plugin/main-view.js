@@ -809,6 +809,7 @@ function render() {
     renderCandidates();
     renderLibrary();
     renderFiles();
+    renderPorts();
     renderShare();
     renderGit();
   });
@@ -1086,6 +1087,7 @@ let shareBusy = false;
 let cfLoginUrl = null;
 
 const tunnelOf = (dir) => share?.tunnels?.find((t) => t.dir === dir);
+const portsOf = (dir) => share?.ports?.[dir] || [];
 const isPublic = (dir) => tunnelOf(dir)?.state === 'online';
 
 async function loadShare(withTools) {
@@ -1099,7 +1101,10 @@ async function loadShare(withTools) {
     shareTools = await call('tunnelTools').catch(() => shareTools);
   }
   renderRail();
-  if (view === 'project' && snap) renderShare();
+  if (view === 'project' && snap) {
+    renderPorts();
+    renderShare();
+  }
 }
 
 function h(tag, className, text) {
@@ -1199,10 +1204,13 @@ function defaultMode() {
 function renderShareForm(body) {
   const saved = share.projects?.[current.id] || {};
   shareDraft ||= {
-    mode: TOOL_OF[saved.mode] ? saved.mode : defaultMode(), port: saved.port ? String(saved.port) : '',
+    // 上次公开过的端口优先；没有就用这个项目分配的第一个端口
+    mode: TOOL_OF[saved.mode] ? saved.mode : defaultMode(), port: String(saved.port || portsOf(current.id)[0]?.port || ''),
     hostname: saved.hostname || '',
   };
   const d = shareDraft;
+  // 表单建好之后才分配的端口（在端口卡片里或 AI 申请的）也补进空着的端口栏
+  if (!d.port && portsOf(current.id)[0]) d.port = String(portsOf(current.id)[0].port);
   const tool = TOOL_OF[d.mode];
   const info = shareTools[tool];
   const form = h('div', 'share-form');
@@ -1232,6 +1240,16 @@ function renderShareForm(body) {
     start.disabled = shareBusy || !ok;
   };
   form.append(shareField(S.share.port, draftInput('port', { type: 'number', placeholder: '5173', onInput: ready })));
+  const assigned = portsOf(current.id);
+  if (assigned.length) {
+    // 项目分配了几个端口时点一下切换
+    const chips = h('div', 'share-acts');
+    chips.append(h('span', 'meta', S.share.assigned), ...assigned.map((p) => todoButton(`${p.name} ${p.port}`, () => {
+      d.port = String(p.port);
+      renderShare(true);
+    }, String(p.port) === d.port ? 'small' : 'ghost small')));
+    form.append(chips);
+  }
 
   if (d.mode === 'cloudflare') renderCloudflare(form, ready);
   if (d.mode === 'tailscale') {
@@ -1319,6 +1337,48 @@ async function startShare(mode) {
 async function stopShare() {
   try {
     await call('tunnelStop', { dir: current.id });
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+  }
+  await loadShare(false);
+}
+
+// ---------- 端口：给项目登记不冲突的本地端口，登记在这台电脑上（node/tunnel.cjs 的 ports.json） ----------
+function renderPorts() {
+  const list = portsOf(current.id);
+  $('port-count').textContent = list.length ? String(list.length) : '';
+  $('port-list').replaceChildren(...list.map((p) => {
+    const li = h('li');
+    const name = h('div', 'name', p.name);
+    name.append(h('small', '', `localhost:${p.port}`));
+    li.append(name, todoButton(S.ports.release, () => releasePort(p), 'ghost danger'));
+    return li;
+  }));
+  if (!list.length) $('port-list').replaceChildren(h('li', 'empty', S.ports.empty));
+}
+
+async function allocatePort(event) {
+  event.preventDefault();
+  const name = $('port-name').value.trim();
+  const port = $('port-number').value.trim();
+  if (!name || !current) return;
+  const projectName = (dir) => projects.find((p) => p.id === dir)?.label || dir;
+  try {
+    const res = await call('allocatePort', { dir: current.id, name, port: port ? Number(port) : undefined });
+    $('port-name').value = '';
+    $('port-number').value = '';
+    toast([fmt(res.existing ? S.ports.existing : S.ports.allocated, res), res.listening ? fmt(S.ports.listening, res) : ''].filter(Boolean).join(' '));
+  } catch (err) {
+    const message = S.ports.errors[err.code];
+    toast(message ? fmt(message, { port, p: projectName(err.message) }) : fmt(S.failed, { m: err.message }));
+  }
+  await loadShare(false);
+}
+
+async function releasePort(p) {
+  try {
+    await call('releasePort', { dir: current.id, name: p.name });
+    toast(fmt(S.ports.released, p));
   } catch (err) {
     toast(fmt(S.failed, { m: err.message }));
   }
@@ -1602,6 +1662,11 @@ async function init() {
   $('todo-add').addEventListener('submit', addTodo);
   $('note-new').placeholder = S.noteNew;
   $('note-add').addEventListener('submit', addNote);
+  $('port-name').placeholder = S.ports.namePh;
+  $('port-number').placeholder = S.ports.portPh;
+  $('port-allocate').textContent = S.ports.allocate;
+  $('port-hint').textContent = S.ports.hint;
+  $('port-add').addEventListener('submit', allocatePort);
   $('intro-more').addEventListener('click', () => { introOpen = !introOpen; fitIntro(); });
   // 关掉弹窗时清空内容，停止 iframe 里还在播放的音视频。
   $('viewer').addEventListener('close', () => $('viewer-body').replaceChildren());

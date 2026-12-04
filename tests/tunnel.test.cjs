@@ -224,3 +224,63 @@ test('本地端口上没有服务时不公开，直接报 LOCAL_DOWN', async () 
   assert.equal(res.error.message, 'LOCAL_DOWN');
   assert.deepEqual((await call('tunnel/list', {})).tunnels, []);
 });
+
+// ---------- 端口分配 ----------
+const P1 = path.join(os.tmpdir(), 'project-board-ports-a'); // 只当项目标识用
+const P2 = path.join(os.tmpdir(), 'project-board-ports-b');
+const P3 = path.join(os.tmpdir(), 'project-board-ports-c');
+
+async function occupy(port) {
+  const server = net.createServer();
+  // 端口已被本机别的程序占着也行：同样算「正在监听」
+  await new Promise((resolve) => server.once('error', resolve).listen(port, '127.0.0.1', resolve));
+  return server;
+}
+
+test('端口分配：自动挑的端口避开其他项目已登记的和本机正在监听的；同一用途重复申请交回原端口', async () => {
+  const web = await call('ports/allocate', { dir: P1, name: 'web' });
+  assert.equal(web.existing, false);
+  assert.ok(web.port >= 4100 && web.port <= 9999);
+  const busy = await occupy(web.port + 1);
+  try {
+    const api = await call('ports/allocate', { dir: P1, name: ' api ' });
+    assert.equal(api.name, 'api');
+    assert.ok(api.port > web.port + 1, `got ${api.port}`);
+    assert.deepEqual(api.ports, [{ name: 'web', port: web.port }, { name: 'api', port: api.port }]);
+    // 别的项目自动分配也不会拿到这两个
+    const other = await call('ports/allocate', { dir: P2, name: 'web' });
+    assert.ok(![web.port, web.port + 1, api.port].includes(other.port));
+
+    const again = await call('ports/allocate', { dir: P1, name: 'web', port: 1234 });
+    assert.deepEqual([again.port, again.existing], [web.port, true]);
+
+    // 指定端口：登记给别的项目的拒绝，并说出是哪个项目；正在监听的照给，但标出来
+    await assert.rejects(call('ports/allocate', { dir: P2, name: 'api', port: web.port }), new RegExp(`^Error: PORT_TAKEN: ${P1}$`));
+    const listening = await call('ports/allocate', { dir: P2, name: 'dev', port: web.port + 1 });
+    assert.deepEqual([listening.port, listening.listening], [web.port + 1, true]);
+  } finally {
+    busy.close();
+  }
+
+  const { ports } = await call('tunnel/list', {});
+  assert.deepEqual(ports[P1].map((p) => p.name), ['web', 'api']);
+  assert.deepEqual(ports[P2].map((p) => p.name), ['web', 'dev']);
+  const stat = await fs.stat(path.join(tmp, 'state', 'ports.json'));
+  assert.equal(stat.mode & 0o777, 0o600); // 只许本人读写
+
+  // 释放后别的项目才能指定它
+  assert.deepEqual((await call('ports/release', { dir: P1, name: 'web' })).ports.map((p) => p.name), ['api']);
+  assert.equal((await call('ports/allocate', { dir: P3, name: 'web', port: web.port })).port, web.port);
+});
+
+test('端口分配：同时到达的申请依次处理，不会分到同一个端口；用途名和端口不合法时拒绝且不登记', async () => {
+  const dirs = [1, 2, 3, 4].map((n) => path.join(os.tmpdir(), `project-board-ports-race-${n}`));
+  const got = await Promise.all(dirs.map((dir) => call('ports/allocate', { dir, name: 'web' })));
+  assert.equal(new Set(got.map((r) => r.port)).size, 4);
+
+  await assert.rejects(call('ports/allocate', { dir: P3, name: '  ' }), /BAD_NAME/);
+  await assert.rejects(call('ports/allocate', { dir: P3, name: 'x'.repeat(31) }), /BAD_NAME/);
+  await assert.rejects(call('ports/allocate', { dir: P3, name: 'api', port: 70000 }), /BAD_PORT/);
+  await assert.rejects(call('ports/allocate', { name: 'api' }), /absolute path/);
+  assert.deepEqual((await call('tunnel/list', {})).ports[P3].map((p) => p.name), ['web']); // 上一个测试留下的那一个，没多出来
+});

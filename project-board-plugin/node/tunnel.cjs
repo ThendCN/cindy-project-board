@@ -605,6 +605,7 @@ async function list() {
     tunnels: [...tunnels.values()].map(publicTunnel),
     loggingIn: Boolean(login),
     projects: settings.projects || {},
+    ports: await readPorts(), // 端口登记随隧道状态一起交给看板，公开访问表单据此预填
   };
 }
 
@@ -659,7 +660,79 @@ function openUrl({ url }) {
   });
 }
 
+// ---------- 端口分配：给每个项目登记不冲突的本地端口（一个项目可以有多个，各带用途名） ----------
+// 登记表和隧道设置一样放在本机配置目录，不随 git 提交：冲不冲突只对这台电脑有意义，
+// 别人电脑上的项目和正在运行的程序都不一样。所有项目的登记放在一个文件里，一次读完就能查重。
+const PORTS_FILE = path.join(STATE, 'ports.json');
+// 自动分配从 4100 往上挑：低于各系统的临时端口段（Linux 32768 起，macOS / Windows 49152 起）。
+const AUTO_FIRST = 4100;
+const AUTO_LAST = 9999;
+// 浏览器拒绝访问的端口（Chrome / Firefox 的受限列表里落在上面范围内的），分给网页服务也打不开。
+const UNSAFE_PORTS = new Set([4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697]);
+
+const readPorts = async () => (await readJson(PORTS_FILE, {})).projects || {};
+const writePorts = (projects) => writePrivate(PORTS_FILE, JSON.stringify({ projects }, null, 2) + '\n');
+
+// 分配要先读整张表再写回，同时来的两个请求排队，免得分到同一个端口。
+let portQueue = Promise.resolve();
+function queued(fn) {
+  return (params) => {
+    const run = portQueue.then(() => fn(params));
+    portQueue = run.catch(() => {});
+    return run;
+  };
+}
+
+function portName(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!/^[^\x00-\x1f]{1,30}$/.test(name)) throw codeError('BAD_NAME', 'name must be 1-30 characters');
+  return name;
+}
+
+/**
+ * 给项目的一个用途分配端口。这个用途已有端口时原样交回（existing）。
+ * 指定 port：只要没登记给别的项目就给它，正在监听也给（多半是项目自己的服务在跑），交回 listening 让调用方提醒。
+ * 不指定：从 AUTO_FIRST 往上找第一个没被任何项目登记、本机也没有程序在监听的端口。
+ */
+async function allocatePort({ dir, name, port }) {
+  const label = portName(name);
+  const projects = await readPorts();
+  const own = projects[dir] || [];
+  const existing = own.find((p) => p.name === label);
+  if (existing) return { ...existing, existing: true, listening: false, ports: own };
+  const ownerOf = (n) => Object.keys(projects).find((d) => projects[d].some((p) => p.port === n));
+  let chosen = null;
+  let listening = false;
+  if (port !== undefined && port !== null && port !== '') {
+    chosen = Number(port);
+    if (!Number.isInteger(chosen) || chosen < 1 || chosen > 65535) throw codeError('BAD_PORT');
+    const owner = ownerOf(chosen);
+    if (owner) throw codeError('PORT_TAKEN', owner);
+    listening = Boolean(await localAddress(chosen));
+  } else {
+    for (let n = AUTO_FIRST; n <= AUTO_LAST && chosen === null; n++) {
+      if (!UNSAFE_PORTS.has(n) && !ownerOf(n) && !(await localAddress(n))) chosen = n;
+    }
+    if (chosen === null) throw codeError('NO_FREE_PORT');
+  }
+  const entry = { name: label, port: chosen };
+  projects[dir] = [...own, entry];
+  await writePorts(projects);
+  return { ...entry, existing: false, listening, ports: projects[dir] };
+}
+
+async function releasePort({ dir, name }) {
+  const projects = await readPorts();
+  const rest = (projects[dir] || []).filter((p) => p.name !== name);
+  if (rest.length) projects[dir] = rest;
+  else delete projects[dir];
+  await writePorts(projects);
+  return { ok: true, ports: rest };
+}
+
 const METHODS = {
+  'ports/allocate': queued(allocatePort),
+  'ports/release': queued(releasePort),
   'tunnel/tools': detectTools,
   'tunnel/list': list,
   'tunnel/start': start,
@@ -668,7 +741,7 @@ const METHODS = {
   'tunnel/cloudflare-login': cloudflareLogin,
   'tunnel/open-url': openUrl,
 };
-const NEEDS_DIR = new Set(['tunnel/start', 'tunnel/stop', 'tunnel/invite']);
+const NEEDS_DIR = new Set(['tunnel/start', 'tunnel/stop', 'tunnel/invite', 'ports/allocate', 'ports/release']);
 
 // 宿主停进程时先发 SIGTERM（关 stdin），给 2 秒收尾：把隧道程序一起关掉，不留在后台继续对外开放。
 function shutdown() {

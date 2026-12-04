@@ -57,6 +57,12 @@
           <ul id="file-list" class="file-list"></ul>
         </details>
       </section>
+      <section class="card ports">
+        <div class="card-head"><h2><span data-t="portsTitle"></span> <span id="port-count" class="count"></span></h2></div>
+        <form id="port-add" class="todo-add"><input id="port-name" maxlength="30"><input id="port-number" class="port-number" type="number" min="1" max="65535"><button id="port-allocate"></button></form>
+        <ul id="port-list" class="file-list"></ul>
+        <p id="port-hint" class="meta"></p>
+      </section>
       <section class="card share">
         <div class="card-head"><h2><span data-t="shareTitle"></span> <span id="share-state" class="count"></span></h2></div>
         <div id="share-body"></div>

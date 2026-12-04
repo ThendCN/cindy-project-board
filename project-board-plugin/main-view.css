@@ -167,7 +167,9 @@ dialog.wide { width: min(880px, 94vw); }
 .pc-badge.running { color: var(--accent); border-color: currentColor; }
 .pc-badge.done { color: var(--success-fg, #22a35a); border-color: currentColor; }
 .pc-badge.muted { color: var(--muted); }
-
+/* 端口 */
+.todo-add input.port-number { flex: 0 1 12em; }
+.ports .meta { margin: 6px 0 0; }
 
 /* 公开访问 */
 .share-form { display: flex; flex-direction: column; gap: 8px; }
