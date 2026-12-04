@@ -595,3 +595,37 @@ test('撤销 worktree：干净的连分支一起删；有改动的拒绝，不�
 
   await assert.rejects(call('project/remove-worktree', { dir, name: '../../a.txt' }), /invalid worktree name/);
 });
+
+test('全文搜索：不区分大小写、多个词都要出现，覆盖待办、资料和知识库 Markdown 文档', async () => {
+  const dir = await project({
+    '.cindy/todos.md': '# 待办\n\n## 工程\n- [ ] 支持 Search 搜索框\n- [x] search 结果跳转\n- [ ] 无关的待办\n',
+    '.cindy/project-knowledge/notes.md': '## 2026-12-01 10:00 #aaaaaa\n\n第一条：关于 search 的想法\n\n## 2026-12-02 11:00 #bbbbbb\n\n第二条，和别的有关\n',
+    '.cindy/project-knowledge/architecture.md': `# 架构\n\n${'很长的前文。'.repeat(20)}全文 SEARCH 只做关键词匹配。${'后文。'.repeat(60)}`,
+    '.cindy/project-knowledge/data.json': '{"search": true}',
+  });
+  const { hits, more } = await call('project/search', { dir, query: '  SEARCH  ' });
+  assert.equal(more, false);
+  assert.deepEqual(hits.map((h) => h.kind), ['todo', 'todo', 'note', 'doc']); // 不搜 json 等非 Markdown 文件
+  assert.deepEqual(hits[0], { kind: 'todo', text: '支持 Search 搜索框', done: false, group: '工程' });
+  assert.equal(hits[1].done, true);
+  assert.deepEqual(hits[2], { kind: 'note', id: '2026-12-01 10:00 #aaaaaa', at: '2026-12-01 10:00', snippet: '第一条：关于 search 的想法' });
+  assert.equal(hits[3].name, 'architecture.md');
+  assert.equal(hits[3].title, '架构');
+  // 长文档只交回命中处附近一段
+  assert.match(hits[3].snippet, /^….*全文 SEARCH 只做关键词匹配。.*…$/);
+  assert.ok(hits[3].snippet.length < 200);
+
+  // 多个词：都出现才算
+  assert.deepEqual((await call('project/search', { dir, query: 'search 跳转' })).hits.map((h) => h.text), ['search 结果跳转']);
+  assert.deepEqual((await call('project/search', { dir, query: 'search 不存在的词' })).hits, []);
+});
+
+test('全文搜索：结果过多时截断并标出；空搜索词被拒绝；没有资料的项目返回空', async () => {
+  const many = Array.from({ length: 120 }, (_, i) => `- [ ] 条目 ${i}`).join('\n');
+  const dir = await project({ '.cindy/todos.md': many });
+  const res = await call('project/search', { dir, query: '条目' });
+  assert.equal(res.hits.length, 100);
+  assert.equal(res.more, true);
+  await assert.rejects(call('project/search', { dir, query: '   ' }), /query/);
+  assert.deepEqual(await call('project/search', { dir: await project(), query: '任何' }), { hits: [], more: false });
+});

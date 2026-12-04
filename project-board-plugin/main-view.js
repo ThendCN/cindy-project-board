@@ -328,6 +328,7 @@ function renderTodos() {
       }
       const row = document.createElement('div');
       row.className = `todo${t.done ? ' done' : ''}`;
+      row.dataset.todo = t.text;
       const label = document.createElement('label');
       const box = document.createElement('input');
       box.type = 'checkbox';
@@ -484,6 +485,7 @@ function renderLibrary() {
   const item = (note) => {
     const div = document.createElement('div');
     div.className = 'note';
+    div.dataset.note = note.id;
     const head = document.createElement('div');
     head.className = 'note-head';
     const at = document.createElement('span');
@@ -1397,6 +1399,89 @@ function projectCard(row) {
   return card;
 }
 
+// ---------- 全文搜索：跨所有项目搜待办、收集的资料和知识文档 ----------
+let searchSeq = 0; // 只显示最后一次搜索的结果
+
+async function runSearch() {
+  const query = $('search').value.trim();
+  const seq = ++searchSeq;
+  document.body.classList.toggle('searching', Boolean(query));
+  const box = $('search-results');
+  box.hidden = !query;
+  if (!query) return;
+  box.replaceChildren(h('p', 'empty', S.search.searching));
+  let results;
+  try {
+    ({ results } = await call('search', { query }));
+  } catch (err) {
+    if (seq === searchSeq) box.replaceChildren(h('p', 'empty', fmt(S.failed, { m: err.message })));
+    return;
+  }
+  if (seq !== searchSeq) return;
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const total = results.reduce((n, r) => n + r.hits.length, 0);
+  box.replaceChildren(h('p', 'meta', total ? fmt(S.search.count, { n: total }) : fmt(S.search.empty, { q: query })));
+  for (const { project, hits, more } of results) {
+    const section = h('section', 'card');
+    section.append(h('h2', '', `${project.label} `), ...hits.map((hit) => hitItem(project, hit, terms)));
+    section.firstChild.append(h('span', 'count', String(hits.length)));
+    if (more) section.append(h('p', 'meta', fmt(S.search.more, { n: hits.length })));
+    box.append(section);
+  }
+}
+
+function hitItem(project, hit, terms) {
+  const b = h('button', 'hit');
+  b.type = 'button';
+  const kind = hit.kind === 'todo' && hit.done ? 'done' : hit.kind;
+  const text = h('span', 'hit-text');
+  text.append(highlight(hit.kind === 'todo' ? hit.text : hit.snippet, terms));
+  const where = hit.kind === 'todo' ? hit.group : hit.kind === 'note' ? hit.at : [hit.name, hit.title].filter(Boolean).join(' · ');
+  if (where) text.append(' ', h('small', '', where));
+  b.append(h('span', 'pc-badge', S.search.kinds[kind]), text);
+  b.addEventListener('click', () => openHit(project.id, hit));
+  return b;
+}
+
+/** 把命中的词包进 <mark>；按原文位置切，不经 innerHTML。 */
+function highlight(value, terms) {
+  const lower = value.toLowerCase();
+  const marks = [];
+  for (const term of terms) {
+    for (let at = lower.indexOf(term); at >= 0; at = lower.indexOf(term, at + term.length)) marks.push([at, at + term.length]);
+  }
+  marks.sort((a, b) => a[0] - b[0]);
+  const frag = document.createDocumentFragment();
+  let pos = 0;
+  for (const [start, end] of marks) {
+    if (end <= pos) continue;
+    frag.append(value.slice(pos, Math.max(pos, start)), h('mark', '', value.slice(Math.max(pos, start), end)));
+    pos = end;
+  }
+  frag.append(value.slice(pos));
+  return frag;
+}
+
+/** 点结果：退出搜索，切到那个项目，再定位到那一条（展开所在的折叠区、滚过去闪一下）；文档直接打开查看。 */
+async function openHit(dir, hit) {
+  $('search').value = '';
+  runSearch();
+  await switchTo(dir);
+  if (current?.id !== dir || !snap) return;
+  if (hit.kind === 'doc') {
+    const file = snap.knowledge.find((f) => f.name === hit.name);
+    if (file) viewFile(file);
+    return;
+  }
+  const el = [...document.querySelectorAll(hit.kind === 'todo' ? '[data-todo]' : '[data-note]')]
+    .find((node) => (hit.kind === 'todo' ? node.dataset.todo === hit.text : node.dataset.note === hit.id));
+  if (!el) return;
+  for (let d = el.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  el.scrollIntoView({ block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 2000);
+}
+
 // ---------- 切换项目 / 刷新 ----------
 function switchTo(id) {
   $('project').value = id;
@@ -1414,7 +1499,7 @@ function switchTo(id) {
   remember(id);
   $('title').textContent = view === 'all' ? S.allProjects : current.label;
   renderRail();
-  load();
+  return load();
 }
 
 // 正在改待办文字时不自动重绘，免得冲掉输入框（项目介绍编辑中由 renderIntro 自己跳过）。
@@ -1472,6 +1557,18 @@ async function init() {
   $('todo-select').addEventListener('click', toggleSelecting);
   $('todo-select-task').addEventListener('click', askForSelected);
   $('refresh').addEventListener('click', () => load());
+  $('search').placeholder = S.search.placeholder;
+  let searchTimer = null;
+  $('search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(runSearch, 300);
+  });
+  $('search').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      $('search').value = '';
+      runSearch();
+    }
+  });
   $('share-confirm-check').addEventListener('change', () => { $('share-confirm-ok').disabled = !$('share-confirm-check').checked; });
 
   try {

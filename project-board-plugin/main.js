@@ -71,6 +71,16 @@ async function tasks({ dir }) {
   return (await cindy.observe.projectTasks({ project: dir })).tasks;
 }
 
+// 全文搜索：逐个项目让工作进程现读现比（单插件的在途 Node 请求有上限，不并发）。只交回有命中的项目。
+async function search({ query }) {
+  const results = [];
+  for (const { id, label } of await listProjects()) {
+    const { hits, more } = await node('project/search', { dir: id, query });
+    if (hits.length) results.push({ project: { id, label }, hits, more });
+  }
+  return { results };
+}
+
 async function askAi({ dir, title, text, requestKey }) {
   await requireProject(dir);
   return cindy.targets.send({ target: { kind: 'project', id: dir }, requestKey, title, text });
@@ -80,6 +90,7 @@ const OPS = {
   projects: () => listProjects(),
   snapshot: ({ dir }) => node('project/snapshot', { dir }),
   summary: ({ dir }) => node('project/summary', { dir }),
+  search,
   updateTodo: (args) => node('project/update-todo', args),
   addTodo: (args) => node('project/add-todo', args),
   addNote: (args) => node('project/add-note', args),

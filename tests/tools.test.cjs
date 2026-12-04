@@ -23,6 +23,9 @@ const events = []; // main.js 发给主视图的事件
 let hostMessage;
 
 class FakeChannel {
+  constructor() {
+    FakeChannel.instance = this;
+  }
   postMessage(message) {
     events.push(message);
   }
@@ -65,6 +68,13 @@ function tool(name, args) {
     results.set(callId, resolve);
     hostMessage({ type: 'tool-call', callId, tool: name, args });
   });
+}
+
+/** 模拟主视图经 BroadcastChannel 发一个请求，返回 main.js 的回执。 */
+async function op(name, args) {
+  const reqId = `req-${nextId++}`;
+  await FakeChannel.instance.onmessage({ data: { type: 'req', reqId, op: name, args } });
+  return events.find((e) => e.type === 'res' && e.reqId === reqId);
 }
 
 async function project(label, files = {}) {
@@ -213,4 +223,17 @@ test('ghost.json 声明的工具都有实现，手册目录存在', async () => 
   for (const item of manifest.manual.items) {
     assert.ok(fs.statSync(path.join(PLUGIN, item.dir, 'MANUAL.md')).isFile());
   }
+});
+
+test('主视图的全文搜索跨所有已登记项目，只交回有命中的项目并带上项目名', async () => {
+  registered = [];
+  const a = await project('看板', { '.cindy/todos.md': '- [ ] 加搜索框\n' });
+  await project('空项目');
+  const c = await project('收集箱', { '.cindy/project-knowledge/notes.md': '## 2026-12-01 10:00 #abcdef\n\n搜索要支持多个词\n' });
+  const res = await op('search', { query: '搜索' });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data.results.map((r) => [r.project, r.hits.map((h) => h.kind)]), [
+    [{ id: a, label: '看板' }, ['todo']],
+    [{ id: c, label: '收集箱' }, ['note']],
+  ]);
 });

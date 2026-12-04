@@ -184,3 +184,15 @@ dialog.wide { width: min(880px, 94vw); }
 .share-log pre { margin: 4px 0 0; max-height: 160px; overflow: auto; background: var(--hover); border-radius: 8px; padding: 6px 10px; font: 11px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dot.public { color: var(--warning-fg, #c27c0e); }
 .pc-badge.public { color: var(--warning-fg, #c27c0e); border-color: currentColor; }
+
+/* 全文搜索：有搜索词时结果盖住看板和总览 */
+.title-row > button { flex: none; white-space: nowrap; }
+.search-box { margin-left: auto; flex: 0 1 auto; font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 9999px; padding: 4px 12px; width: min(280px, 40vw); min-width: 0; }
+body.searching #board, body.searching #overview { display: none !important; }
+.search-results { padding: 16px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
+.search-results h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.hit { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; border: 0; border-radius: 8px; background: transparent; padding: 5px 8px; }
+.hit .pc-badge { flex: none; color: var(--muted); }
+.hit .hit-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.hit small { color: var(--muted); }
+.hit mark, .flash { background: color-mix(in srgb, var(--warning-fg, #c27c0e) 28%, transparent); color: inherit; border-radius: 3px; }

@@ -204,6 +204,50 @@ async function brief({ dir }) {
   return { intro: intro ? intro.content.replace(/\s+/g, ' ').trim().slice(0, BRIEF_CHARS) : null };
 }
 
+// ---------- 全文搜索：逐个文件现读现比，不建索引 ----------
+const MAX_HITS = 100; // 单个项目最多交回的条数，超出时标 more
+const SNIPPET_BEFORE = 40;
+const SNIPPET_AFTER = 120;
+
+/** 搜索词：按空白拆开、转小写，最多 10 个。 */
+function searchTerms(query) {
+  const terms = String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length || terms.length > 10 || String(query).length > 200) throw new Error('query must be 1-10 words, at most 200 characters');
+  return terms;
+}
+
+/** 每个词都出现（不区分大小写）才算命中；命中时交回第一个词附近的一段原文，否则 null。 */
+function snippetOf(text, terms) {
+  const lower = text.toLowerCase();
+  if (!terms.every((term) => lower.includes(term))) return null;
+  const at = lower.indexOf(terms[0]);
+  const start = Math.max(0, at - SNIPPET_BEFORE);
+  const end = Math.min(text.length, at + terms[0].length + SNIPPET_AFTER);
+  return `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ').trim()}${end < text.length ? '…' : ''}`;
+}
+
+/** 在一个项目的待办、收集的资料和知识库 Markdown 文档里找关键词。 */
+async function search({ dir, query }) {
+  const terms = searchTerms(query);
+  const hits = [];
+  const todos = await readDoc(dir, DOCS.todos);
+  for (const t of todos ? parseTodos(todos.content) : []) {
+    if (snippetOf(t.text, terms)) hits.push({ kind: 'todo', text: t.text, done: t.done, group: t.group });
+  }
+  const notes = await readDoc(dir, DOCS.notes);
+  for (const note of notes ? parseNotes(notes.content) : []) {
+    const snippet = snippetOf(note.text, terms);
+    if (snippet) hits.push({ kind: 'note', id: note.id, at: note.at, snippet });
+  }
+  for (const file of await listKnowledge(dir)) {
+    if (file.kind !== 'md') continue;
+    const doc = await readDoc(dir, `${KNOWLEDGE_DIR}/${file.name}`);
+    const snippet = doc && snippetOf(doc.content, terms);
+    if (snippet) hits.push({ kind: 'doc', name: file.name, title: file.title, snippet });
+  }
+  return { hits: hits.slice(0, MAX_HITS), more: hits.length > MAX_HITS };
+}
+
 /** 收集的资料按条拆开，最新的在前。每条的 id 是标题（时间 + 随机后缀），撤销和删除都用它。 */
 function parseNotes(markdown) {
   const notes = [];
@@ -710,6 +754,7 @@ const METHODS = {
   'project/snapshot': snapshot,
   'project/summary': summary,
   'project/brief': brief,
+  'project/search': search,
   'project/read-knowledge': readKnowledge,
   'project/update-todo': serialized(updateTodo),
   'project/add-todo': serialized(addTodo),
