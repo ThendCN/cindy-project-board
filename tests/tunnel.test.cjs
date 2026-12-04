@@ -284,3 +284,11 @@ test('端口分配：同时到达的申请依次处理，不会分到同一个�
   await assert.rejects(call('ports/allocate', { name: 'api' }), /absolute path/);
   assert.deepEqual((await call('tunnel/list', {})).ports[P3].map((p) => p.name), ['web']); // 上一个测试留下的那一个，没多出来
 });
+
+test('端口分配：每个项目最多 20 个，超出时拒绝且不登记；已有的用途照常交回', async () => {
+  const dir = path.join(os.tmpdir(), 'project-board-ports-many');
+  for (let i = 0; i < 20; i++) await call('ports/allocate', { dir, name: `svc${i}` });
+  await assert.rejects(call('ports/allocate', { dir, name: 'one-more' }), /TOO_MANY_PORTS/);
+  assert.equal((await call('ports/allocate', { dir, name: 'svc0' })).existing, true);
+  assert.equal((await call('tunnel/list', {})).ports[dir].length, 20);
+});

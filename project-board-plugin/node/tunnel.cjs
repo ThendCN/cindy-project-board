@@ -668,6 +668,8 @@ const PORTS_FILE = path.join(STATE, 'ports.json');
 const AUTO_FIRST = 4100;
 const AUTO_LAST = 9999;
 // 浏览器拒绝访问的端口（Chrome / Firefox 的受限列表里落在上面范围内的），分给网页服务也打不开。
+// 每个项目最多登记的端口数：工具可以被 AI 反复调用，不设上限会把端口段和登记表一直占下去。
+const MAX_PORTS_PER_PROJECT = 20;
 const UNSAFE_PORTS = new Set([4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697]);
 
 const readPorts = async () => (await readJson(PORTS_FILE, {})).projects || {};
@@ -700,6 +702,7 @@ async function allocatePort({ dir, name, port }) {
   const own = projects[dir] || [];
   const existing = own.find((p) => p.name === label);
   if (existing) return { ...existing, existing: true, listening: false, ports: own };
+  if (own.length >= MAX_PORTS_PER_PROJECT) throw codeError('TOO_MANY_PORTS', `a project can have at most ${MAX_PORTS_PER_PROJECT} ports`);
   const ownerOf = (n) => Object.keys(projects).find((d) => projects[d].some((p) => p.port === n));
   let chosen = null;
   let listening = false;

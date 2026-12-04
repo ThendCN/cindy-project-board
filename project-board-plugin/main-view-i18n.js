@@ -77,7 +77,7 @@ const STRINGS = {
       hint: '端口登记在这台电脑上，不随 git 提交。留空端口时自动挑一个：避开其他项目已登记的端口和这台电脑上正在监听的端口。AI 可以用插件工具 allocate_port 申请。',
       allocated: '已为 {name} 分配端口 {port}。', existing: '{name} 已经分配过端口 {port}。', released: '已释放 {name} 的端口 {port}。',
       listening: '注意：现在已有程序在监听 {port}，如果不是这个项目自己的服务，请换一个。',
-      errors: { PORT_TAKEN: '端口 {port} 已分配给「{p}」。', BAD_PORT: '端口要是 1–65535 之间的数字。', BAD_NAME: '用途名要 1–30 个字。', NO_FREE_PORT: '4100–9999 之间没有空闲端口了。' },
+      errors: { TOO_MANY_PORTS: '每个项目最多登记 20 个端口，先释放不用的。', PORT_TAKEN: '端口 {port} 已分配给「{p}」。', BAD_PORT: '端口要是 1–65535 之间的数字。', BAD_NAME: '用途名要 1–30 个字。', NO_FREE_PORT: '4100–9999 之间没有空闲端口了。' },
     },
     share: {
       online: '公开中',
@@ -238,7 +238,7 @@ const STRINGS = {
       hint: 'Ports are recorded on this computer and not committed to git. Leave the port blank to pick one automatically, avoiding ports other projects have and ports something is listening on here. AI can request one with the allocate_port plugin tool.',
       allocated: 'Assigned port {port} to {name}.', existing: '{name} already has port {port}.', released: 'Released port {port} of {name}.',
       listening: 'Note: something is already listening on {port}. If it is not this project\'s own service, pick another.',
-      errors: { PORT_TAKEN: 'Port {port} is already assigned to "{p}".', BAD_PORT: 'The port must be a number from 1 to 65535.', BAD_NAME: 'The purpose must be 1-30 characters.', NO_FREE_PORT: 'No free port is left between 4100 and 9999.' },
+      errors: { TOO_MANY_PORTS: 'A project can have at most 20 ports. Release ones you no longer use first.', PORT_TAKEN: 'Port {port} is already assigned to "{p}".', BAD_PORT: 'The port must be a number from 1 to 65535.', BAD_NAME: 'The purpose must be 1-30 characters.', NO_FREE_PORT: 'No free port is left between 4100 and 9999.' },
     },
     share: {
       online: 'Public',
@@ -399,7 +399,7 @@ const STRINGS = {
       hint: '連接埠登記在這台電腦上，不隨 git 提交。留空連接埠時自動挑一個：避開其他專案已登記的連接埠和這台電腦上正在監聽的連接埠。AI 可以用外掛工具 allocate_port 申請。',
       allocated: '已為 {name} 分配連接埠 {port}。', existing: '{name} 已經分配過連接埠 {port}。', released: '已釋放 {name} 的連接埠 {port}。',
       listening: '注意：現在已有程式在監聽 {port}，如果不是這個專案自己的服務，請換一個。',
-      errors: { PORT_TAKEN: '連接埠 {port} 已分配給「{p}」。', BAD_PORT: '連接埠要是 1–65535 之間的數字。', BAD_NAME: '用途名要 1–30 個字。', NO_FREE_PORT: '4100–9999 之間沒有空閒的連接埠了。' },
+      errors: { TOO_MANY_PORTS: '每個專案最多登記 20 個連接埠，先釋放不用的。', PORT_TAKEN: '連接埠 {port} 已分配給「{p}」。', BAD_PORT: '連接埠要是 1–65535 之間的數字。', BAD_NAME: '用途名要 1–30 個字。', NO_FREE_PORT: '4100–9999 之間沒有空閒的連接埠了。' },
     },
     share: {
       online: '公開中',
@@ -560,7 +560,7 @@ const STRINGS = {
       hint: 'ポートはこのコンピューターに記録され、git にはコミットされません。ポートを空欄にすると、他のプロジェクトに登録済みのポートとこのコンピューターで待ち受け中のポートを避けて自動で選びます。AI はプラグインツール allocate_port で申請できます。',
       allocated: '{name} にポート {port} を割り当てました。', existing: '{name} にはすでにポート {port} が割り当てられています。', released: '{name} のポート {port} を解放しました。',
       listening: '注意：{port} ではすでに何かが待ち受けています。このプロジェクト自身のサービスでなければ、別のポートにしてください。',
-      errors: { PORT_TAKEN: 'ポート {port} は「{p}」に割り当て済みです。', BAD_PORT: 'ポートは 1〜65535 の数字にしてください。', BAD_NAME: '用途は 1〜30 文字にしてください。', NO_FREE_PORT: '4100〜9999 に空いているポートがありません。' },
+      errors: { TOO_MANY_PORTS: '1 つのプロジェクトに登録できるポートは 20 個までです。使わないものを先に解放してください。', PORT_TAKEN: 'ポート {port} は「{p}」に割り当て済みです。', BAD_PORT: 'ポートは 1〜65535 の数字にしてください。', BAD_NAME: '用途は 1〜30 文字にしてください。', NO_FREE_PORT: '4100〜9999 に空いているポートがありません。' },
     },
     share: {
       online: '公開中',
@@ -721,7 +721,7 @@ const STRINGS = {
       hint: '포트는 이 컴퓨터에 기록되며 git에 커밋되지 않습니다. 포트를 비워 두면 다른 프로젝트에 등록된 포트와 이 컴퓨터에서 수신 대기 중인 포트를 피해 자동으로 고릅니다. AI는 플러그인 도구 allocate_port로 요청할 수 있습니다.',
       allocated: '{name}에 포트 {port}을(를) 할당했습니다.', existing: '{name}에는 이미 포트 {port}이(가) 있습니다.', released: '{name}의 포트 {port}을(를) 해제했습니다.',
       listening: '참고: {port}에서 이미 무언가가 수신 대기 중입니다. 이 프로젝트의 서비스가 아니라면 다른 포트를 고르세요.',
-      errors: { PORT_TAKEN: '포트 {port}은(는) 이미 "{p}"에 할당되어 있습니다.', BAD_PORT: '포트는 1–65535 사이의 숫자여야 합니다.', BAD_NAME: '용도는 1–30자여야 합니다.', NO_FREE_PORT: '4100–9999 사이에 빈 포트가 없습니다.' },
+      errors: { TOO_MANY_PORTS: '프로젝트당 포트는 최대 20개까지 등록할 수 있습니다. 쓰지 않는 포트를 먼저 해제하세요.', PORT_TAKEN: '포트 {port}은(는) 이미 "{p}"에 할당되어 있습니다.', BAD_PORT: '포트는 1–65535 사이의 숫자여야 합니다.', BAD_NAME: '용도는 1–30자여야 합니다.', NO_FREE_PORT: '4100–9999 사이에 빈 포트가 없습니다.' },
     },
     share: {
       online: '공개 중',
@@ -882,7 +882,7 @@ const STRINGS = {
       hint: 'Los puertos se registran en este equipo y no se suben a git. Deja el puerto vacío para elegir uno automáticamente, evitando los que tienen otros proyectos y los que ya están escuchando aquí. La IA puede pedir uno con la herramienta allocate_port del plugin.',
       allocated: 'Se asignó el puerto {port} a {name}.', existing: '{name} ya tiene el puerto {port}.', released: 'Se liberó el puerto {port} de {name}.',
       listening: 'Atención: ya hay algo escuchando en {port}. Si no es el propio servicio de este proyecto, elige otro.',
-      errors: { PORT_TAKEN: 'El puerto {port} ya está asignado a «{p}».', BAD_PORT: 'El puerto debe ser un número entre 1 y 65535.', BAD_NAME: 'El uso debe tener de 1 a 30 caracteres.', NO_FREE_PORT: 'No queda ningún puerto libre entre 4100 y 9999.' },
+      errors: { TOO_MANY_PORTS: 'Un proyecto puede tener como máximo 20 puertos. Libera primero los que ya no uses.', PORT_TAKEN: 'El puerto {port} ya está asignado a «{p}».', BAD_PORT: 'El puerto debe ser un número entre 1 y 65535.', BAD_NAME: 'El uso debe tener de 1 a 30 caracteres.', NO_FREE_PORT: 'No queda ningún puerto libre entre 4100 y 9999.' },
     },
     share: {
       online: 'Público',
@@ -1043,7 +1043,7 @@ const STRINGS = {
       hint: 'Les ports sont enregistrés sur cet ordinateur et ne sont pas commités dans git. Laissez le port vide pour en choisir un automatiquement, en évitant ceux des autres projets et ceux déjà en écoute ici. L\'IA peut en demander un avec l\'outil allocate_port du plugin.',
       allocated: 'Port {port} attribué à {name}.', existing: '{name} a déjà le port {port}.', released: 'Port {port} de {name} libéré.',
       listening: 'Attention : quelque chose écoute déjà sur {port}. Si ce n\'est pas le service de ce projet, choisissez-en un autre.',
-      errors: { PORT_TAKEN: 'Le port {port} est déjà attribué à « {p} ».', BAD_PORT: 'Le port doit être un nombre entre 1 et 65535.', BAD_NAME: 'L\'usage doit faire de 1 à 30 caractères.', NO_FREE_PORT: 'Plus aucun port libre entre 4100 et 9999.' },
+      errors: { TOO_MANY_PORTS: 'Un projet peut avoir au plus 20 ports. Libérez d\'abord ceux que vous n\'utilisez plus.', PORT_TAKEN: 'Le port {port} est déjà attribué à « {p} ».', BAD_PORT: 'Le port doit être un nombre entre 1 et 65535.', BAD_NAME: 'L\'usage doit faire de 1 à 30 caractères.', NO_FREE_PORT: 'Plus aucun port libre entre 4100 et 9999.' },
     },
     share: {
       online: 'Public',
@@ -1204,7 +1204,7 @@ const STRINGS = {
       hint: 'Ports werden auf diesem Computer gespeichert und nicht in git committet. Port leer lassen, um automatisch einen zu wählen – ohne Ports anderer Projekte und ohne Ports, auf denen hier schon etwas lauscht. Die KI kann mit dem Plugin-Tool allocate_port einen anfordern.',
       allocated: 'Port {port} an {name} zugewiesen.', existing: '{name} hat bereits Port {port}.', released: 'Port {port} von {name} freigegeben.',
       listening: 'Hinweis: Auf {port} lauscht bereits etwas. Wenn das nicht der Dienst dieses Projekts ist, wähle einen anderen.',
-      errors: { PORT_TAKEN: 'Port {port} ist bereits „{p}“ zugewiesen.', BAD_PORT: 'Der Port muss eine Zahl von 1 bis 65535 sein.', BAD_NAME: 'Der Zweck muss 1–30 Zeichen lang sein.', NO_FREE_PORT: 'Zwischen 4100 und 9999 ist kein Port mehr frei.' },
+      errors: { TOO_MANY_PORTS: 'Ein Projekt kann höchstens 20 Ports haben. Gib zuerst nicht mehr benötigte frei.', PORT_TAKEN: 'Port {port} ist bereits „{p}“ zugewiesen.', BAD_PORT: 'Der Port muss eine Zahl von 1 bis 65535 sein.', BAD_NAME: 'Der Zweck muss 1–30 Zeichen lang sein.', NO_FREE_PORT: 'Zwischen 4100 und 9999 ist kein Port mehr frei.' },
     },
     share: {
       online: 'Öffentlich',
@@ -1365,7 +1365,7 @@ const STRINGS = {
       hint: 'As portas ficam registradas neste computador e não vão para o git. Deixe a porta vazia para escolher uma automaticamente, evitando as de outros projetos e as que já estão escutando aqui. A IA pode pedir uma com a ferramenta allocate_port do plugin.',
       allocated: 'Porta {port} atribuída a {name}.', existing: '{name} já tem a porta {port}.', released: 'Porta {port} de {name} liberada.',
       listening: 'Atenção: já há algo escutando em {port}. Se não for o serviço deste projeto, escolha outra.',
-      errors: { PORT_TAKEN: 'A porta {port} já está atribuída a “{p}”.', BAD_PORT: 'A porta deve ser um número de 1 a 65535.', BAD_NAME: 'O uso deve ter de 1 a 30 caracteres.', NO_FREE_PORT: 'Não há mais portas livres entre 4100 e 9999.' },
+      errors: { TOO_MANY_PORTS: 'Um projeto pode ter no máximo 20 portas. Libere primeiro as que não usa mais.', PORT_TAKEN: 'A porta {port} já está atribuída a “{p}”.', BAD_PORT: 'A porta deve ser um número de 1 a 65535.', BAD_NAME: 'O uso deve ter de 1 a 30 caracteres.', NO_FREE_PORT: 'Não há mais portas livres entre 4100 e 9999.' },
     },
     share: {
       online: 'Público',
@@ -1526,7 +1526,7 @@ const STRINGS = {
       hint: 'As portas ficam registadas neste computador e não vão para o git. Deixe a porta vazia para escolher uma automaticamente, evitando as de outros projetos e as que já estão à escuta aqui. A IA pode pedir uma com a ferramenta allocate_port do plugin.',
       allocated: 'Porta {port} atribuída a {name}.', existing: '{name} já tem a porta {port}.', released: 'Porta {port} de {name} libertada.',
       listening: 'Atenção: já há algo à escuta em {port}. Se não for o serviço deste projeto, escolha outra.',
-      errors: { PORT_TAKEN: 'A porta {port} já está atribuída a «{p}».', BAD_PORT: 'A porta deve ser um número de 1 a 65535.', BAD_NAME: 'A utilização deve ter de 1 a 30 caracteres.', NO_FREE_PORT: 'Já não há portas livres entre 4100 e 9999.' },
+      errors: { TOO_MANY_PORTS: 'Um projeto pode ter no máximo 20 portas. Liberte primeiro as que já não usa.', PORT_TAKEN: 'A porta {port} já está atribuída a «{p}».', BAD_PORT: 'A porta deve ser um número de 1 a 65535.', BAD_NAME: 'A utilização deve ter de 1 a 30 caracteres.', NO_FREE_PORT: 'Já não há portas livres entre 4100 e 9999.' },
     },
     share: {
       online: 'Público',
