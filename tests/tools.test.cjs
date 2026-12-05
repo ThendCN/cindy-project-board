@@ -15,6 +15,8 @@ const PLUGIN = path.join(__dirname, '..', 'project-board-plugin');
 const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8'));
 
 let child;
+let tunnelChild; // node/tunnel.cjs：端口登记在它那里
+let stateDir;
 let nextId = 1;
 let registered = []; // 假宿主里已登记的项目
 const waiting = new Map();
@@ -23,6 +25,9 @@ const events = []; // main.js 发给主视图的事件
 let hostMessage;
 
 class FakeChannel {
+  constructor() {
+    FakeChannel.instance = this;
+  }
   postMessage(message) {
     events.push(message);
   }
@@ -39,24 +44,32 @@ const cindy = {
   },
   // 和宿主一样，把 main.js 的请求转给工作进程，并把回复包成 {ok,result} / {ok,message}。
   node: {
-    request: ({ method, params }) => new Promise((resolve) => {
+    request: ({ entry, method, params }) => new Promise((resolve) => {
       const id = nextId++;
       waiting.set(id, (msg) => resolve(msg.error ? { ok: false, message: msg.error.message } : { ok: true, result: msg.result }));
-      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      (entry === 'node/tunnel.cjs' ? tunnelChild : child).stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     }),
   },
 };
 
 before(() => {
   child = spawn(process.execPath, [path.join(PLUGIN, manifest.node.entry)], { stdio: ['pipe', 'pipe', 'inherit'] });
-  readline.createInterface({ input: child.stdout }).on('line', (line) => {
-    const msg = JSON.parse(line);
-    waiting.get(msg.id)?.(msg);
-    waiting.delete(msg.id);
-  });
+  stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-board-tools-state-'));
+  tunnelChild = spawn(process.execPath, [path.join(PLUGIN, 'node', 'tunnel.cjs')], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, PROJECT_BOARD_STATE_DIR: stateDir } });
+  for (const proc of [child, tunnelChild]) {
+    readline.createInterface({ input: proc.stdout }).on('line', (line) => {
+      const msg = JSON.parse(line);
+      if (msg.id === undefined) return; // 工作进程的通知
+      waiting.get(msg.id)?.(msg);
+      waiting.delete(msg.id);
+    });
+  }
   new Function('cindy', 'BroadcastChannel', fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'))(cindy, FakeChannel);
 });
-after(() => child.kill());
+after(() => {
+  child.kill();
+  tunnelChild.kill();
+});
 
 /** 模拟一次 Agent 工具调用，返回 main.js 交的卷。 */
 function tool(name, args) {
@@ -65,6 +78,13 @@ function tool(name, args) {
     results.set(callId, resolve);
     hostMessage({ type: 'tool-call', callId, tool: name, args });
   });
+}
+
+/** 模拟主视图经 BroadcastChannel 发一个请求，返回 main.js 的回执。 */
+async function op(name, args) {
+  const reqId = `req-${nextId++}`;
+  await FakeChannel.instance.onmessage({ data: { type: 'req', reqId, op: name, args } });
+  return events.find((e) => e.type === 'res' && e.reqId === reqId);
 }
 
 async function project(label, files = {}) {
@@ -204,13 +224,57 @@ test('propose_knowledge 不合规时把原因交给 Agent；未登记的目录�
   assert.equal(outside.errorCode, 'UNKNOWN_PROJECT');
 });
 
+test('allocate_port 给项目分配端口并交回全部端口；重复申请交回原端口、不再通知；别的项目的端口交 PORT_TAKEN', async () => {
+  const a = await project('看板');
+  const b = await project('官网');
+  events.length = 0;
+  const web = await tool('allocate_port', { project: a, name: 'web' });
+  assert.equal(web.ok, true);
+  assert.equal(web.result.project, a);
+  assert.equal(web.result.existing, false);
+  assert.ok(web.result.port >= 4100);
+  assert.deepEqual(events, [{ type: 'event', name: 'board-changed', dropped: 0 }]);
+
+  const api = await tool('allocate_port', { project: a, name: 'api' });
+  assert.deepEqual(api.result.ports, [{ name: 'web', port: web.result.port }, { name: 'api', port: api.result.port }]);
+  const again = await tool('allocate_port', { project: a, name: 'web' });
+  assert.deepEqual([again.result.port, again.result.existing], [web.result.port, true]);
+  assert.equal(events.length, 2);
+
+  const taken = await tool('allocate_port', { project: b, name: 'web', port: web.result.port });
+  assert.equal(taken.errorCode, 'PORT_TAKEN');
+  assert.match(taken.message, /Omit port/);
+  assert.equal((await tool('allocate_port', { project: '/not-registered', name: 'web' })).errorCode, 'UNKNOWN_PROJECT');
+});
+
 test('ghost.json 声明的工具都有实现，手册目录存在', async () => {
-  assert.deepEqual(manifest.tools.map((t) => t.name).sort(), ['add_note', 'add_todo', 'list_projects', 'propose_knowledge', 'remove_item']);
-  for (const t of manifest.tools) {
-    const res = await tool(t.name, { project: '/not-registered', item: { kind: 'note', id: 'x' } });
+  // 侧栏分区页面专用的工具只对页面可见，AI 看不到；它们在 sidebar-section.test.cjs 里测。
+  const pageOnly = Object.keys(manifest.mcpApps.ui.tools).filter((name) => manifest.mcpApps.ui.tools[name].visibility.join() === 'app');
+  assert.deepEqual(pageOnly.sort(), ['board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
+  const modelTools = manifest.tools.filter((t) => !pageOnly.includes(t.name));
+  assert.deepEqual(modelTools.map((t) => t.name).sort(), ['add_note', 'add_todo', 'allocate_port', 'list_projects', 'propose_knowledge', 'remove_item']);
+  for (const t of modelTools) {
+    const res = await tool(t.name, { project: '/not-registered', name: 'web', item: { kind: 'note', id: 'x' } });
     assert.ok(res.ok || res.errorCode === 'UNKNOWN_PROJECT', `${t.name}: ${res.message}`);
+  }
+  // 宿主装插件时要求 whenToUse 在 300 字符以内，超了直接装不上
+  for (const file of ['ghost.json', ...Object.values(manifest.locales)]) {
+    assert.ok(JSON.parse(fs.readFileSync(path.join(PLUGIN, file), 'utf8')).whenToUse.length <= 300, file);
   }
   for (const item of manifest.manual.items) {
     assert.ok(fs.statSync(path.join(PLUGIN, item.dir, 'MANUAL.md')).isFile());
   }
+});
+
+test('主视图的全文搜索跨所有已登记项目，只交回有命中的项目并带上项目名', async () => {
+  registered = [];
+  const a = await project('看板', { '.cindy/todos.md': '- [ ] 加搜索框\n' });
+  await project('空项目');
+  const c = await project('收集箱', { '.cindy/project-knowledge/notes.md': '## 2026-12-01 10:00 #abcdef\n\n搜索要支持多个词\n' });
+  const res = await op('search', { query: '搜索' });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data.results.map((r) => [r.project, r.hits.map((h) => h.kind)]), [
+    [{ id: a, label: '看板' }, ['todo']],
+    [{ id: c, label: '收集箱' }, ['note']],
+  ]);
 });

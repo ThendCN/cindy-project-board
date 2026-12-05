@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project Board</title>
+<style>
+:root{color-scheme:light dark;--fg:var(--color-text-primary,CanvasText);--muted:var(--color-text-secondary,GrayText);--line:var(--color-border-primary,color-mix(in srgb,CanvasText 14%,transparent));--hover:var(--color-background-secondary,color-mix(in srgb,CanvasText 7%,transparent));--bg:var(--color-background-primary,Canvas);
+--awaiting:var(--color-text-warning,#c27c0e);--error:var(--color-text-danger,#d64545);--running:var(--color-text-info,#3a7bd5);--done:var(--color-text-success,#2f9e5b)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:transparent}
+body{padding:4px 6px 8px;font:14px/1.4 var(--font-sans,system-ui,sans-serif);color:var(--fg);overflow-x:hidden}
+button,select{font:inherit;color:inherit}
+button{background:transparent;border:0;border-radius:6px;padding:0;cursor:pointer;text-align:left}
+button:focus-visible,select:focus-visible{outline:2px solid var(--color-border-info,var(--fg));outline-offset:1px}
+.bar{display:flex;justify-content:flex-end;margin-bottom:2px}
+.bar select{font-size:13px;color:var(--muted);background:var(--bg);border:1px solid transparent;border-radius:6px;padding:1px 2px;cursor:pointer;max-width:100%}
+.bar select:hover{border-color:var(--line)}
+.bar option{color:var(--fg);background:var(--bg)}
+.dot{flex:none;width:8px;height:8px;border-radius:50%;background:currentColor}
+.awaiting{color:var(--awaiting)}.error{color:var(--error)}.running{color:var(--running)}.done{color:var(--done)}
+.row{display:flex;align-items:center;gap:8px;width:100%;padding:5px 6px;min-height:34px}
+.row:hover{background:var(--hover)}
+.row .text{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.title{color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.group{margin-bottom:6px}
+.head{display:flex;align-items:center;gap:6px;padding:4px 6px 2px;font-size:13px;font-weight:600}
+.head .count{color:var(--muted);font-weight:400}
+.toggle{display:block;width:100%;padding:4px 6px 4px 22px;color:var(--muted);font-size:12px}
+.toggle:hover{color:var(--fg)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;padding:2px 2px 6px}
+.chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:13px;white-space:nowrap}
+.chip[aria-expanded="true"]{background:var(--hover);border-color:transparent}
+.chip .label{color:var(--fg)}
+.project{display:flex;align-items:center;gap:6px;width:100%;padding:6px;min-height:32px}
+.project:hover{background:var(--hover)}
+.project .name{flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.counts{display:flex;gap:6px;flex:none;font-size:12px}
+.counts span{display:inline-flex;align-items:center;gap:3px}
+.nested{padding-left:8px}
+.note{color:var(--muted);padding:6px;font-size:13px}
+.note button{color:var(--fg);text-decoration:underline;margin-left:4px}
+.skipped{color:var(--muted);font-size:12px;padding:4px 6px 0}
+[hidden]{display:none!important}
+</style>
+<div class="bar"><select id="style" aria-label="Style" hidden><option value="a"></option><option value="b"></option><option value="c"></option></select></div>
+<main id="list" aria-live="polite"></main>
+<p class="skipped" id="skipped" hidden></p>
+<script type="module">
+import { App } from '@modelcontextprotocol/ext-apps';
+
+// 文案：状态名、空状态、错误沿用主视图的说法；状态顺序 待处理 → 出错 → 运行中 → 刚完成。
+const STRINGS = {
+  'zh-CN': { awaiting: '待处理', error: '出错', running: '运行中', done: '刚完成', quiet: '没有进行中的任务', loading: '正在读取…', failed: '读取失败', retry: '重试', more: '还有 {n} 条', less: '收起', skipped: '已跳过 {n} 个找不到目录的项目', style: '样式', a: '计数', b: '按状态', c: '按项目',
+    unsupported: '当前 Cindy 版本还不能给插件提供任务列表，更新 Cindy 后即可在这里按状态查看任务。', denied: '还没有允许查看任务。可在 Cindy 的插件详情页点「确认任务查看权限」。' },
+  'zh-TW': { awaiting: '待處理', error: '出錯', running: '執行中', done: '剛完成', quiet: '沒有進行中的任務', loading: '正在讀取…', failed: '讀取失敗', retry: '重試', more: '還有 {n} 條', less: '收合', skipped: '已略過 {n} 個找不到目錄的專案', style: '樣式', a: '計數', b: '依狀態', c: '依專案',
+    unsupported: '目前的 Cindy 版本還不能提供任務列表給外掛，更新 Cindy 後即可在這裡依狀態查看任務。', denied: '還沒有允許查看任務。可在 Cindy 的外掛詳情頁點「確認任務檢視權限」。' },
+  en: { awaiting: 'Needs you', error: 'Error', running: 'Running', done: 'Just finished', quiet: 'Nothing in progress', loading: 'Loading…', failed: 'Could not load', retry: 'Retry', more: '{n} more', less: 'Show less', skipped: 'Skipped {n} project(s) whose folder is missing', style: 'Style', a: 'Counts', b: 'By status', c: 'By project',
+    unsupported: 'This Cindy version cannot share tasks with plugins yet. Update Cindy to see tasks by status here.', denied: 'Viewing tasks is not allowed yet. Open this plugin\'s details in Cindy and choose "Review task viewing permission".' },
+  ja: { awaiting: '要対応', error: 'エラー', running: '実行中', done: '完了したばかり', quiet: '進行中のセッションなし', loading: '読み込み中…', failed: '読み込めませんでした', retry: '再試行', more: 'ほか {n} 件', less: '閉じる', skipped: 'フォルダが見つからないプロジェクト {n} 件をスキップしました', style: '表示', a: '件数', b: '状態別', c: 'プロジェクト別',
+    unsupported: 'この Cindy のバージョンでは、プラグインにセッション一覧を提供できません。Cindy を更新すると、ここで状態別に確認できます。', denied: 'セッションの閲覧がまだ許可されていません。Cindy のプラグイン詳細で「セッション閲覧権限を確認」を選んでください。' },
+  ko: { awaiting: '확인 필요', error: '오류', running: '실행 중', done: '방금 완료', quiet: '진행 중인 세션 없음', loading: '불러오는 중…', failed: '불러오지 못함', retry: '다시 시도', more: '{n}개 더', less: '접기', skipped: '폴더를 찾을 수 없는 프로젝트 {n}개를 건너뛰었습니다', style: '보기', a: '개수', b: '상태별', c: '프로젝트별',
+    unsupported: '현재 Cindy 버전은 플러그인에 세션 목록을 제공하지 못합니다. Cindy를 업데이트하면 여기에서 상태별로 볼 수 있습니다.', denied: '세션 보기가 아직 허용되지 않았습니다. Cindy의 플러그인 세부 정보에서 「세션 보기 권한 확인」을 선택하세요.' },
+  es: { awaiting: 'Requiere tu atención', error: 'Error', running: 'En ejecución', done: 'Recién terminadas', quiet: 'Nada en curso', loading: 'Cargando…', failed: 'No se pudo cargar', retry: 'Reintentar', more: '{n} más', less: 'Mostrar menos', skipped: 'Se omitieron {n} proyectos cuya carpeta no existe', style: 'Vista', a: 'Recuento', b: 'Por estado', c: 'Por proyecto',
+    unsupported: 'Esta versión de Cindy todavía no comparte sesiones con los complementos. Actualiza Cindy para verlas aquí por estado.', denied: 'Todavía no se permite ver las sesiones. Abre los detalles de este complemento en Cindy y elige «Revisar el permiso para ver sesiones».' },
+  fr: { awaiting: 'Action requise', error: 'Erreur', running: 'En cours', done: 'Tout juste terminées', quiet: 'Rien en cours', loading: 'Chargement…', failed: 'Chargement impossible', retry: 'Réessayer', more: '{n} de plus', less: 'Afficher moins', skipped: '{n} projet(s) ignoré(s) : dossier introuvable', style: 'Affichage', a: 'Compteurs', b: 'Par état', c: 'Par projet',
+    unsupported: 'Cette version de Cindy ne partage pas encore les sessions avec les plugins. Mettez Cindy à jour pour les voir ici par état.', denied: 'L\'affichage des sessions n\'est pas encore autorisé. Ouvrez les détails de ce plugin dans Cindy et choisissez « Vérifier l\'autorisation de voir les sessions ».' },
+  de: { awaiting: 'Handlung nötig', error: 'Fehler', running: 'Läuft', done: 'Gerade fertig', quiet: 'Nichts in Arbeit', loading: 'Wird geladen…', failed: 'Laden fehlgeschlagen', retry: 'Erneut versuchen', more: '{n} weitere', less: 'Weniger', skipped: '{n} Projekt(e) übersprungen: Ordner fehlt', style: 'Ansicht', a: 'Zähler', b: 'Nach Status', c: 'Nach Projekt',
+    unsupported: 'Diese Cindy-Version kann Sitzungen noch nicht mit Plugins teilen. Aktualisiere Cindy, um sie hier nach Status zu sehen.', denied: 'Das Anzeigen von Sitzungen ist noch nicht erlaubt. Öffne die Details dieses Plugins in Cindy und wähle „Berechtigung zum Anzeigen von Sitzungen prüfen“.' },
+  'pt-BR': { awaiting: 'Precisa de você', error: 'Erro', running: 'Em execução', done: 'Recém-concluídas', quiet: 'Nada em andamento', loading: 'Carregando…', failed: 'Não foi possível carregar', retry: 'Tentar novamente', more: 'mais {n}', less: 'Mostrar menos', skipped: '{n} projeto(s) ignorado(s): pasta não encontrada', style: 'Exibição', a: 'Contagem', b: 'Por status', c: 'Por projeto',
+    unsupported: 'Esta versão do Cindy ainda não compartilha sessões com plugins. Atualize o Cindy para vê-las aqui por status.', denied: 'Ver sessões ainda não foi permitido. Abra os detalhes deste plugin no Cindy e escolha "Revisar permissão para ver sessões".' },
+  'pt-PT': { awaiting: 'Requer a sua atenção', error: 'Erro', running: 'Em execução', done: 'Acabadas de concluir', quiet: 'Nada em curso', loading: 'A carregar…', failed: 'Não foi possível carregar', retry: 'Tentar novamente', more: 'mais {n}', less: 'Mostrar menos', skipped: '{n} projeto(s) ignorado(s): pasta não encontrada', style: 'Vista', a: 'Contagem', b: 'Por estado', c: 'Por projeto',
+    unsupported: 'Esta versão do Cindy ainda não partilha sessões com plugins. Atualize o Cindy para as ver aqui por estado.', denied: 'Ainda não é permitido ver sessões. Abra os detalhes deste plugin no Cindy e escolha "Rever permissão para ver sessões".' },
+};
+const ORDER = ['awaiting', 'error', 'running', 'done'];
+const FEW = 5; // 每组默认显示条数
+const MANY = 20; // 展开后最多显示条数
+
+const app = new App({ name: 'Project Board sidebar', version: '0.10.0' }, {}, { autoResize: true });
+const lifetime = new AbortController();
+const CALL = { timeout: 60000, maxTotalTimeout: 60000, signal: lifetime.signal };
+const list = document.querySelector('#list');
+const skippedLine = document.querySelector('#skipped');
+const styleSelect = document.querySelector('#style');
+
+let locale = 'en';
+let S = STRINGS.en;
+let snap = null;
+let loadError = null;
+let pendingStyle = null; // 刚切换、后台还没读到新设置时先按用户选的显示
+const open = new Set(); // 已展开的组（状态或项目 id），换样式也保留
+
+function pickLang(value) {
+  value = String(value || '');
+  if (STRINGS[value]) return value;
+  if (/^zh-(Hant|TW|HK|MO)/.test(value)) return 'zh-TW';
+  const base = value.split('-')[0];
+  return Object.keys(STRINGS).find((k) => k.split('-')[0] === base) || 'en';
+}
+const fmt = (text, n) => text.replace('{n}', n);
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c != null));
+  return node;
+}
+
+function ago(at) {
+  const ms = at < 1e12 ? at * 1000 : at;
+  const minutes = Math.round((ms - Date.now()) / 60000);
+  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'narrow' });
+  if (Math.abs(minutes) < 60) return rtf.format(minutes, 'minute');
+  if (Math.abs(minutes) < 1440) return rtf.format(Math.round(minutes / 60), 'hour');
+  return rtf.format(Math.round(minutes / 1440), 'day');
+}
+
+function taskRow(task, metaText) {
+  const row = el('button', { className: 'row', type: 'button', title: `${task.title}\n${task.project.label} · ${task.project.id}` },
+    el('span', { className: `dot ${task.status}` }),
+    el('span', { className: 'text' }, el('span', { className: 'title', textContent: task.title }), el('span', { className: 'meta', textContent: metaText })));
+  row.onclick = () => call('board_sidebar_open_task', { taskId: task.id }).catch(() => {});
+  return row;
+}
+
+// 一组任务：默认 FEW 条，「还有 N 条」展开到 MANY 条，再点收起。
+function taskList(key, tasks, meta) {
+  const expanded = open.has(key);
+  const shown = tasks.slice(0, expanded ? MANY : FEW);
+  const box = el('div', {}, ...shown.map((t) => taskRow(t, meta(t))));
+  if (tasks.length > FEW) {
+    const rest = expanded ? 0 : tasks.length - FEW;
+    const toggle = el('button', { className: 'toggle', type: 'button', textContent: rest ? fmt(S.more, rest) : S.less });
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.onclick = () => { expanded ? open.delete(key) : open.add(key); render(); };
+    box.append(toggle);
+  }
+  return box;
+}
+
+const byStatus = (tasks) => ORDER.map((status) => [status, tasks.filter((t) => t.status === status)]).filter(([, l]) => l.length);
+const projectMeta = (t) => `${t.project.label} · ${ago(t.lastActivityAt)}`;
+const statusMeta = (t) => `${S[t.status]} · ${ago(t.lastActivityAt)}`;
+
+// A：一排计数胶囊，点一个在下面列出这类任务。
+function renderCounts(tasks) {
+  const groups = byStatus(tasks);
+  const chips = el('div', { className: 'chips' });
+  const nodes = [chips];
+  for (const [status, l] of groups) {
+    const key = `a:${status}`;
+    const chip = el('button', { className: 'chip', type: 'button' },
+      el('span', { className: `dot ${status}` }), el('span', { className: 'label', textContent: `${snap.counts[status]} ${S[status]}` }));
+    chip.setAttribute('aria-expanded', String(open.has(key)));
+    chip.onclick = () => { open.has(key) ? open.delete(key) : open.add(key); render(); };
+    chips.append(chip);
+    if (open.has(key)) nodes.push(taskList(`${key}:more`, l, projectMeta));
+  }
+  return nodes;
+}
+
+// B：按状态分组，每组最多 5 条。
+function renderStatusGroups(tasks) {
+  return byStatus(tasks).map(([status, l]) => el('section', { className: 'group' },
+    el('div', { className: `head ${status}` }, el('span', { className: 'dot' }), el('span', { className: 'title', textContent: S[status] }), el('span', { className: 'count', textContent: String(snap.counts[status]) })),
+    taskList(`b:${status}`, l, projectMeta)));
+}
+
+// C：按项目分组，项目行显示各状态数量，点开看这个项目的任务。最需要处理的项目排前面。
+function renderProjects(tasks) {
+  const projects = new Map();
+  for (const t of tasks) {
+    if (!projects.has(t.project.id)) projects.set(t.project.id, { project: t.project, tasks: [] });
+    projects.get(t.project.id).tasks.push(t);
+  }
+  const rank = (p) => Math.min(...p.tasks.map((t) => ORDER.indexOf(t.status)));
+  const sorted = [...projects.values()].sort((a, b) => rank(a) - rank(b) || b.tasks[0].lastActivityAt - a.tasks[0].lastActivityAt);
+  return sorted.map(({ project, tasks: l }) => {
+    const key = `c:${project.id}`;
+    const counts = el('span', { className: 'counts' }, ...byStatus(l).map(([status, g]) =>
+      el('span', { className: status, title: S[status] }, el('span', { className: 'dot' }), String(g.length))));
+    const head = el('button', { className: 'project', type: 'button', title: project.id }, el('span', { className: 'name', textContent: project.label }), counts);
+    head.setAttribute('aria-expanded', String(open.has(key)));
+    head.onclick = () => { open.has(key) ? open.delete(key) : open.add(key); render(); };
+    return el('section', { className: 'group' }, head, open.has(key) ? el('div', { className: 'nested' }, taskList(`${key}:more`, l, statusMeta)) : null);
+  });
+}
+
+function note(text, withRetry) {
+  const p = el('p', { className: 'note', textContent: text });
+  if (withRetry) {
+    const retry = el('button', { type: 'button', textContent: S.retry });
+    retry.onclick = () => load();
+    p.append(retry);
+  }
+  return p;
+}
+
+function render() {
+  document.documentElement.lang = locale;
+  styleSelect.setAttribute('aria-label', S.style);
+  styleSelect.title = S.style;
+  for (const option of styleSelect.options) option.textContent = S[option.value];
+  const style = pendingStyle || snap?.style || 'b';
+  styleSelect.value = style;
+  styleSelect.hidden = !snap || !!snap.error;
+  skippedLine.hidden = !snap?.skipped?.length;
+  if (snap?.skipped?.length) skippedLine.textContent = fmt(S.skipped, snap.skipped.length);
+  if (loadError) return list.replaceChildren(note(S.failed, true));
+  if (!snap) return list.replaceChildren(note(S.loading));
+  if (snap.error === 'OBSERVE_UNSUPPORTED') return list.replaceChildren(note(S.unsupported));
+  if (snap.error === 'PERMISSION_DENIED') return list.replaceChildren(note(S.denied, true));
+  if (snap.error) return list.replaceChildren(note(S.failed, true));
+  if (!snap.tasks.length) return list.replaceChildren(note(S.quiet));
+  const view = style === 'a' ? renderCounts : style === 'c' ? renderProjects : renderStatusGroups;
+  list.replaceChildren(...view(snap.tasks));
+}
+
+async function call(name, args) {
+  const result = await app.callServerTool({ name, arguments: args }, CALL);
+  if (result.isError) throw new Error(result.content?.find((x) => x.type === 'text')?.text || 'FAILED');
+  return result.structuredContent;
+}
+
+function apply(next) {
+  snap = next;
+  loadError = null;
+  if (pendingStyle && next.style === pendingStyle) pendingStyle = null;
+  render();
+}
+
+async function load() {
+  loadError = null;
+  render();
+  try {
+    apply(await call('board_sidebar_snapshot', {}));
+  } catch (err) {
+    if (lifetime.signal.aborted) return;
+    loadError = err;
+    render();
+  }
+}
+
+// 长轮询：后台快照有变化就回来，最多等 25 秒；分区收起时页面卸载，onteardown 取消在途请求。
+async function watch() {
+  while (!lifetime.signal.aborted) {
+    try {
+      apply(await call('board_sidebar_wait', { version: snap?.version ?? -1 }));
+    } catch {
+      if (lifetime.signal.aborted) return;
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+  }
+}
+
+// 切换样式写回 Cindy 统一设置的 style 字段（和插件设置页是同一个值），再让后台立刻重算。
+styleSelect.onchange = async () => {
+  pendingStyle = styleSelect.value;
+  render();
+  try {
+    const result = await app.callServerTool({ name: 'cindy.ui.settings', arguments: { operation: 'update', patch: { style: pendingStyle } } }, CALL);
+    if (result.isError) throw new Error('FAILED');
+    apply(await call('board_sidebar_snapshot', {}));
+  } catch {
+    if (lifetime.signal.aborted) return;
+    pendingStyle = null; // 没保存上：退回后台记录的样式
+    render();
+  }
+};
+
+function onContext() {
+  const context = app.getHostContext() ?? {};
+  if (context.theme) document.documentElement.style.colorScheme = context.theme;
+  const next = pickLang(context.locale);
+  if (next !== locale) { locale = next; S = STRINGS[next]; }
+  render();
+}
+
+app.onhostcontextchanged = onContext;
+app.onteardown = async () => { lifetime.abort(); return {}; };
+try {
+  await app.connect();
+  onContext();
+  await load();
+  watch();
+} catch {
+  loadError = new Error('CONNECT');
+  render();
+}
+</script>
+</html>

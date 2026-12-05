@@ -200,6 +200,72 @@ test('总览摘要：统计未完成 / 已完成待办，不是 Git 仓库时 gi
   assert.deepEqual(await call('project/summary', { dir }), { openTodos: 2, doneTodos: 1, candidates: 0, git: null });
 });
 
+test('导出 Markdown：标题、可选的项目介绍、待办按完成状态分组并保留原分组、资料最新在前', async () => {
+  const dir = await project({
+    '.cindy/project.md': '# 看板\n\n一句话定位。\n\n## 技术栈\n\n```sh\n# 注释不算标题\n```\n',
+    '.cindy/todos.md': '# 待办清单\n\n- [ ] 没分组的\n\n## 工程\n- [ ] 补测试\n- [x] 写文档\n\n## 设计\n- [x] 画图标\n',
+    '.cindy/project-knowledge/notes.md': '## 2026-12-01 10:00 #aaaaaa\n\n旧的一条\n\n## 2026-12-02 11:00 #bbbbbb\n\n## 资料里的标题\n新的一条\n',
+  });
+  const { name, content } = await call('project/export', { dir, title: '看板/v2', lang: 'zh-CN', intro: true });
+  const date = /> 导出于 (\d{4}-\d{2}-\d{2})/.exec(content)[1];
+  assert.equal(name, `看板-v2-${date}.md`); // 文件名去掉路径分隔符
+  assert.equal(content, `# 看板/v2
+
+> 导出于 ${date}
+
+## 项目介绍
+
+一句话定位。
+
+### 技术栈
+
+\`\`\`sh
+# 注释不算标题
+\`\`\`
+
+## 待办
+
+### 未完成
+
+- [ ] 没分组的
+
+#### 工程
+
+- [ ] 补测试
+
+### 已完成
+
+#### 工程
+
+- [x] 写文档
+
+#### 设计
+
+- [x] 画图标
+
+## 收集的资料
+
+### 2026-12-02 11:00
+
+##### 资料里的标题
+新的一条
+
+### 2026-12-01 10:00
+
+旧的一条
+`);
+});
+
+test('导出：不要介绍时不带介绍；没有待办和资料时写「无」；未知语言回退英文', async () => {
+  const dir = await project({ '.cindy/project.md': '# 介绍\n\n内容\n' });
+  const zh = await call('project/export', { dir, title: '空项目', lang: 'zh-CN', intro: false });
+  assert.doesNotMatch(zh.content, /项目介绍|内容/);
+  assert.match(zh.content, /## 待办\n\n### 未完成\n\n无\n\n### 已完成\n\n无\n\n## 收集的资料\n\n无\n$/);
+  const en = await call('project/export', { dir, lang: 'xx', intro: true });
+  assert.match(en.content, new RegExp(`^# ${path.basename(dir)}\n\n> Exported on `));
+  assert.match(en.content, /## Project introduction\n\n内容\n\n## To-dos/);
+});
+
 test('项目简介：只取 project.md 开头一段并合并空白，没有文件时为 null', async () => {
   const dir = await project({ '.cindy/project.md': `# 标题\n\n**定位**：${'长'.repeat(500)}` });
   const { intro } = await call('project/brief', { dir });
@@ -594,4 +660,38 @@ test('撤销 worktree：干净的连分支一起删；有改动的拒绝，不�
   assert.equal(await read(dirty.path, 'a.txt'), '任务已经改了\n');
 
   await assert.rejects(call('project/remove-worktree', { dir, name: '../../a.txt' }), /invalid worktree name/);
+});
+
+test('全文搜索：不区分大小写、多个词都要出现，覆盖待办、资料和知识库 Markdown 文档', async () => {
+  const dir = await project({
+    '.cindy/todos.md': '# 待办\n\n## 工程\n- [ ] 支持 Search 搜索框\n- [x] search 结果跳转\n- [ ] 无关的待办\n',
+    '.cindy/project-knowledge/notes.md': '## 2026-12-01 10:00 #aaaaaa\n\n第一条：关于 search 的想法\n\n## 2026-12-02 11:00 #bbbbbb\n\n第二条，和别的有关\n',
+    '.cindy/project-knowledge/architecture.md': `# 架构\n\n${'很长的前文。'.repeat(20)}全文 SEARCH 只做关键词匹配。${'后文。'.repeat(60)}`,
+    '.cindy/project-knowledge/data.json': '{"search": true}',
+  });
+  const { hits, more } = await call('project/search', { dir, query: '  SEARCH  ' });
+  assert.equal(more, false);
+  assert.deepEqual(hits.map((h) => h.kind), ['todo', 'todo', 'note', 'doc']); // 不搜 json 等非 Markdown 文件
+  assert.deepEqual(hits[0], { kind: 'todo', text: '支持 Search 搜索框', done: false, group: '工程' });
+  assert.equal(hits[1].done, true);
+  assert.deepEqual(hits[2], { kind: 'note', id: '2026-12-01 10:00 #aaaaaa', at: '2026-12-01 10:00', snippet: '第一条：关于 search 的想法' });
+  assert.equal(hits[3].name, 'architecture.md');
+  assert.equal(hits[3].title, '架构');
+  // 长文档只交回命中处附近一段
+  assert.match(hits[3].snippet, /^….*全文 SEARCH 只做关键词匹配。.*…$/);
+  assert.ok(hits[3].snippet.length < 200);
+
+  // 多个词：都出现才算
+  assert.deepEqual((await call('project/search', { dir, query: 'search 跳转' })).hits.map((h) => h.text), ['search 结果跳转']);
+  assert.deepEqual((await call('project/search', { dir, query: 'search 不存在的词' })).hits, []);
+});
+
+test('全文搜索：结果过多时截断并标出；空搜索词被拒绝；没有资料的项目返回空', async () => {
+  const many = Array.from({ length: 120 }, (_, i) => `- [ ] 条目 ${i}`).join('\n');
+  const dir = await project({ '.cindy/todos.md': many });
+  const res = await call('project/search', { dir, query: '条目' });
+  assert.equal(res.hits.length, 100);
+  assert.equal(res.more, true);
+  await assert.rejects(call('project/search', { dir, query: '   ' }), /query/);
+  assert.deepEqual(await call('project/search', { dir: await project(), query: '任何' }), { hits: [], more: false });
 });

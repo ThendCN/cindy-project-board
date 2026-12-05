@@ -41,6 +41,11 @@ const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>
 const channel = new BroadcastChannel('project-board');
 const pending = new Map();
 channel.onmessage = ({ data }) => {
+  if (data?.type === 'event' && data.name === 'tunnel-changed') {
+    // 隧道连上、断开：只重读隧道状态，不重读任务和资料。
+    loadShare(false).then(() => { if (view === 'all') redrawOverview(); }).catch(() => {});
+    return;
+  }
   if (data?.type === 'event') {
     // 一轮结束、任务新建 / 归档时 AI 可能改了文件，连资料一起重读；其余（开始、审批、提问）只重读任务。
     // board-changed 是 Agent 经插件工具记了待办或资料。
@@ -323,6 +328,7 @@ function renderTodos() {
       }
       const row = document.createElement('div');
       row.className = `todo${t.done ? ' done' : ''}`;
+      row.dataset.todo = t.text;
       const label = document.createElement('label');
       const box = document.createElement('input');
       box.type = 'checkbox';
@@ -479,6 +485,7 @@ function renderLibrary() {
   const item = (note) => {
     const div = document.createElement('div');
     div.className = 'note';
+    div.dataset.note = note.id;
     const head = document.createElement('div');
     head.className = 'note-head';
     const at = document.createElement('span');
@@ -802,6 +809,8 @@ function render() {
     renderCandidates();
     renderLibrary();
     renderFiles();
+    renderPorts();
+    renderShare();
     renderGit();
   });
 }
@@ -825,6 +834,7 @@ async function load() {
   snap = snapshot.value;
   notice('');
   render();
+  loadShare(false).catch(() => {});
   // 当前项目的待办数和改动数直接用刚读到的资料，不再跑一遍 git
   const open = snap.todos.filter((t) => !t.done).length;
   stats.set(dir, { tasks: Array.isArray(taskList) ? taskList : null, summary: { openTodos: open, candidates: snap.candidates.length, git: snap.git && { branch: snap.git.branch, changedFiles: snap.git.changedFiles } } });
@@ -947,6 +957,63 @@ function editDoc(id, content) {
   area.setSelectionRange(0, 0);
 }
 
+// ---------- 导出：把当前项目的待办和资料整理成一份 Markdown，保存到用户选的位置 ----------
+async function openExport() {
+  const dir = current.id;
+  const hasIntro = Boolean(snap?.docs.intro?.content.trim());
+  const box = h('input');
+  box.type = 'checkbox';
+  box.checked = hasIntro;
+  box.disabled = !hasIntro;
+  const option = h('label', 'export-opt');
+  option.append(box, h('span', '', S.export.intro));
+  const preview = h('div', 'md scroll');
+  const body = h('div');
+  body.append(option, preview);
+  let file = null;
+  const save = todoButton(S.export.save, () => saveExport(file), 'primary');
+  const refresh = async () => {
+    save.disabled = true;
+    try {
+      file = await call('exportProject', { dir, title: current.label, lang, intro: box.checked });
+      preview.innerHTML = markdown(file.content);
+      save.disabled = false;
+    } catch (err) {
+      preview.replaceChildren(text(fmt(S.failed, { m: err.message })));
+    }
+  };
+  box.addEventListener('change', refresh);
+  showViewer(fmt(S.export.title, { p: current.label }), body, [closeButton(), save]);
+  await refresh();
+}
+
+// 能弹「另存为」就让用户选位置；嵌入页里不让弹（或旧版内核没有这个接口）时退回下载。
+async function saveExport(file) {
+  const blob = new Blob([file.content], { type: 'text/markdown;charset=utf-8' });
+  if (typeof window.showSaveFilePicker === 'function') {
+    try {
+      const handle = await window.showSaveFilePicker({ suggestedName: file.name, types: [{ description: 'Markdown', accept: { 'text/markdown': ['.md'] } }] });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      $('viewer').close();
+      toast(fmt(S.export.saved, { f: handle.name }));
+      return;
+    } catch (err) {
+      if (err.name === 'AbortError') return; // 用户在选择窗口里点了取消
+    }
+  }
+  const a = h('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = file.name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  $('viewer').close();
+  toast(fmt(S.export.downloaded, { f: file.name }));
+}
+
 function openAsk(next) {
   ask = next;
   $('ask-title').textContent = next.heading;
@@ -1008,17 +1075,328 @@ $('ask').addEventListener('close', async () => {
   }
 });
 
+// ---------- 公开访问：把项目的本地端口映射到公网 ----------
+// 隧道用这台电脑上已装的 cloudflared / tailscale 建立（在 node/tunnel.cjs 里）；这里只选方式、填参数、显示地址。
+// 只走 HTTPS 的方式；没装的工具只提示需要用户自己先装好，插件不提供安装。
+const SHARE_MODES = [['cloudflare-quick', 'cloudflared'], ['cloudflare', 'cloudflared'], ['tailscale', 'tailscale']];
+const TOOL_OF = Object.fromEntries(SHARE_MODES);
+let share = null; // 这台电脑上的隧道 { tunnels, projects, loggingIn }；读不到时为 { error }
+let shareTools = null; // 检测到的工具；null = 需要重新检测
+let shareDraft = null; // 当前项目表单里填的内容；切换项目时清空
+let shareBusy = false;
+let cfLoginUrl = null;
+
+const tunnelOf = (dir) => share?.tunnels?.find((t) => t.dir === dir);
+const portsOf = (dir) => share?.ports?.[dir] || [];
+const isPublic = (dir) => tunnelOf(dir)?.state === 'online';
+
+async function loadShare(withTools) {
+  const wasLoggingIn = share?.loggingIn;
+  const [state, tools] = await Promise.allSettled([call('tunnelList'), withTools || !shareTools ? call('tunnelTools') : shareTools]);
+  share = state.status === 'fulfilled' ? state.value : { error: state.reason.message };
+  if (tools.status === 'fulfilled') shareTools = tools.value;
+  // Cloudflare 登录结束（浏览器里授权完或放弃）后重新检测一次，才知道登没登上。
+  if (wasLoggingIn && !share.loggingIn) {
+    cfLoginUrl = null;
+    shareTools = await call('tunnelTools').catch(() => shareTools);
+  }
+  renderRail();
+  if (view === 'project' && snap) {
+    renderPorts();
+    renderShare();
+  }
+}
+
+function h(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+async function copyText(value, message = S.share.copied) {
+  try {
+    await navigator.clipboard.writeText(value);
+  } catch {
+    // 嵌入页里剪贴板接口可能不可用，退回旧办法
+    const area = h('textarea');
+    area.value = value;
+    document.body.append(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  }
+  toast(message);
+}
+const openLink = (url) => call('openUrl', { url }).catch((err) => toast(fmt(S.failed, { m: err.message })));
+
+function shareField(label, input) {
+  const box = h('label', 'share-field');
+  box.append(h('span', '', label), input);
+  return box;
+}
+function draftInput(key, { type = 'text', placeholder = '', onInput } = {}) {
+  const input = h('input');
+  input.type = type;
+  input.placeholder = placeholder;
+  input.value = shareDraft[key] ?? '';
+  input.addEventListener('input', () => {
+    shareDraft[key] = input.value;
+    onInput?.();
+  });
+  return input;
+}
+
+const shareError = (error) => S.share.errors[error?.code] || S.share.errors.TOOL_FAILED;
+
+// 正在填写时不被自动刷新冲掉；用户自己的操作传 force。
+function renderShare(force) {
+  const body = $('share-body');
+  if (!force && body.contains(document.activeElement) && document.activeElement.matches('input, select')) return;
+  const tunnel = tunnelOf(current.id);
+  $('share-state').textContent = tunnel?.state === 'online' ? S.share.online : '';
+  body.replaceChildren();
+  if (share?.error) body.append(h('p', 'empty', fmt(S.failed, { m: share.error })));
+  else if (!share || !shareTools) body.append(h('p', 'empty', S.share.checking));
+  else if (tunnel) renderTunnel(body, tunnel);
+  else renderShareForm(body);
+}
+
+function renderTunnel(body, t) {
+  const mode = S.share.modes[t.mode];
+  const acts = h('div', 'actions');
+  if (t.state === 'starting') {
+    body.append(h('p', 'meta', fmt(S.share.starting, { mode: mode.name })));
+    acts.append(todoButton(S.share.stop, stopShare));
+  } else if (t.state === 'online') {
+    const row = h('div', 'share-url');
+    const link = h('button', 'share-link', t.url);
+    link.type = 'button';
+    link.title = S.share.openInBrowser;
+    link.addEventListener('click', () => openLink(t.url));
+    row.append(link, todoButton(S.share.copy, () => copyText(t.url), 'ghost small'));
+    body.append(row);
+    const codeRow = h('div', 'share-key');
+    codeRow.append(h('span', '', fmt(S.share.code, { c: t.code })), todoButton(S.share.copyCode, () => copyText(t.code), 'ghost small'));
+    const inviteRow = h('div', 'share-acts');
+    inviteRow.append(todoButton(S.share.invite, copyInvite));
+    body.append(codeRow, inviteRow, h('p', 'meta', S.share.accessHint));
+    body.append(h('p', 'meta', fmt(S.share.onlineMeta, { port: t.port, mode: mode.name, t: ago(t.startedAt) })));
+    if (mode.note) body.append(h('p', 'meta', mode.note));
+    acts.append(todoButton(S.share.stop, stopShare));
+  } else {
+    body.append(h('p', 'warn', shareError(t.error)));
+    if (t.error?.actionUrl) acts.append(todoButton(S.share.openAction, () => openLink(t.error.actionUrl)));
+    if (t.error?.message && t.error.message !== t.error.code) {
+      const details = h('details', 'share-log');
+      details.append(h('summary', '', S.share.details), h('pre', '', t.error.message));
+      body.append(details);
+    }
+    acts.append(todoButton(S.share.dismiss, stopShare), todoButton(S.share.retry, () => confirmShare(t.mode, share.projects?.[t.dir]?.port ?? t.port), 'primary'));
+  }
+  body.append(acts);
+}
+
+function defaultMode() {
+  return (SHARE_MODES.find(([, tool]) => shareTools[tool]?.installed) || SHARE_MODES[0])[0];
+}
+
+function renderShareForm(body) {
+  const saved = share.projects?.[current.id] || {};
+  shareDraft ||= {
+    // 上次公开过的端口优先；没有就用这个项目分配的第一个端口
+    mode: TOOL_OF[saved.mode] ? saved.mode : defaultMode(), port: String(saved.port || portsOf(current.id)[0]?.port || ''),
+    hostname: saved.hostname || '',
+  };
+  const d = shareDraft;
+  // 表单建好之后才分配的端口（在端口卡片里或 AI 申请的）也补进空着的端口栏
+  if (!d.port && portsOf(current.id)[0]) d.port = String(portsOf(current.id)[0].port);
+  const tool = TOOL_OF[d.mode];
+  const info = shareTools[tool];
+  const form = h('div', 'share-form');
+  body.append(form);
+
+  const select = h('select');
+  for (const [id, t] of SHARE_MODES) {
+    select.append(new Option(shareTools[t]?.installed ? S.share.modes[id].name : fmt(S.share.notInstalledTag, { m: S.share.modes[id].name }), id));
+  }
+  select.value = d.mode;
+  select.addEventListener('change', () => { d.mode = select.value; renderShare(true); });
+  form.append(shareField(S.share.mode, select), h('p', 'meta', S.share.modes[d.mode].hint));
+
+  if (!info?.installed) {
+    const acts = h('div', 'share-acts');
+    acts.append(todoButton(S.share.recheck, () => loadShare(true)));
+    form.append(h('p', 'warn', fmt(S.share.notInstalled, { t: tool })), acts);
+    return;
+  }
+
+  const start = todoButton(shareBusy ? S.share.startingShort : S.share.start, () => confirmShare(d.mode, d.port), 'primary');
+  const ready = () => {
+    const port = Number(d.port);
+    let ok = Number.isInteger(port) && port > 0 && port < 65536;
+    if (d.mode === 'cloudflare') ok &&= shareTools.cloudflared.loggedIn && Boolean(d.hostname.trim());
+    if (d.mode === 'tailscale') ok &&= shareTools.tailscale.running;
+    start.disabled = shareBusy || !ok;
+  };
+  form.append(shareField(S.share.port, draftInput('port', { type: 'number', placeholder: '5173', onInput: ready })));
+  const assigned = portsOf(current.id);
+  if (assigned.length) {
+    // 项目分配了几个端口时点一下切换
+    const chips = h('div', 'share-acts');
+    chips.append(h('span', 'meta', S.share.assigned), ...assigned.map((p) => todoButton(`${p.name} ${p.port}`, () => {
+      d.port = String(p.port);
+      renderShare(true);
+    }, String(p.port) === d.port ? 'small' : 'ghost small')));
+    form.append(chips);
+  }
+
+  if (d.mode === 'cloudflare') renderCloudflare(form, ready);
+  if (d.mode === 'tailscale') {
+    form.append(shareTools.tailscale.running
+      ? h('p', 'meta', fmt(S.share.tsHost, { h: shareTools.tailscale.host || '' }))
+      : h('p', 'warn', S.share.tsNotRunning));
+  }
+
+  const acts = h('div', 'actions');
+  acts.append(start);
+  form.append(acts);
+  ready();
+}
+
+function renderCloudflare(form, ready) {
+  const cf = shareTools.cloudflared;
+  if (cf.loggedIn) {
+    form.append(shareField(S.share.hostname, draftInput('hostname', { placeholder: 'demo.example.com', onInput: ready })), h('p', 'meta', S.share.hostnameHint));
+    return;
+  }
+  form.append(h('p', 'meta', share.loggingIn ? S.share.cfWaiting : S.share.cfLoginHint));
+  const acts = h('div', 'share-acts');
+  if (share.loggingIn && cfLoginUrl) acts.append(todoButton(S.share.cfOpenAgain, () => openLink(cfLoginUrl)));
+  if (!share.loggingIn) acts.append(todoButton(S.share.cfLogin, cloudflareLogin));
+  acts.append(todoButton(S.share.recheck, () => loadShare(true)));
+  form.append(acts);
+}
+
+// 公开前说清楚公开的是什么、有什么风险，用户勾选确认后才开始。
+function confirmShare(mode, port) {
+  $('share-confirm-title').textContent = fmt(S.share.confirmTitle, { port });
+  $('share-confirm-body').replaceChildren(...S.share.confirmPoints.map((point) => h('li', '', fmt(point, { port, via: S.share.modes[mode].via }))));
+  $('share-confirm-check').checked = false;
+  $('share-confirm-ok').disabled = true;
+  $('share-confirm').onclose = () => {
+    if ($('share-confirm').returnValue === 'ok' && $('share-confirm-check').checked) startShare(mode);
+  };
+  $('share-confirm').showModal();
+}
+
+async function copyInvite() {
+  try {
+    const { url } = await call('tunnelInvite', { dir: current.id });
+    await copyText(url, S.share.inviteCopied);
+  } catch (err) {
+    toast(S.share.errors[err.code] || fmt(S.failed, { m: err.message }));
+  }
+}
+
+async function cloudflareLogin() {
+  try {
+    const res = await call('tunnelLogin');
+    if (res.url) {
+      cfLoginUrl = res.url;
+      toast(S.share.cfOpened);
+    }
+  } catch (err) {
+    toast(fmt(S.failed, { m: S.share.errors[err.code] || err.message }));
+  }
+  await loadShare(true);
+}
+
+async function startShare(mode) {
+  const dir = current.id;
+  const saved = share.projects?.[dir] || {};
+  // 重试时表单不在页面上，用上次保存的设置。
+  const d = shareDraft && shareDraft.mode === mode ? shareDraft : { ...saved, mode };
+  shareBusy = true;
+  renderShare(true);
+  try {
+    const res = await call('tunnelStart', {
+      dir, mode, port: Number(d.port), hostname: d.hostname?.trim() || undefined,
+    });
+    if (res.state === 'online') toast(S.share.started);
+  } catch (err) {
+    // 等待超时只说明还没连上，隧道还在建，状态变化时会刷新。
+    if (err.code !== 'TIMEOUT') toast(S.share.errors[err.code] || fmt(S.failed, { m: err.message }));
+  } finally {
+    shareBusy = false;
+  }
+  if (current?.id === dir) shareDraft = null;
+  await loadShare(false);
+}
+
+async function stopShare() {
+  try {
+    await call('tunnelStop', { dir: current.id });
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+  }
+  await loadShare(false);
+}
+
+// ---------- 端口：给项目登记不冲突的本地端口，登记在这台电脑上（node/tunnel.cjs 的 ports.json） ----------
+function renderPorts() {
+  const list = portsOf(current.id);
+  $('port-count').textContent = list.length ? String(list.length) : '';
+  $('port-list').replaceChildren(...list.map((p) => {
+    const li = h('li');
+    const name = h('div', 'name', p.name);
+    name.append(h('small', '', `localhost:${p.port}`));
+    li.append(name, todoButton(S.ports.release, () => releasePort(p), 'ghost danger'));
+    return li;
+  }));
+  if (!list.length) $('port-list').replaceChildren(h('li', 'empty', S.ports.empty));
+}
+
+async function allocatePort(event) {
+  event.preventDefault();
+  const name = $('port-name').value.trim();
+  const port = $('port-number').value.trim();
+  if (!name || !current) return;
+  const projectName = (dir) => projects.find((p) => p.id === dir)?.label || dir;
+  try {
+    const res = await call('allocatePort', { dir: current.id, name, port: port ? Number(port) : undefined });
+    $('port-name').value = '';
+    $('port-number').value = '';
+    toast([fmt(res.existing ? S.ports.existing : S.ports.allocated, res), res.listening ? fmt(S.ports.listening, res) : ''].filter(Boolean).join(' '));
+  } catch (err) {
+    const message = S.ports.errors[err.code];
+    toast(message ? fmt(message, { port, p: projectName(err.message) }) : fmt(S.failed, { m: err.message }));
+  }
+  await loadShare(false);
+}
+
+async function releasePort(p) {
+  try {
+    await call('releasePort', { dir: current.id, name: p.name });
+    toast(fmt(S.ports.released, p));
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+  }
+  await loadShare(false);
+}
+
 // ---------- 全部项目总览 ----------
 const ATTENTION = new Set(['awaiting', 'error']);
 
 async function loadOverview() {
   $('board').hidden = true;
   $('path').hidden = true;
-  await loadStats(true);
+  await Promise.all([loadStats(true), loadShare(false).catch(() => {})]);
   if (view !== 'all') return;
   notice('');
-  withKept(() => renderOverview(projects.map((p) => ({ project: p, ...stats.get(p.id) }))));
+  redrawOverview();
 }
+const redrawOverview = () => withKept(() => renderOverview(projects.map((p) => ({ project: p, ...stats.get(p.id) }))));
 
 // 读各项目的任务；full 时再读待办数和 Git 摘要（每个项目都要跑 git，只在整体刷新时读），否则沿用上次的。
 async function loadStats(full) {
@@ -1080,6 +1458,7 @@ function renderRail() {
     if (!badges.length && summary?.openTodos) {
       badges.push(badge('', fmt(S.overview.todos, { n: summary.openTodos })));
     }
+    if (isPublic(p.id)) badges.push(badge('dot public', S.share.badge));
     return item(p.id, p.label, badges);
   }));
 }
@@ -1119,6 +1498,7 @@ function projectCard(row) {
   if (row.running) badge(fmt(S.overview.running, { n: row.running }), 'running');
   if (row.done) badge(fmt(S.overview.done, { n: row.done }), 'done');
   if (row.tasks && !row.attention && !row.running && !row.done) badge(S.overview.quiet, 'muted');
+  if (isPublic(row.project.id)) badge(S.share.badge, 'public');
   if (row.summary?.candidates) badge(fmt(S.overview.candidates, { n: row.summary.candidates }), 'todos');
   if (row.summary) badge(row.summary.openTodos ? fmt(S.overview.todos, { n: row.summary.openTodos }) : S.overview.noTodos, row.summary.openTodos ? 'todos' : 'muted');
 
@@ -1136,6 +1516,89 @@ function projectCard(row) {
   return card;
 }
 
+// ---------- 全文搜索：跨所有项目搜待办、收集的资料和知识文档 ----------
+let searchSeq = 0; // 只显示最后一次搜索的结果
+
+async function runSearch() {
+  const query = $('search').value.trim();
+  const seq = ++searchSeq;
+  document.body.classList.toggle('searching', Boolean(query));
+  const box = $('search-results');
+  box.hidden = !query;
+  if (!query) return;
+  box.replaceChildren(h('p', 'empty', S.search.searching));
+  let results;
+  try {
+    ({ results } = await call('search', { query }));
+  } catch (err) {
+    if (seq === searchSeq) box.replaceChildren(h('p', 'empty', fmt(S.failed, { m: err.message })));
+    return;
+  }
+  if (seq !== searchSeq) return;
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const total = results.reduce((n, r) => n + r.hits.length, 0);
+  box.replaceChildren(h('p', 'meta', total ? fmt(S.search.count, { n: total }) : fmt(S.search.empty, { q: query })));
+  for (const { project, hits, more } of results) {
+    const section = h('section', 'card');
+    section.append(h('h2', '', `${project.label} `), ...hits.map((hit) => hitItem(project, hit, terms)));
+    section.firstChild.append(h('span', 'count', String(hits.length)));
+    if (more) section.append(h('p', 'meta', fmt(S.search.more, { n: hits.length })));
+    box.append(section);
+  }
+}
+
+function hitItem(project, hit, terms) {
+  const b = h('button', 'hit');
+  b.type = 'button';
+  const kind = hit.kind === 'todo' && hit.done ? 'done' : hit.kind;
+  const text = h('span', 'hit-text');
+  text.append(highlight(hit.kind === 'todo' ? hit.text : hit.snippet, terms));
+  const where = hit.kind === 'todo' ? hit.group : hit.kind === 'note' ? hit.at : [hit.name, hit.title].filter(Boolean).join(' · ');
+  if (where) text.append(' ', h('small', '', where));
+  b.append(h('span', 'pc-badge', S.search.kinds[kind]), text);
+  b.addEventListener('click', () => openHit(project.id, hit));
+  return b;
+}
+
+/** 把命中的词包进 <mark>；按原文位置切，不经 innerHTML。 */
+function highlight(value, terms) {
+  const lower = value.toLowerCase();
+  const marks = [];
+  for (const term of terms) {
+    for (let at = lower.indexOf(term); at >= 0; at = lower.indexOf(term, at + term.length)) marks.push([at, at + term.length]);
+  }
+  marks.sort((a, b) => a[0] - b[0]);
+  const frag = document.createDocumentFragment();
+  let pos = 0;
+  for (const [start, end] of marks) {
+    if (end <= pos) continue;
+    frag.append(value.slice(pos, Math.max(pos, start)), h('mark', '', value.slice(Math.max(pos, start), end)));
+    pos = end;
+  }
+  frag.append(value.slice(pos));
+  return frag;
+}
+
+/** 点结果：退出搜索，切到那个项目，再定位到那一条（展开所在的折叠区、滚过去闪一下）；文档直接打开查看。 */
+async function openHit(dir, hit) {
+  $('search').value = '';
+  runSearch();
+  await switchTo(dir);
+  if (current?.id !== dir || !snap) return;
+  if (hit.kind === 'doc') {
+    const file = snap.knowledge.find((f) => f.name === hit.name);
+    if (file) viewFile(file);
+    return;
+  }
+  const el = [...document.querySelectorAll(hit.kind === 'todo' ? '[data-todo]' : '[data-note]')]
+    .find((node) => (hit.kind === 'todo' ? node.dataset.todo === hit.text : node.dataset.note === hit.id));
+  if (!el) return;
+  for (let d = el.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  el.scrollIntoView({ block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 2000);
+}
+
 // ---------- 切换项目 / 刷新 ----------
 function switchTo(id) {
   $('project').value = id;
@@ -1143,6 +1606,7 @@ function switchTo(id) {
   editingIntro = null;
   introOpen = false;
   selected = null;
+  shareDraft = null;
   if (id === ALL) view = 'all';
   else {
     view = 'project';
@@ -1150,9 +1614,10 @@ function switchTo(id) {
     current = projects.find((p) => p.id === id);
   }
   remember(id);
+  $('export').hidden = view === 'all';
   $('title').textContent = view === 'all' ? S.allProjects : current.label;
   renderRail();
-  load();
+  return load();
 }
 
 // 正在改待办文字时不自动重绘，免得冲掉输入框（项目介绍编辑中由 renderIntro 自己跳过）。
@@ -1197,6 +1662,11 @@ async function init() {
   $('todo-add').addEventListener('submit', addTodo);
   $('note-new').placeholder = S.noteNew;
   $('note-add').addEventListener('submit', addNote);
+  $('port-name').placeholder = S.ports.namePh;
+  $('port-number').placeholder = S.ports.portPh;
+  $('port-allocate').textContent = S.ports.allocate;
+  $('port-hint').textContent = S.ports.hint;
+  $('port-add').addEventListener('submit', allocatePort);
   $('intro-more').addEventListener('click', () => { introOpen = !introOpen; fitIntro(); });
   // 关掉弹窗时清空内容，停止 iframe 里还在播放的音视频。
   $('viewer').addEventListener('close', () => $('viewer-body').replaceChildren());
@@ -1207,9 +1677,24 @@ async function init() {
     if (files.length && current) uploadFiles(files);
   });
   $('intro-edit').addEventListener('click', startIntroEdit);
+  $('export').textContent = S.export.button;
+  $('export').addEventListener('click', () => { if (current && snap) openExport(); });
   $('todo-select').addEventListener('click', toggleSelecting);
   $('todo-select-task').addEventListener('click', askForSelected);
   $('refresh').addEventListener('click', () => load());
+  $('search').placeholder = S.search.placeholder;
+  let searchTimer = null;
+  $('search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(runSearch, 300);
+  });
+  $('search').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      $('search').value = '';
+      runSearch();
+    }
+  });
+  $('share-confirm-check').addEventListener('change', () => { $('share-confirm-ok').disabled = !$('share-confirm-check').checked; });
 
   try {
     projects = await call('projects');
@@ -1232,6 +1717,8 @@ async function init() {
   // 任务事件到达时会立即刷新（见 channel.onmessage）；这里是兜底：
   // 自动化等不推送事件的任务每 30 秒重读一次，AI 在后台改的文件每 60 秒整体重读一次。
   document.addEventListener('visibilitychange', () => { if (idle()) load(); });
+  // 用户可能刚去装了 cloudflared 等工具，回到页面时重新检测。
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) shareTools = null; });
   let tick = 0;
   setInterval(() => {
     tick += 1;
