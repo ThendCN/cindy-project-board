@@ -3,42 +3,43 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Project Board</title>
 <style>
-:root{color-scheme:light dark;--fg:var(--color-text-primary,CanvasText);--muted:var(--color-text-secondary,GrayText);--line:var(--color-border-primary,color-mix(in srgb,CanvasText 14%,transparent));--hover:var(--color-background-secondary,color-mix(in srgb,CanvasText 7%,transparent));
+:root{color-scheme:light dark;--fg:var(--color-text-primary,CanvasText);--muted:var(--color-text-secondary,GrayText);--line:var(--color-border-primary,color-mix(in srgb,CanvasText 14%,transparent));--hover:var(--color-background-secondary,color-mix(in srgb,CanvasText 7%,transparent));--bg:var(--color-background-primary,Canvas);
 --awaiting:var(--color-text-warning,#c27c0e);--error:var(--color-text-danger,#d64545);--running:var(--color-text-info,#3a7bd5);--done:var(--color-text-success,#2f9e5b)}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0;background:transparent}
-body{padding:4px 6px 8px;font:12px/1.4 var(--font-sans,system-ui,sans-serif);color:var(--fg);overflow-x:hidden}
+body{padding:4px 6px 8px;font:14px/1.4 var(--font-sans,system-ui,sans-serif);color:var(--fg);overflow-x:hidden}
 button,select{font:inherit;color:inherit}
 button{background:transparent;border:0;border-radius:6px;padding:0;cursor:pointer;text-align:left}
 button:focus-visible,select:focus-visible{outline:2px solid var(--color-border-info,var(--fg));outline-offset:1px}
 .bar{display:flex;justify-content:flex-end;margin-bottom:2px}
-.bar select{font-size:11px;color:var(--muted);background:transparent;border:1px solid transparent;border-radius:6px;padding:1px 2px;cursor:pointer;max-width:100%}
+.bar select{font-size:13px;color:var(--muted);background:var(--bg);border:1px solid transparent;border-radius:6px;padding:1px 2px;cursor:pointer;max-width:100%}
 .bar select:hover{border-color:var(--line)}
-.dot{flex:none;width:7px;height:7px;border-radius:50%;background:currentColor}
+.bar option{color:var(--fg);background:var(--bg)}
+.dot{flex:none;width:8px;height:8px;border-radius:50%;background:currentColor}
 .awaiting{color:var(--awaiting)}.error{color:var(--error)}.running{color:var(--running)}.done{color:var(--done)}
-.row{display:flex;align-items:center;gap:7px;width:100%;padding:4px 6px;min-height:28px}
+.row{display:flex;align-items:center;gap:8px;width:100%;padding:5px 6px;min-height:34px}
 .row:hover{background:var(--hover)}
 .row .text{flex:1;display:flex;flex-direction:column;overflow:hidden}
 .title{color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.meta{color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .group{margin-bottom:6px}
-.head{display:flex;align-items:center;gap:6px;padding:4px 6px 2px;font-size:11px;font-weight:600}
+.head{display:flex;align-items:center;gap:6px;padding:4px 6px 2px;font-size:13px;font-weight:600}
 .head .count{color:var(--muted);font-weight:400}
-.toggle{display:block;width:100%;padding:3px 6px 3px 20px;color:var(--muted);font-size:11px}
+.toggle{display:block;width:100%;padding:4px 6px 4px 22px;color:var(--muted);font-size:12px}
 .toggle:hover{color:var(--fg)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;padding:2px 2px 6px}
-.chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:999px;padding:3px 9px;font-size:12px;white-space:nowrap}
+.chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:13px;white-space:nowrap}
 .chip[aria-expanded="true"]{background:var(--hover);border-color:transparent}
 .chip .label{color:var(--fg)}
-.project{display:flex;align-items:center;gap:6px;width:100%;padding:5px 6px;min-height:28px}
+.project{display:flex;align-items:center;gap:6px;width:100%;padding:6px;min-height:32px}
 .project:hover{background:var(--hover)}
 .project .name{flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.counts{display:flex;gap:6px;flex:none;font-size:11px}
+.counts{display:flex;gap:6px;flex:none;font-size:12px}
 .counts span{display:inline-flex;align-items:center;gap:3px}
 .nested{padding-left:8px}
-.note{color:var(--muted);padding:6px;font-size:12px}
+.note{color:var(--muted);padding:6px;font-size:13px}
 .note button{color:var(--fg);text-decoration:underline;margin-left:4px}
-.skipped{color:var(--muted);font-size:11px;padding:4px 6px 0}
+.skipped{color:var(--muted);font-size:12px;padding:4px 6px 0}
 [hidden]{display:none!important}
 </style>
 <div class="bar"><select id="style" aria-label="Style" hidden><option value="a"></option><option value="b"></option><option value="c"></option></select></div>
