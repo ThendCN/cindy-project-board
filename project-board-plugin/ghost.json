@@ -1,12 +1,12 @@
 {
   "schemaVersion": 3,
-  "minCindyVersion": "0.1.121",
+  "minCindyVersion": "0.1.136",
   "id": "project-board",
   "name": "Project Board",
   "description": "See each project's tasks by status, introduction, to-dos, AGENTS.md and other docs plus Git status in one page, plus an overview of all projects. Docs live in the project's .cindy folder, are committed with git, and can be edited directly or generated and updated by AI.",
   "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
-  "version": "0.9.0",
-  "releaseNotes": "Compared with the listed 0.8.1: New search box at the top searches to-dos, collected notes and Markdown docs in the library across all projects; matching ignores case, every word must appear, results are grouped by project and type, and clicking one opens that project and highlights the item or opens the doc. New Export button saves the current project's to-dos (open and done, keeping their groups) and notes as one Markdown file, optionally with the project introduction, after a preview; it lets you pick where to save when the app allows it and downloads the file otherwise. New Ports card reserves local ports for a project on this computer, several per project with a purpose name such as web or api, up to 20; a blank port picks the first free one from 4100 that no other project has reserved and nothing is listening on. Reservations are kept on this computer only, not in the project. The Public access card fills in the project's reserved port and lists the others to switch to. A new allocate_port tool lets AI reserve a port before setting up a dev server.",
+  "version": "0.10.0",
+  "releaseNotes": "Compared with the listed 0.9.0: New Tasks section in the left sidebar shows tasks across all projects that need you, failed, are running or just finished. Its header shows the counts even while collapsed, for example \"2 need you · 3 running\". Expand it to see the tasks and click one to open it; the list refreshes on its own while it is open. Pick one of three styles: Counts (a row of count chips, click one to list those tasks), By status (grouped by status, up to 5 per group, expandable) or By project (one row per project with its counts, click to see its tasks). Switch with the small menu at the top right of the section or with Sidebar style in Cindy's plugin settings; the default is By status. This replaces the experimental sidebar status strip, and Cindy 0.1.136 or later is required. Updating asks you to approve the new sidebar section, its page and the style setting; no new data permissions are added.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "locales": {
@@ -95,8 +95,60 @@
         },
         "required": ["project", "name"]
       }
+    },
+    {
+      "name": "board_sidebar_snapshot",
+      "description": "Called by the sidebar Tasks section page only. Reads task status across registered projects and returns the current snapshot; changes nothing.",
+      "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "name": "board_sidebar_wait",
+      "description": "Called by the sidebar Tasks section page only. Waits up to 25 seconds for the task snapshot to change from the given version, then returns it; changes nothing.",
+      "parameters": {
+        "type": "object",
+        "properties": { "version": { "type": "integer", "description": "Snapshot version the page already has." } },
+        "required": ["version"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "board_sidebar_open_task",
+      "description": "Called by the sidebar Tasks section page only. Opens the task the user clicked in the main window.",
+      "parameters": {
+        "type": "object",
+        "properties": { "taskId": { "type": "string", "description": "Task id from the snapshot." } },
+        "required": ["taskId"],
+        "additionalProperties": false
+      }
     }
   ],
+  "mcpApps": {
+    "ui": {
+      "resources": [{ "uri": "ui://project-board/sidebar", "file": "ui/sidebar.html" }],
+      "tools": {
+        "board_sidebar_snapshot": { "visibility": ["app"] },
+        "board_sidebar_wait": { "visibility": ["app"] },
+        "board_sidebar_open_task": { "visibility": ["app"] }
+      }
+    },
+    "host": {
+      "views": [{ "id": "sidebar", "title": "Tasks", "resourceUri": "ui://project-board/sidebar", "scope": "global" }],
+      "contributions": [{ "id": "sidebar-tasks", "title": "Tasks", "position": "sidebar.section", "view": "sidebar" }],
+      "settings": [
+        {
+          "id": "style",
+          "title": "Sidebar style",
+          "type": "string",
+          "default": "b",
+          "options": [
+            { "label": "Counts", "value": "a" },
+            { "label": "By status", "value": "b" },
+            { "label": "By project", "value": "c" }
+          ]
+        }
+      ]
+    }
+  },
   "manual": {
     "items": [
       {
@@ -116,7 +168,6 @@
     "targets": true,
     "observe": true
   },
-  "sidebarWidget": true,
   "launch": "resident",
   "subscribe": {
     "topics": [

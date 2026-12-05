@@ -152,69 +152,177 @@ channel.onmessage = async ({ data }) => {
   channel.postMessage(res);
 };
 
-// ---------- 侧栏状态条：跨项目的运行中、刚完成、待确认任务 ----------
-const STATUS_LABELS = {
-  'zh-CN': { running: '运行中', done: '刚完成', awaiting: '待确认', error: '出错' },
-  en: { running: 'Running', done: 'Finished', awaiting: 'Needs you', error: 'Error' },
-  ja: { running: '実行中', done: '完了', awaiting: '要確認', error: 'エラー' },
-  ko: { running: '실행 중', done: '완료', awaiting: '확인 필요', error: '오류' },
+// ---------- 侧栏分区：跨项目的待确认、出错、运行中、刚完成任务 ----------
+// 两类人在看同一份快照：分区标题（侧栏显示这个入口时）和展开的分区页面（长轮询 board_sidebar_wait）。
+// 都没有人看时不重算。
+const SECTION_ID = 'sidebar-tasks';
+const STATUS_ORDER = ['awaiting', 'error', 'running', 'done'];
+const STYLES = ['a', 'b', 'c']; // a 计数胶囊、b 按状态分组、c 按项目分组；和 ghost.json 的 style 设置一致
+const MAX_TASKS = 300;
+const WAIT_MS = 25000;
+// 分区标题：只列不为 0 的状态，全为 0 时显示 empty。宿主会在后面拼上插件名。
+const TITLE_LABELS = {
+  'zh-CN': { awaiting: '待处理', error: '出错', running: '运行中', done: '刚完成', empty: '任务', sep: ' ' },
+  'zh-TW': { awaiting: '待處理', error: '出錯', running: '執行中', done: '剛完成', empty: '任務', sep: ' ' },
+  en: { awaiting: 'need you', error: 'error', running: 'running', done: 'done', empty: 'Tasks', sep: ' ' },
+  ja: { awaiting: '要対応', error: 'エラー', running: '実行中', done: '完了', empty: 'タスク', sep: ' ' },
+  ko: { awaiting: '확인 필요', error: '오류', running: '실행 중', done: '완료', empty: '작업', sep: ' ' },
+  es: { awaiting: 'pendientes', error: 'con error', running: 'en curso', done: 'listas', empty: 'Tareas', sep: ' ' },
+  fr: { awaiting: 'à valider', error: 'en erreur', running: 'en cours', done: 'terminées', empty: 'Tâches', sep: ' ' },
+  de: { awaiting: 'offen', error: 'Fehler', running: 'läuft', done: 'fertig', empty: 'Aufgaben', sep: ' ' },
+  'pt-BR': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ' },
+  'pt-PT': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ' },
 };
-let widgetLabels = STATUS_LABELS.en;
-let widgetTimer = null;
-let widgetRunning = false;
-let widgetDirty = false; // 统计期间又来了事件，结束后再报一次
-let widgetRetired = false; // 宿主不支持这个能力时不再重试
+let titleLabels = TITLE_LABELS.en;
+let snapshot = null;
+let version = 0;
+const waiters = new Map(); // callId → 到点交卷的定时器
+let sectionTimer = null;
+let sectionRunning = false;
+let sectionDirty = false; // 统计期间又来了事件，结束后再算一次
 
-function onWidgetError(err) {
-  if (/HOST_NOT_READY/.test(err.message)) setTimeout(scheduleSidebarWidget, 5000); // 启动时数据库可能还没好
-  else widgetRetired = true;
+function pickTitleLabels(locale) {
+  const value = String(locale || '');
+  if (TITLE_LABELS[value]) return TITLE_LABELS[value];
+  if (/^zh-(Hant|TW|HK|MO)/.test(value)) return TITLE_LABELS['zh-TW'];
+  const base = value.split('-')[0];
+  const key = Object.keys(TITLE_LABELS).find((k) => k.split('-')[0] === base);
+  return TITLE_LABELS[key] || TITLE_LABELS.en;
 }
 
-async function publishSidebarWidget() {
-  const byStatus = new Map(Object.keys(STATUS_LABELS.en).map((status) => [status, []]));
-  for (const { id } of await listProjects()) {
-    // 目录被删的项目跳过，不影响其它项目。
-    const list = await tasks({ dir: id }).catch((err) => {
-      if (/TARGET_UNAVAILABLE/.test(err.message)) return [];
-      throw err;
-    });
-    for (const task of list) {
-      if (!task.archived) byStatus.get(task.status)?.push(task);
-    }
+function sectionTitle(counts) {
+  const parts = STATUS_ORDER.filter((s) => counts[s] > 0).map((s) => `${counts[s]}${titleLabels.sep}${titleLabels[s]}`);
+  return parts.length ? parts.join(' · ') : titleLabels.empty;
+}
+
+const hasTitleConsumer = () => cindy.ui?.hasConsumers?.(SECTION_ID) === true;
+
+function publishTitle() {
+  if (!snapshot || snapshot.error) return;
+  cindy.ui?.updateContribution?.(SECTION_ID, () => ({ title: sectionTitle(snapshot.counts) }))?.catch(() => {});
+}
+
+// 样式存在插件 /kv 的 style 键（Cindy 统一设置登记的同名字段），缺省 b。
+async function readStyle() {
+  try {
+    const { style } = await (await fetch('/kv')).json();
+    return STYLES.includes(style) ? style : 'b';
+  } catch {
+    return 'b';
   }
-  const groups = [...byStatus].filter(([, list]) => list.length > 0).map(([status, list]) => ({
-    key: status,
-    label: widgetLabels[status],
-    tone: status,
-    taskIds: list.sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, 50).map((task) => task.id),
-  }));
-  // 被拒（如权限被撤）不当成永久失败，下一个事件再试；旧版宿主不认识这条消息会抛错，走 onWidgetError。
-  await cindy.send({ type: 'sidebar-widget', groups });
 }
 
-function scheduleSidebarWidget() {
-  if (widgetRetired || widgetTimer) return;
-  if (widgetRunning) {
-    widgetDirty = true;
+async function collectSnapshot() {
+  const style = await readStyle();
+  const counts = { awaiting: 0, error: 0, running: 0, done: 0 };
+  if (typeof cindy.observe?.projectTasks !== 'function') return { style, counts, tasks: [], skipped: [], error: 'OBSERVE_UNSUPPORTED' };
+  const all = [];
+  const skipped = [];
+  try {
+    for (const project of await listProjects()) {
+      let list;
+      try {
+        list = await tasks({ dir: project.id });
+      } catch (err) {
+        // 目录被删的项目跳过，不影响其它项目。
+        if (!/TARGET_UNAVAILABLE/.test(err.message)) throw err;
+        skipped.push({ project: { id: project.id, label: project.label }, code: 'TARGET_UNAVAILABLE' });
+        continue;
+      }
+      for (const t of list) {
+        if (t.archived || !(t.status in counts)) continue;
+        counts[t.status] += 1;
+        all.push({ id: t.id, title: t.title, status: t.status, project: { id: project.id, label: project.label }, lastActivityAt: t.lastActivityAt });
+      }
+    }
+  } catch (err) {
+    const code = err.code || (/^[A-Z_]+$/.test(err.message) ? err.message : 'FAILED');
+    return { style, counts, tasks: [], skipped, error: code };
+  }
+  all.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  return { style, counts, tasks: all.slice(0, MAX_TASKS), skipped };
+}
+
+async function refreshSnapshot() {
+  const next = await collectSnapshot();
+  if (next.error === 'HOST_NOT_READY') setTimeout(scheduleSection, 5000); // 启动时数据库可能还没好
+  const same = snapshot && JSON.stringify({ ...snapshot, version: 0, generatedAt: 0 }) === JSON.stringify({ ...next, version: 0, generatedAt: 0 });
+  if (!same) {
+    version += 1;
+    snapshot = { ...next, version, generatedAt: Date.now() };
+    publishTitle();
+    for (const callId of [...waiters.keys()]) finishWait(callId);
+  }
+}
+
+function scheduleSection() {
+  if (sectionTimer) return;
+  if (sectionRunning) {
+    sectionDirty = true;
     return;
   }
-  // 统计串行，下一次至少隔 1 秒，所以两次上报不会撞上宿主 500 毫秒的限速。
-  widgetTimer = setTimeout(async () => {
-    widgetTimer = null;
-    widgetRunning = true;
-    await publishSidebarWidget().catch(onWidgetError);
-    widgetRunning = false;
-    if (widgetDirty) {
-      widgetDirty = false;
-      scheduleSidebarWidget();
+  if (!hasTitleConsumer() && waiters.size === 0) return;
+  // 统计串行，下一次至少隔 1 秒：一批任务同时结束只算一次。
+  sectionTimer = setTimeout(async () => {
+    sectionTimer = null;
+    sectionRunning = true;
+    await refreshSnapshot().catch(() => {});
+    sectionRunning = false;
+    if (sectionDirty) {
+      sectionDirty = false;
+      scheduleSection();
     }
   }, 1000);
 }
 
-async function startSidebarWidget() {
-  const app = await cindy.request({ kind: 'app-context' });
-  widgetLabels = STATUS_LABELS[app.context?.locale] || STATUS_LABELS.en;
-  scheduleSidebarWidget();
+// 页面工具按 MCP 结果交卷：数据放 structuredContent，失败用 isError。
+function sendResult(callId, data) {
+  cindy.send({ type: 'tool-result', callId, ok: true, result: { content: [{ type: 'text', text: 'ok' }], structuredContent: data } });
+}
+
+function finishWait(callId) {
+  clearTimeout(waiters.get(callId));
+  waiters.delete(callId);
+  sendResult(callId, snapshot);
+}
+
+// 页面调用的工具：结果只回页面，不进模型。分区收起时宿主取消在途调用，卷子作废；等待者最多 25 秒后自行交卷移除。
+const PAGE_TOOLS = {
+  // 页面打开、重试、切换样式后调用：总是现算，顺带读到刚写进 /kv 的样式。
+  async board_sidebar_snapshot({ callId }) {
+    await refreshSnapshot();
+    sendResult(callId, snapshot);
+  },
+  async board_sidebar_wait({ callId, args }) {
+    if (!snapshot) await refreshSnapshot();
+    if (args.version !== snapshot.version) return sendResult(callId, snapshot);
+    // 到点重算一次再交卷，兼当兜底刷新（比如在 Cindy 设置里改了样式）。
+    waiters.set(callId, setTimeout(async () => {
+      waiters.set(callId, null);
+      await refreshSnapshot().catch(() => {});
+      if (waiters.has(callId)) finishWait(callId);
+    }, WAIT_MS));
+  },
+  async board_sidebar_open_task({ callId, args }) {
+    await cindy.observe.openTask({ taskId: args.taskId });
+    sendResult(callId, { opened: true });
+  },
+};
+
+async function runPageTool({ callId, tool, args }) {
+  try {
+    await PAGE_TOOLS[tool]({ callId, args: args || {} });
+  } catch (err) {
+    waiters.delete(callId);
+    cindy.send({ type: 'tool-result', callId, ok: true, result: { isError: true, content: [{ type: 'text', text: err.code || err.message }] } });
+  }
+}
+
+async function startSection() {
+  const app = await cindy.request({ kind: 'app-context' }).catch(() => null);
+  titleLabels = pickTitleLabels(app?.context?.locale);
+  await cindy.ping?.(); // 取回已有的入口需求（侧栏已显示时不会再发 ui-consumers）
+  scheduleSection();
 }
 
 // ---------- 给 Agent 调用的工具（伙伴经 ghost_call 记待办、存资料） ----------
@@ -272,6 +380,7 @@ const TOOLS = {
 };
 
 async function runTool({ callId, tool, args }) {
+  if (PAGE_TOOLS[tool]) return runPageTool({ callId, tool, args });
   try {
     cindy.send({ type: 'tool-result', callId, ok: true, result: await TOOLS[tool](args || {}) });
   } catch (err) {
@@ -285,8 +394,12 @@ async function runTool({ callId, tool, args }) {
 cindy.onHostMessage((msg) => {
   if (msg?.type === 'tool-call') return runTool(msg);
   if (msg?.type === 'host-context-changed' && msg.context?.locale) {
-    widgetLabels = STATUS_LABELS[msg.context.locale] || STATUS_LABELS.en;
-    return scheduleSidebarWidget();
+    titleLabels = pickTitleLabels(msg.context.locale);
+    return publishTitle();
+  }
+  if (msg?.type === 'ui-consumers') {
+    publishTitle();
+    return scheduleSection();
   }
   if (msg?.type !== 'event' || msg.name?.startsWith('did-thinking-')) return;
   // 隧道连上、断开，或隧道进程停了（插件停用、崩溃）：只让主视图重读隧道状态，不当成任务事件。
@@ -300,9 +413,9 @@ cindy.onHostMessage((msg) => {
     }
     return;
   }
-  scheduleSidebarWidget(); // 切换任务不用刷新看板，但看过「刚完成」的任务后状态条要变
+  scheduleSection(); // 切换任务不用刷新看板，但看过「刚完成」的任务后侧栏分区要变
   if (msg.name === 'did-session-switched') return;
   channel.postMessage({ type: 'event', name: msg.name, dropped: msg.dropped || 0 });
 });
 
-startSidebarWidget().catch(onWidgetError);
+startSection().catch(() => {});
