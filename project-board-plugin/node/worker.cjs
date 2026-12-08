@@ -2,11 +2,13 @@
 // 项目看板 Node 工作进程：读项目资料与 Git 状态，按用户操作改写 .cindy/project.md、.cindy/todos.md 与收集的资料。
 // 项目目录由 main.js 校验（必须是 Cindy 已登记的项目）后传入。
 const fs = require('node:fs/promises');
-const { constants } = require('node:fs');
+// 同步版的 fs：绑定到核对过的目录的操作必须同步执行（见下方「项目里的文件」）。经模块对象调用，测试可以挂上钩子。
+const fsSync = require('node:fs');
+const { constants } = fsSync;
 const http = require('node:http');
 const path = require('node:path');
 const readline = require('node:readline');
-const { execFile, spawn } = require('node:child_process');
+const { execFile } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 
 const KNOWLEDGE_DIR = '.cindy/project-knowledge';
@@ -18,7 +20,7 @@ const DOCS = {
   claude: 'CLAUDE.md',
   notes: `${KNOWLEDGE_DIR}/notes.md`,
 };
-// 资料库文件只认 project-knowledge/ 直接下面的文件名：不带路径、不以点开头（点开头的是隐藏文件和上传中的临时文件）。
+// 资料库文件只认 project-knowledge/ 直接下面的文件名：不带路径、不以点开头（点开头的是隐藏文件）。
 // notes.md 单独按条解析，不算在文件清单里。
 const FILE_NAME = /^[^./\\][^/\\\x00-\x1f]*$/;
 const NOTES_NAME = 'notes.md';
@@ -27,13 +29,9 @@ const TOC_NAME = 'TOC.md';
 const CANDIDATES_DIR = '.cindy/.knowledge-candidates';
 const CANDIDATES_FILE = `${CANDIDATES_DIR}/candidates.json`;
 const CANDIDATE_KINDS = new Set(['term', 'architecture', 'correction']);
-// 和 Cindy 自己建的 worktree 放在同一目录、同一分支前缀（cindy/）。宿主只回收自己登记过的 worktree，不会动这些。
-const WORKTREES_DIR = '.cindy-worktrees';
-const WORKTREE_NAME = /^todo-[0-9a-f]{8}$/;
 // 候选的目标文件：不带空格和括号，才能直接写进 TOC.md 的链接。
 const CANDIDATE_NAME = /^[^\s./\\()<>][^\s/\\()<>\x00-\x1f]*\.md$/i;
-const MAX_UPLOAD = 50 * 1024 * 1024;
-// 看板能在页面里预览的类型；其余（docx、xlsx 等）用系统应用打开。
+// 看板能在页面里预览的类型；其余（docx、xlsx 等）请用户在文件管理器里打开。
 const TYPES = {
   md: ['md', 'text/markdown; charset=utf-8'],
   png: ['image', 'image/png'], jpg: ['image', 'image/jpeg'], jpeg: ['image', 'image/jpeg'], gif: ['image', 'image/gif'],
@@ -59,20 +57,31 @@ function reply(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
 }
 
-// ---------- 项目里的文件：只经过下面几个函数读写，每一步都绑定到核对过的项目目录 ----------
-// 打开时不跟随最后一级的软链接；读的时候不等命名管道（Windows 没有这两个选项，为 0）。
+// ---------- 项目里的文件：只经过下面几个函数读写，每一步都绑定到核对过的目录 ----------
+// 做法：同步地把工作进程的当前目录（cwd）从项目根逐级切进目标所在的目录，每进一级都核对 cwd 正是预期的真实路径，
+// 然后只用单级文件名打开、建目录、读目录。cwd 指向目录本身（inode）而不是路径：核对之后路径上的目录被改名、被换成软链接，
+// 后面的操作仍落在核对过的那个目录里，效果等同 openat 一类按目录句柄的调用。
+// 整段是同步的，中间不会插进别的 JS 改 cwd；做完切回启动时的目录。fn 必须是同步函数。
+// 打开时不跟随软链接；不等命名管道（Windows 没有这两个选项，为 0）。
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
-const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
-const CREATE_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
+const NONBLOCK = constants.O_NONBLOCK ?? 0;
+const READ_FLAGS = constants.O_RDONLY | NONBLOCK | NOFOLLOW;
+const WRITE_FLAGS = constants.O_WRONLY | NONBLOCK | NOFOLLOW;
+const CREATE_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW;
 const OUTSIDE_PROJECT = 'OUTSIDE_PROJECT';
 const MAX_LINK_HOPS = 40;
+const START_DIR = process.cwd();
 
 function outsideProject(rel) {
   return Object.assign(new Error(`${OUTSIDE_PROJECT}: ${rel} points outside the project`), { code: OUTSIDE_PROJECT });
 }
 
+function notRegular(rel) {
+  return Object.assign(new Error(`${rel} is not a regular file`), { code: 'NOT_FILE' });
+}
+
 /**
- * 项目里 rel 的真实绝对路径。所有按项目路径读、写、上传、删除的地方都先经过这里：
+ * 项目里 rel 预期的真实绝对路径，只用来算出该进哪个目录、核对 cwd 时和谁比，不直接拿它读写：
  * 项目目录取 realpath；目标已存在就对目标取 realpath，还不存在就对最近一级已存在的上级目录取 realpath 再接上其余部分；
  * 悬空的软链接按它指向的位置算。结果用 path.relative 判断，落在项目目录外就报 OUTSIDE_PROJECT。
  * 指向项目内的软链接照常放行，返回它指向的真实路径。
@@ -104,115 +113,181 @@ async function projectPath(dir, rel) {
   return target;
 }
 
-/** folder 的真实路径还是它自己：这条路径上没有被换进软链接。 */
-async function checkRealDir(folder) {
-  if ((await fs.realpath(folder)) !== folder) throw outsideProject(folder);
-}
-
 const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
 
-/** 打开的文件此刻真实在哪：Linux 上读 /proc/self/fd；别的系统读不到，为 null，只靠 dev/ino 比对。 */
-async function openedPath(handle) {
-  if (process.platform !== 'linux') return null;
-  return fs.readlink(`/proc/self/fd/${handle.fd}`).catch(() => null);
+/**
+ * cwd 此刻真实在 expected。Node 会缓存 process.cwd()，只在 process.chdir 时清掉；
+ * 先 chdir('.')（留在同一个目录里）清掉缓存，再向系统查询这个目录现在的真实路径。
+ */
+function checkCwd(expected, rel) {
+  process.chdir('.');
+  if (process.cwd() !== expected) throw outsideProject(rel);
 }
 
 /**
- * 核对 file（projectPath 给出的真实路径）此刻仍是项目里的同一个位置、同一个文件：
- * 重新解析 rel 还是 file；file 上的文件和 stat 是同一个（dev/ino 一致）；给了句柄时，句柄打开的确实是 file。
+ * 进入项目里的目录，在里面同步执行 fn(name, folder)。
+ * leaf 为 true（默认）时进 rel 的上一级、name 是 rel 的最后一级；为 false 时进 rel 本身、name 为 null。
+ * 先用 projectPath 算出真实位置（项目内的软链接照常认），再从项目根逐级 chdir，每进一级都核对 cwd；
+ * create 为 true 时，缺的目录在已核对的当前目录里用单级名字 mkdir，建好再进去核对。
  */
-async function checkStill(dir, rel, file, stat, handle) {
-  if (handle) {
-    const opened = await openedPath(handle);
-    if (opened !== null && opened !== file) throw outsideProject(rel);
-  }
-  if ((await projectPath(dir, rel)) !== file) throw outsideProject(rel);
-  const now = await fs.lstat(file).catch(() => null);
-  if (!now || !sameFile(now, stat)) throw outsideProject(rel);
-}
-
-/** 删掉自己刚建的文件：按句柄此刻的真实位置（读得到时）和原路径找，只删 dev/ino 对得上的那个。 */
-async function discardOpened(handle, file) {
-  const stat = await handle.stat();
-  for (const candidate of new Set([await openedPath(handle), file].filter(Boolean))) {
-    const found = await fs.lstat(candidate).catch(() => null);
-    if (found && sameFile(found, stat)) {
-      await fs.unlink(candidate);
-      return;
+async function inProject(dir, rel, { create = false, leaf = true } = {}, fn) {
+  const root = await fs.realpath(dir);
+  const target = await projectPath(dir, rel);
+  const folder = leaf ? path.dirname(target) : target;
+  const parts = path.relative(root, folder).split(path.sep).filter(Boolean);
+  try {
+    process.chdir(root);
+    checkCwd(root, rel);
+    let current = root;
+    for (const part of parts) {
+      if (create) {
+        try {
+          fsSync.mkdirSync(part);
+        } catch (err) {
+          if (err.code !== 'EEXIST') throw err;
+        }
+      }
+      process.chdir(part);
+      current = path.join(current, part);
+      checkCwd(current, rel);
+    }
+    return fn(leaf ? path.basename(target) : null, current);
+  } finally {
+    try {
+      process.chdir(START_DIR);
+    } catch {
+      // 启动目录没了也不影响：后面的操作都会重新从项目根切进去
     }
   }
 }
 
-/**
- * 打开项目里的文件：先校验位置，打开后再确认打开的就是校验过的那个文件，确认之前不读写任何数据。
- * flags 带 O_EXCL 时是新建：确认失败就把刚建的空文件删掉。返回 {handle, file, stat}。
- */
-async function openInProject(dir, rel, flags) {
-  const file = await projectPath(dir, rel);
-  const handle = await fs.open(file, flags | NOFOLLOW, 0o666);
+/** 在已核对的目录里按单级名字打开；名字此刻是软链接（打开时不跟随，报 ELOOP）说明有人换过，按项目外处理。 */
+function openName(name, flags, rel) {
   try {
-    const stat = await handle.stat();
-    await checkStill(dir, rel, file, stat, handle);
-    return { handle, file, stat };
+    return fsSync.openSync(name, flags, 0o666);
   } catch (err) {
-    if (flags & constants.O_EXCL) await discardOpened(handle, file).catch(() => {});
-    await handle.close().catch(() => {});
+    throw err.code === 'ELOOP' ? outsideProject(rel) : err;
+  }
+}
+
+/** 打开后核对：cwd 没被挪走；Linux 上句柄的真实位置就是 folder/name；name 仍指向这个句柄打开的文件（dev/ino 一致）。 */
+function checkOpened(folder, name, fd, stat, rel) {
+  checkCwd(folder, rel);
+  if (process.platform === 'linux') {
+    let opened = null;
+    try {
+      opened = fsSync.readlinkSync(`/proc/self/fd/${fd}`);
+    } catch {
+      // 读不到 /proc 时只靠 dev/ino 比对
+    }
+    if (opened !== null && opened !== path.join(folder, name)) throw outsideProject(rel);
+  }
+  const now = fsSync.lstatSync(name, { throwIfNoEntry: false });
+  if (!now || !sameFile(now, stat)) throw outsideProject(rel);
+}
+
+/** 在已核对的目录里打开一个已有的普通文件读，返回 {fd, stat}。 */
+function openForRead(folder, name, rel) {
+  const fd = openName(name, READ_FLAGS, rel);
+  try {
+    const stat = fsSync.fstatSync(fd);
+    if (!stat.isFile()) throw notRegular(rel);
+    checkOpened(folder, name, fd, stat, rel);
+    return { fd, stat };
+  } catch (err) {
+    fsSync.closeSync(fd);
     throw err;
   }
 }
 
-/** 建项目里的目录：从项目根往下逐层建，每建一层前确认上一层的真实路径没变，不会顺着途中换进来的软链接建到项目外。 */
-async function ensureDir(dir, rel) {
-  const root = await fs.realpath(dir);
-  const folder = await projectPath(dir, rel);
-  let current = root;
-  for (const part of path.relative(root, folder).split(path.sep).filter(Boolean)) {
-    await checkRealDir(current);
-    current = path.join(current, part);
-    await fs.mkdir(current).catch((err) => {
-      if (err.code !== 'EEXIST') throw err;
-    });
-  }
-  await checkRealDir(folder);
-  return folder;
-}
-
-/** 读项目里的文本文件；不存在时为 null。 */
-async function readText(dir, rel) {
-  let opened;
+/** 读项目里的文件，最多 max 字节，返回 {buffer, stat}；文件或它的上级目录不存在时为 null。 */
+async function readProjectFile(dir, rel, max = Infinity) {
   try {
-    opened = await openInProject(dir, rel, READ_FLAGS);
+    return await inProject(dir, rel, {}, (name, folder) => {
+      const { fd, stat } = openForRead(folder, name, rel);
+      try {
+        if (max === Infinity) return { buffer: fsSync.readFileSync(fd), stat };
+        const buffer = Buffer.alloc(Math.min(stat.size, max));
+        let read = 0;
+        while (read < buffer.length) {
+          const n = fsSync.readSync(fd, buffer, read, buffer.length - read, read);
+          if (!n) break;
+          read += n;
+        }
+        return { buffer: buffer.subarray(0, read), stat };
+      } finally {
+        fsSync.closeSync(fd);
+      }
+    });
   } catch (err) {
     if (err.code === 'ENOENT') return null;
     throw err;
   }
+}
+
+/** 新建的文件核对不过时：仍在同一个已核对的目录（cwd）里，名字仍指向这个文件（dev/ino 一致）才删；否则留着这个空文件。 */
+function discardCreated(fd, name) {
   try {
-    if (!opened.stat.isFile()) throw new Error(`${rel} is not a regular file`);
-    return await opened.handle.readFile('utf8');
-  } finally {
-    await opened.handle.close();
+    const stat = fsSync.fstatSync(fd);
+    const now = fsSync.lstatSync(name, { throwIfNoEntry: false });
+    if (now && sameFile(now, stat)) fsSync.unlinkSync(name);
+  } catch {
+    // 删不掉就留着：它是这次刚建的空文件，没有写进任何内容
   }
 }
 
+/**
+ * 覆写项目里的文件（不存在就新建），不用临时文件和改名。
+ * 已有文件：在已核对的目录里用 O_NOFOLLOW 打开，核对是普通文件、只有一个硬链接、位置和 dev/ino 都对，再在这个句柄上 ftruncate + write。
+ * 新文件：用 O_CREAT|O_EXCL|O_NOFOLLOW 新建，同样核对后再写。写完不再按路径做任何操作。
+ * 缺的上级目录在已核对的目录里逐级建（见 inProject）。
+ */
+async function writeProjectFile(dir, rel, content) {
+  const data = Buffer.from(content, 'utf8');
+  await inProject(dir, rel, { create: true }, (name, folder) => {
+    let fd;
+    let created = false;
+    try {
+      fd = openName(name, WRITE_FLAGS, rel);
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+      fd = openName(name, CREATE_FLAGS, rel);
+      created = true;
+    }
+    try {
+      const stat = fsSync.fstatSync(fd);
+      if (!stat.isFile()) throw notRegular(rel);
+      // 有别的硬链接时，同一份内容可能也在项目外的某个名字下，不写。
+      if (stat.nlink !== 1) throw outsideProject(rel);
+      checkOpened(folder, name, fd, stat, rel);
+      fsSync.ftruncateSync(fd, 0);
+      for (let at = 0; at < data.length;) at += fsSync.writeSync(fd, data, at, data.length - at, at);
+    } catch (err) {
+      if (created) discardCreated(fd, name);
+      throw err;
+    } finally {
+      fsSync.closeSync(fd);
+    }
+  });
+}
+
+/** 读项目里的文本文件；不存在时为 null。 */
+async function readText(dir, rel) {
+  const file = await readProjectFile(dir, rel);
+  return file && file.buffer.toString('utf8');
+}
+
 async function readDoc(dir, rel) {
-  let opened;
+  let file;
   try {
-    opened = await openInProject(dir, rel, READ_FLAGS);
+    file = await readProjectFile(dir, rel, MAX_BYTES);
   } catch (err) {
     // 指向项目外的文档按不存在处理：快照、项目简介、搜索里都不出现项目外的内容。
-    if (['ENOENT', 'ENOTDIR', 'EISDIR', OUTSIDE_PROJECT].includes(err.code)) return null;
+    if (['ENOTDIR', 'EISDIR', 'NOT_FILE', OUTSIDE_PROJECT].includes(err.code)) return null;
     throw err;
   }
-  const { handle, stat } = opened;
-  try {
-    if (!stat.isFile()) return null;
-    const size = Math.min(stat.size, MAX_BYTES);
-    const buffer = Buffer.alloc(size);
-    await handle.read(buffer, 0, size, 0);
-    return { content: buffer.toString('utf8'), truncated: stat.size > MAX_BYTES, mtimeMs: stat.mtimeMs };
-  } finally {
-    await handle.close();
-  }
+  if (!file) return null;
+  return { content: file.buffer.toString('utf8'), truncated: file.stat.size > MAX_BYTES, mtimeMs: file.stat.mtimeMs };
 }
 
 /** 文件开头的一级标题是文档标题，不是分组。 */
@@ -236,6 +311,7 @@ function parseTodos(markdown) {
   return items;
 }
 
+// 只跑只读的 git 命令；status 带 --no-optional-locks，不顺手刷新 .git/index。
 function git(dir, args) {
   return new Promise((resolve) => {
     execFile('git', args, { cwd: dir, timeout: 5000, maxBuffer: 1024 * 1024, windowsHide: true },
@@ -247,7 +323,7 @@ async function gitStatus(dir) {
   if ((await git(dir, ['rev-parse', '--is-inside-work-tree'])) !== 'true') return null;
   const [branch, porcelain, log, worktrees] = await Promise.all([
     git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']),
-    git(dir, ['status', '--porcelain=v1']),
+    git(dir, ['--no-optional-locks', 'status', '--porcelain=v1']),
     git(dir, ['log', '-5', '--format=%h%x09%cs%x09%s']),
     git(dir, ['worktree', 'list', '--porcelain']),
   ]);
@@ -279,58 +355,6 @@ async function gitStatus(dir) {
   };
 }
 
-// 和 git() 不同：失败时带上 git 的报错，时间也放宽（大仓库检出文件慢）。
-function gitOrThrow(dir, args) {
-  return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd: dir, timeout: 25000, windowsHide: true },
-      (err, stdout, stderr) => (err ? reject(new Error(stderr.trim() || err.message)) : resolve(stdout.trim())));
-  });
-}
-
-// 和宿主一样写进 .git/info/exclude，不改项目的 .gitignore。写不进去只影响 git status 干不干净，不算失败。
-// 这个文件在 git 的公共目录里（worktree 里也指向主仓库的 .git），只在那个目录里面读写，不顺着软链接写到外面。
-async function excludeWorktreesDir(root) {
-  if ((await git(root, ['check-ignore', '-q', `${WORKTREES_DIR}/`])) !== null) return;
-  const common = path.resolve(root, await git(root, ['rev-parse', '--git-common-dir']));
-  const file = path.resolve(root, await git(root, ['rev-parse', '--git-path', 'info/exclude']));
-  const content = (await readText(common, file)) ?? '';
-  await writeAtomic(common, file, `${content}${content && !content.endsWith('\n') ? '\n' : ''}/${WORKTREES_DIR}/\n`);
-}
-
-/** 给从待办开始的任务建独立 worktree，同时运行的任务互不踩文件。不是 git 仓库或还没有提交时返回 null。 */
-async function createWorktree({ dir }) {
-  const root = await git(dir, ['rev-parse', '--show-toplevel']);
-  if (!root || (await git(dir, ['rev-parse', '--verify', '-q', 'HEAD'])) === null) return null;
-  const prefix = await git(dir, ['rev-parse', '--show-prefix']);
-  await excludeWorktreesDir(root).catch(() => {});
-  const name = `todo-${randomBytes(4).toString('hex')}`;
-  const branch = `cindy/${name}`;
-  // .cindy-worktrees 必须在仓库根目录里（指向外面的软链接报 OUTSIDE_PROJECT），逐层核对着建好。
-  const worktree = path.join(await ensureDir(root, WORKTREES_DIR), name);
-  await gitOrThrow(root, ['worktree', 'add', '-q', '-b', branch, worktree, 'HEAD']);
-  // git 按路径建目录，建好后再核对它确实落在仓库根目录里；不在就撤掉（目录和分支都删）。
-  const real = await fs.realpath(worktree).catch(() => null);
-  if (real !== worktree || (await projectPath(root, worktree).catch(() => null)) !== worktree) {
-    await gitOrThrow(root, ['worktree', 'remove', '--force', worktree]).catch(() => {});
-    await gitOrThrow(root, ['branch', '-D', branch]).catch(() => {});
-    throw outsideProject(WORKTREES_DIR);
-  }
-  return { name, branch, path: path.resolve(worktree, prefix) };
-}
-
-/** 任务没发出去时撤掉刚建的 worktree。不加 --force、用 -d：里面有改动或分支有新提交时 git 会拒绝，不丢东西。 */
-async function removeWorktree({ dir, name }) {
-  if (!WORKTREE_NAME.test(name)) throw new Error('invalid worktree name');
-  const root = await git(dir, ['rev-parse', '--show-toplevel']);
-  if (!root) throw new Error('not a git repository');
-  // 只撤仓库根目录里的：.cindy-worktrees 或这个 worktree 指向外面时报 OUTSIDE_PROJECT，不交给 git。
-  const worktree = path.join(await projectPath(root, WORKTREES_DIR), name);
-  await checkRealDir(worktree);
-  await gitOrThrow(root, ['worktree', 'remove', worktree]);
-  await gitOrThrow(root, ['branch', '-d', `cindy/${name}`]);
-  return { ok: true };
-}
-
 /** 总览卡片用的轻量摘要：只读待办计数与分支、未提交改动数。 */
 async function summary({ dir }) {
   const todos = await readDoc(dir, DOCS.todos);
@@ -339,7 +363,7 @@ async function summary({ dir }) {
   if ((await git(dir, ['rev-parse', '--is-inside-work-tree'])) === 'true') {
     const [branch, porcelain] = await Promise.all([
       git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']),
-      git(dir, ['status', '--porcelain=v1']),
+      git(dir, ['--no-optional-locks', 'status', '--porcelain=v1']),
     ]);
     repo = { branch, changedFiles: porcelain ? porcelain.split('\n').length : 0 };
   }
@@ -407,44 +431,41 @@ function parseNotes(markdown) {
 }
 
 /**
- * 资料库里的一个文件的绝对路径。只认 project-knowledge/ 直接下面的普通文件：
+ * 核对资料库里的一个文件存在。只认 project-knowledge/ 直接下面的普通文件：
  * 文件名不合法、是 notes.md、是目录或软链接都报错；project-knowledge 目录（或它的上级）指向项目外时报 OUTSIDE_PROJECT。
- * 文件本身不许是软链接：删除时删的是链接，不能变成删它指向的文件。
  */
 async function knowledgeFile(dir, name) {
   if (typeof name !== 'string' || !FILE_NAME.test(name) || name === NOTES_NAME) throw new Error('name must be a file name inside project-knowledge');
-  const file = path.join(await projectPath(dir, KNOWLEDGE_DIR), name);
-  const stat = await fs.lstat(file).catch(() => null);
+  const stat = await inProject(dir, KNOWLEDGE_DIR, { leaf: false }, () => fsSync.lstatSync(name, { throwIfNoEntry: false }))
+    .catch((err) => {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+      throw err;
+    });
   if (!stat?.isFile()) throw new Error(`${name} not found`);
-  return { file, stat };
 }
 
 const firstHeading = (markdown) => markdown.split(/\r?\n/).map((line) => /^#\s+(.*\S)\s*$/.exec(line)?.[1]).find(Boolean);
 
 /** 资料库文件清单：TOC.md 排最前，其余按文件名；Markdown 的标题取第一个一级标题。 */
 async function listKnowledge(dir) {
-  let folder;
   let entries;
   try {
-    folder = await projectPath(dir, KNOWLEDGE_DIR);
-    entries = await fs.readdir(folder, { withFileTypes: true });
-    // 读目录期间被换掉就不认这份清单。
-    if ((await projectPath(dir, KNOWLEDGE_DIR)) !== folder) return [];
+    // 在已核对的资料库目录里读目录、取各文件信息，都按单级名字。
+    entries = await inProject(dir, KNOWLEDGE_DIR, { leaf: false }, () => fsSync.readdirSync('.', { withFileTypes: true })
+      .filter((e) => e.isFile() && FILE_NAME.test(e.name) && e.name !== NOTES_NAME)
+      .map((e) => [e.name, fsSync.lstatSync(e.name, { throwIfNoEntry: false })])
+      .filter(([, stat]) => stat?.isFile()));
   } catch (err) {
     if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === OUTSIDE_PROJECT) return [];
     throw err;
   }
-  const names = entries.filter((e) => e.isFile() && FILE_NAME.test(e.name) && e.name !== NOTES_NAME).map((e) => e.name);
-  names.sort((a, b) => (a === 'TOC.md' ? -1 : b === 'TOC.md' ? 1 : a.localeCompare(b)));
-  const files = await Promise.all(names.map(async (name) => {
+  entries.sort(([a], [b]) => (a === 'TOC.md' ? -1 : b === 'TOC.md' ? 1 : a.localeCompare(b)));
+  return Promise.all(entries.map(async ([name, stat]) => {
     const [kind] = typeOf(name);
-    const stat = await fs.lstat(path.join(folder, name)).catch(() => null);
-    if (!stat) return null;
     const doc = kind === 'md' ? await readDoc(dir, `${KNOWLEDGE_DIR}/${name}`) : null;
     const title = doc && firstHeading(doc.content);
     return { name, kind, title: title ?? null, size: stat.size, mtimeMs: stat.mtimeMs };
   }));
-  return files.filter(Boolean);
 }
 
 /** 读一篇 Markdown 文档给看板查看。 */
@@ -454,104 +475,15 @@ async function readKnowledge({ dir, name }) {
   return readDoc(dir, `${KNOWLEDGE_DIR}/${name}`);
 }
 
-/** 删除资料库里的一个文件。 */
-async function removeFile({ dir, name }) {
-  const { file, stat } = await knowledgeFile(dir, name);
-  // 删除前最后核对一次：资料库目录和文件都还是刚才核对过的那个。
-  await checkStill(dir, `${KNOWLEDGE_DIR}/${name}`, file, stat);
-  await fs.unlink(file);
-  return { ok: true };
-}
+// ---------- 停用的功能 ----------
+// 0.11.3 起停用上传、删除资料库文件、用系统应用打开：这几项要按路径改名、删除，或把路径交给别的程序打开，
+// 没法绑定到核对过的目录，改为请用户在文件管理器里操作。旧版页面或别的调用方发来时明确拒绝。
+const FEATURE_DISABLED = 'FEATURE_DISABLED';
+const disabled = (what) => async () => {
+  throw Object.assign(new Error(`${FEATURE_DISABLED}: ${what} is disabled; use the file manager instead`), { code: FEATURE_DISABLED });
+};
 
-// ---------- 上传：看板分块发来文件内容（单次请求有大小上限），先写临时文件，收齐后改成正式文件名 ----------
-const uploads = new Map(); // uploadId → { dir, rel, name, size, stat }
-
-function uploadName(value) {
-  const base = String(value ?? '').split(/[\\/]/).pop().replace(/[\x00-\x1f]/g, '').trim().replace(/^\.+/, '');
-  if (!base || base.length > 200) throw new Error('file name must be 1-200 characters');
-  return base;
-}
-
-/** 同名文件已存在时加序号：报告.pdf → 报告 (2).pdf。notes.md 留给收集的资料，上传的同名文件也加序号。 */
-async function freeName(folder, name) {
-  const ext = path.extname(name);
-  const stem = name.slice(0, name.length - ext.length);
-  for (let n = 1; ; n++) {
-    const candidate = n === 1 ? name : `${stem} (${n})${ext}`;
-    if (candidate === NOTES_NAME) continue;
-    const taken = await fs.lstat(path.join(folder, candidate)).then(() => true, () => false);
-    if (!taken) return candidate;
-  }
-}
-
-async function uploadBegin({ dir, name, size }) {
-  const finalName = uploadName(name);
-  if (!Number.isInteger(size) || size < 0 || size > MAX_UPLOAD) throw new Error(`file size must be at most ${MAX_UPLOAD} bytes`);
-  await ensureDir(dir, KNOWLEDGE_DIR);
-  const uploadId = randomBytes(8).toString('hex');
-  const rel = `${KNOWLEDGE_DIR}/.upload-${uploadId}.tmp`;
-  const { handle, stat } = await openInProject(dir, rel, CREATE_FLAGS);
-  await handle.close();
-  // 只记项目里的相对位置和文件身份（dev/ino），不记路径和句柄：之后每一步都重新校验。
-  uploads.set(uploadId, { dir, rel, name: finalName, size, stat });
-  return { uploadId };
-}
-
-function upload(dir, uploadId) {
-  const entry = uploads.get(uploadId);
-  if (!entry || entry.dir !== dir) throw new Error('upload not found');
-  return entry;
-}
-
-/** 每次碰上传中的临时文件都重新按项目路径打开并核对：位置仍在项目里，而且仍是开始上传时建的那个文件。 */
-async function openUpload(entry, flags) {
-  const opened = await openInProject(entry.dir, entry.rel, flags);
-  if (!sameFile(opened.stat, entry.stat)) {
-    await opened.handle.close();
-    throw outsideProject(entry.rel);
-  }
-  return opened;
-}
-
-/** 写入一块。按 offset 写，看板重发同一块也不会写重。 */
-async function uploadChunk({ dir, uploadId, offset, data }) {
-  const entry = upload(dir, uploadId);
-  const bytes = Buffer.from(String(data ?? ''), 'base64');
-  if (!Number.isInteger(offset) || offset < 0 || offset + bytes.length > entry.size) throw new Error('chunk is outside the file');
-  const { handle } = await openUpload(entry, constants.O_RDWR);
-  try {
-    await handle.write(bytes, 0, bytes.length, offset);
-  } finally {
-    await handle.close();
-  }
-  return { ok: true };
-}
-
-async function uploadFinish({ dir, uploadId }) {
-  const entry = upload(dir, uploadId);
-  const { handle, file, stat } = await openUpload(entry, READ_FLAGS);
-  await handle.close();
-  if (stat.size !== entry.size) throw new Error('upload is incomplete');
-  const folder = path.dirname(file);
-  const name = await freeName(folder, entry.name);
-  // 改名前最后核对一次：临时文件和资料库目录都还在原处。
-  await checkStill(dir, entry.rel, file, stat);
-  if ((await projectPath(dir, KNOWLEDGE_DIR)) !== folder) throw outsideProject(KNOWLEDGE_DIR);
-  await fs.rename(file, path.join(folder, name));
-  uploads.delete(uploadId);
-  return { ok: true, name };
-}
-
-async function uploadAbort({ dir, uploadId }) {
-  const entry = upload(dir, uploadId);
-  uploads.delete(uploadId);
-  const file = await projectPath(dir, entry.rel);
-  const found = await fs.lstat(file).catch(() => null);
-  if (found && sameFile(found, entry.stat)) await fs.unlink(file);
-  return { ok: true };
-}
-
-// ---------- 预览：在本机回环地址上提供文件，看板页面用 iframe 显示（宿主只放行本插件页面嵌入回环地址） ----------
+// ---------- 预览：本机地址给看板页面里的预览框用 ----------
 const LINK_TTL_MS = 30 * 60 * 1000;
 const links = new Map(); // 随机令牌 → { dir, type, name, expires }
 let server = null;
@@ -578,21 +510,23 @@ async function serve(req, res) {
     res.end(`<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;object-fit:contain}</style><img src="/${token}/raw" alt="">`);
     return;
   }
-  // 每次取文件都重新核对位置，发出地址之后目录被换成指向项目外的软链接也读不到。
-  let handle;
+  // 每次取文件都在已核对的资料库目录里按名字重新打开，发出地址之后目录被换成指向项目外的软链接也读不到。
+  // 打开之后只从这个句柄读。
+  let fd;
   try {
-    await knowledgeFile(link.dir, link.name);
-    ({ handle } = await openInProject(link.dir, `${KNOWLEDGE_DIR}/${link.name}`, READ_FLAGS));
+    const rel = `${KNOWLEDGE_DIR}/${link.name}`;
+    if (!FILE_NAME.test(link.name) || link.name === NOTES_NAME) throw new Error('invalid name');
+    ({ fd } = await inProject(link.dir, KNOWLEDGE_DIR, { leaf: false }, (_, folder) => openForRead(folder, link.name, rel)));
   } catch {
     res.writeHead(404).end();
     return;
   }
   res.writeHead(200, headers);
   if (req.method === 'HEAD') {
-    await handle.close();
+    fsSync.closeSync(fd);
     res.end();
   } else {
-    handle.createReadStream().on('error', () => res.destroy()).pipe(res);
+    fsSync.createReadStream('', { fd }).on('error', () => res.destroy()).pipe(res);
   }
 }
 
@@ -612,23 +546,6 @@ async function fileUrl({ dir, name }) {
   const token = randomBytes(16).toString('hex');
   links.set(token, { dir, type, name, expires: now + LINK_TTL_MS });
   return { url: `http://127.0.0.1:${server.address().port}/${token}/${kind === 'image' ? 'view' : encodeURIComponent(name)}`, kind };
-}
-
-/** 用电脑上的默认应用打开（docx、xlsx 等页面里预览不了的文件）。 */
-async function openFile({ dir, name }) {
-  const { file } = await knowledgeFile(dir, name);
-  const [command, args] = process.platform === 'darwin' ? ['open', [file]]
-    : process.platform === 'win32' ? ['explorer.exe', [file]]
-      : ['xdg-open', [file]];
-  await new Promise((resolve, reject) => {
-    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
-    child.once('error', reject);
-    child.once('spawn', () => {
-      child.unref();
-      resolve();
-    });
-  });
-  return { ok: true };
 }
 
 async function snapshot({ dir }) {
@@ -717,27 +634,6 @@ async function exportProject({ dir, title, lang, intro }) {
   return { name: `${name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '-')}-${date}.md`, content: out.join('\n') };
 }
 
-// 先写临时文件再改名：AI 同时读这个文件时不会读到写了一半的内容。
-// 顺序：逐层核对着建目录 → 新建临时文件（O_EXCL，不跟随软链接）→ 确认打开的临时文件就在项目里 → 写数据
-// → 改名前再核对一次临时文件和目标位置。确认位置之前不写任何数据；任一步核对不过就删掉临时文件并报 OUTSIDE_PROJECT。
-async function writeAtomic(dir, rel, content) {
-  const file = await projectPath(dir, rel);
-  const folder = await ensureDir(dir, path.dirname(file));
-  const tmp = path.join(folder, `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
-  const { handle, stat } = await openInProject(dir, tmp, CREATE_FLAGS);
-  try {
-    await handle.writeFile(content, 'utf8');
-    await checkStill(dir, tmp, tmp, stat, handle);
-    if ((await projectPath(dir, rel)) !== file) throw outsideProject(rel);
-  } catch (err) {
-    await discardOpened(handle, tmp).catch(() => {});
-    await handle.close();
-    throw err;
-  }
-  await handle.close();
-  await fs.rename(tmp, file);
-}
-
 function todoText(value) {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
   if (!text || text.length > 500) throw new Error('to-do text must be 1-500 characters');
@@ -777,7 +673,7 @@ async function updateTodo({ dir, line, text, change }) {
       `${a}${typeof change?.done === 'boolean' ? (change.done ? 'x' : ' ') : mark}${b}${nextText ?? rest}`);
   }
   const content = parts.join('');
-  await writeAtomic(dir, DOCS.todos, content);
+  await writeProjectFile(dir, DOCS.todos, content);
   return { ok: true, todos: parseTodos(content) };
 }
 
@@ -810,7 +706,7 @@ async function addTodo({ dir, text }) {
     next = parts.join('');
     line = at + above.length;
   }
-  await writeAtomic(dir, DOCS.todos, next);
+  await writeProjectFile(dir, DOCS.todos, next);
   return { ok: true, todos: parseTodos(next), item: { line, text: saved } };
 }
 
@@ -822,7 +718,7 @@ async function writeDoc({ dir, id, content, expected }) {
   if (!EDITABLE.has(id)) throw new Error('this document cannot be edited');
   if (typeof content !== 'string' || typeof expected !== 'string') throw new Error('content and expected must be strings');
   if (((await readText(dir, DOCS[id])) ?? '') !== expected) return { ok: false, code: 'CHANGED' };
-  await writeAtomic(dir, DOCS[id], content);
+  await writeProjectFile(dir, DOCS[id], content);
   return { ok: true };
 }
 
@@ -863,7 +759,7 @@ async function addNote({ dir, text }) {
   const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
   const id = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())} #${randomBytes(3).toString('hex')}`;
-  await writeAtomic(dir, DOCS.notes, appendLines((await readText(dir, DOCS.notes)) ?? '', [`## ${id}`, '', ...body.split('\n')]));
+  await writeProjectFile(dir, DOCS.notes, appendLines((await readText(dir, DOCS.notes)) ?? '', [`## ${id}`, '', ...body.split('\n')]));
   return { ok: true, id };
 }
 
@@ -877,7 +773,7 @@ async function removeNote({ dir, id }) {
   // 删的是最后一条时，连它前面那个分隔空行一起删，文件回到追加之前的样子。
   const from = end === lines.length && start > 0 && !lines[start - 1].trim() ? start - 1 : start;
   lines.splice(from, end - from);
-  await writeAtomic(dir, DOCS.notes, lines.join(''));
+  await writeProjectFile(dir, DOCS.notes, lines.join(''));
   return { ok: true };
 }
 
@@ -893,7 +789,7 @@ async function readCandidates(dir) {
   }
 }
 
-const writeCandidates = (dir, list) => writeAtomic(dir, CANDIDATES_FILE, JSON.stringify(list, null, 2) + '\n');
+const writeCandidates = (dir, list) => writeProjectFile(dir, CANDIDATES_FILE, JSON.stringify(list, null, 2) + '\n');
 
 function candidateText(value, label, max) {
   const text = typeof value === 'string' ? value.replace(/\r\n/g, '\n').trim() : '';
@@ -906,7 +802,11 @@ async function candidateTarget(dir, name) {
   if (typeof name !== 'string' || !CANDIDATE_NAME.test(name) || [NOTES_NAME, TOC_NAME.toLowerCase()].includes(name.toLowerCase())) {
     throw new Error(`file must be a Markdown file name directly inside project-knowledge, without spaces or brackets, and not ${NOTES_NAME} or ${TOC_NAME}`);
   }
-  const stat = await fs.lstat(path.join(await projectPath(dir, KNOWLEDGE_DIR), name)).catch(() => null);
+  const stat = await inProject(dir, KNOWLEDGE_DIR, { leaf: false }, () => fsSync.lstatSync(name, { throwIfNoEntry: false }))
+    .catch((err) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    });
   if (stat && !stat.isFile()) throw new Error(`file ${name} is not a regular file`);
   return `${KNOWLEDGE_DIR}/${name}`;
 }
@@ -935,7 +835,7 @@ async function proposeKnowledge({ dir, kind, file: name, text, replaces, evidenc
   const same = list.find((c) => c.file === name && c.text === body && c.replaces === passage);
   if (same) return { ok: true, id: same.id };
   const id = randomBytes(4).toString('hex');
-  await writeAtomic(dir, `${CANDIDATES_DIR}/.gitignore`, '*\n');
+  await writeProjectFile(dir, `${CANDIDATES_DIR}/.gitignore`, '*\n');
   await writeCandidates(dir, [...list, { id, kind, file: name, text: body, replaces: passage, evidence: reason, at: Date.now() }]);
   return { ok: true, id };
 }
@@ -948,7 +848,7 @@ async function indexInToc(dir, name, content) {
   const eol = /\r\n/.test(toc) ? '\r\n' : '\n';
   const prefix = toc === '' ? `# TOC${eol}${eol}` : toc.endsWith('\n') ? toc : toc + eol;
   const title = firstHeading(content);
-  await writeAtomic(dir, file, `${prefix}- [${name}](${name})${title ? ` - ${title}` : ''}${eol}`);
+  await writeProjectFile(dir, file, `${prefix}- [${name}](${name})${title ? ` - ${title}` : ''}${eol}`);
 }
 
 /** 用户确认一条候选：写进知识文件和索引，再从候选区移除。text 是用户改过的内容。 */
@@ -961,7 +861,7 @@ async function acceptCandidate({ dir, id, text }) {
   const content = (await readText(dir, file)) ?? '';
   const next = candidate.replaces ? replaceOnce(content, candidate.replaces, body) : appendLines(content, body.split('\n'));
   if (next === null) return { ok: false, code: 'STALE' };
-  await writeAtomic(dir, file, next);
+  await writeProjectFile(dir, file, next);
   await indexInToc(dir, candidate.file, next);
   await writeCandidates(dir, list.filter((c) => c.id !== id));
   return { ok: true, file: candidate.file };
@@ -982,14 +882,14 @@ async function addEntry({ dir, lang }) {
   const agents = (await readText(dir, DOCS.agents)) ?? '';
   let agentsResult = 'exists';
   if (!hasEntry(agents)) {
-    await writeAtomic(dir, DOCS.agents, appendLines(agents, ENTRY[lang] ?? ENTRY.en));
+    await writeProjectFile(dir, DOCS.agents, appendLines(agents, ENTRY[lang] ?? ENTRY.en));
     agentsResult = agents === '' ? 'created' : 'added';
   }
   // 先写 AGENTS.md 再读 CLAUDE.md：两者是同一个文件（软链接）时，这里已能读到入口，不会重复写。
   const claude = (await readText(dir, DOCS.claude)) ?? '';
   let claudeResult = 'exists';
   if (!importsAgents(claude) && !hasEntry(claude)) {
-    await writeAtomic(dir, DOCS.claude, appendLines(claude, ['@AGENTS.md']));
+    await writeProjectFile(dir, DOCS.claude, appendLines(claude, ['@AGENTS.md']));
     claudeResult = claude === '' ? 'created' : 'added';
   }
   return { agents: agentsResult, claude: claudeResult };
@@ -1060,20 +960,18 @@ const METHODS = {
   'project/add-note': serialized(addNote),
   'project/remove-note': serialized(removeNote),
   'project/write-doc': serialized(writeDoc),
-  'project/remove-file': serialized(removeFile),
-  'project/upload-begin': uploadBegin,
-  'project/upload-chunk': uploadChunk,
-  'project/upload-finish': serialized(uploadFinish),
-  'project/upload-abort': uploadAbort,
+  'project/remove-file': disabled('deleting knowledge files'),
+  'project/upload-begin': disabled('uploading files'),
+  'project/upload-chunk': disabled('uploading files'),
+  'project/upload-finish': disabled('uploading files'),
+  'project/upload-abort': disabled('uploading files'),
   'project/file-url': fileUrl,
-  'project/open-file': openFile,
+  'project/open-file': disabled('opening files in another app'),
   'project/export': exportProject,
   'project/add-entry': serialized(addEntry),
   'project/propose-knowledge': serialized(proposeKnowledge),
   'project/accept-candidate': serialized(acceptCandidate),
   'project/reject-candidate': serialized(rejectCandidate),
-  'project/create-worktree': serialized(createWorktree),
-  'project/remove-worktree': serialized(removeWorktree),
 };
 
 // 测试在同一进程里直接调用方法（好在操作途中替换目录），不接 stdin。

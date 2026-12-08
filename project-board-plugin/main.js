@@ -20,10 +20,10 @@ async function requireProject(dir) {
 async function node(method, params) {
   await requireProject(params.dir);
   const response = await cindy.node.request({ method, params, timeoutMs: 30000 });
-  // 工作进程拒绝读写项目外的位置时，消息以「OUTSIDE_PROJECT:」开头，单独交出这个错误码。
+  // 工作进程拒绝读写项目外的位置、拒绝已停用的功能时，消息以「OUTSIDE_PROJECT:」「FEATURE_DISABLED:」开头，单独交出这个错误码。
   if (!response.ok) {
-    const outside = /^OUTSIDE_PROJECT:\s*([\s\S]*)$/.exec(response.message || '');
-    throw outside ? codeError('OUTSIDE_PROJECT', outside[1]) : codeError('NODE_FAILED', response.message);
+    const known = /^(OUTSIDE_PROJECT|FEATURE_DISABLED):\s*([\s\S]*)$/.exec(response.message || '');
+    throw known ? codeError(known[1], known[2]) : codeError('NODE_FAILED', response.message);
   }
   return response.result;
 }
@@ -101,13 +101,7 @@ const OPS = {
   addNote: (args) => node('project/add-note', args),
   removeNote: (args) => node('project/remove-note', args),
   readKnowledge: (args) => node('project/read-knowledge', args),
-  removeFile: (args) => node('project/remove-file', args),
-  uploadBegin: (args) => node('project/upload-begin', args),
-  uploadChunk: (args) => node('project/upload-chunk', args),
-  uploadFinish: (args) => node('project/upload-finish', args),
-  uploadAbort: (args) => node('project/upload-abort', args),
   fileUrl: (args) => node('project/file-url', args),
-  openFile: (args) => node('project/open-file', args),
   exportProject: (args) => node('project/export', args),
   writeDoc: (args) => node('project/write-doc', args),
   addEntry: (args) => node('project/add-entry', args),
@@ -116,8 +110,6 @@ const OPS = {
   tasks,
   openTask: ({ taskId }) => cindy.observe.openTask({ taskId }),
   askAi,
-  createWorktree: (args) => node('project/create-worktree', args),
-  removeWorktree: (args) => node('project/remove-worktree', args),
   tunnelTools: () => tunnel('tunnel/tools'),
   tunnelList,
   tunnelStart,
@@ -689,45 +681,39 @@ async function panelToggleTodo({ project, line, text, done }) {
 }
 
 // 从待办派任务的提示词，和完整看板（main-view-i18n.js 的 todoPrompt / worktreePrompt）同一套。
+// 插件不自己建 worktree：git 项目里请新任务先用 Cindy 的 create_task_worktree（任务里的 AI 经 cindy_helper 调用）建独立 worktree。
 const DISPATCH_PROMPTS = {
-  'zh-CN': { todo: '请完成这个项目里的一条待办：{t}\n\n这条待办来自 .cindy/todos.md，完成后请把它改成「- [x]」。', worktree: '为避免和同时运行的其他任务冲突，这个任务有独立的 git worktree：{path}（分支 {branch}）。读写文件和运行命令都只在这个目录里进行，不要改主工作目录 {dir}。这是一份新检出，没有依赖等未跟踪文件，需要时自行安装。完成后在这个分支上提交，不要合并，也不要删除这个 worktree。唯一的例外是勾选待办：改主工作目录里的 {dir}/.cindy/todos.md，只改对应的那一行，不要提交它。' },
-  'zh-TW': { todo: '請完成這個專案裡的一條待辦：{t}\n\n這條待辦來自 .cindy/todos.md，完成後請把它改成「- [x]」。', worktree: '為避免和同時執行的其他任務衝突，這個任務有獨立的 git worktree：{path}（分支 {branch}）。讀寫檔案和執行命令都只在這個目錄裡進行，不要改主工作目錄 {dir}。這是一份新檢出，沒有依賴等未追蹤檔案，需要時自行安裝。完成後在這個分支上提交，不要合併，也不要刪除這個 worktree。唯一的例外是勾選待辦：改主工作目錄裡的 {dir}/.cindy/todos.md，只改對應的那一行，不要提交它。' },
-  en: { todo: 'Please complete this to-do in the project: {t}\n\nThis item comes from .cindy/todos.md. When it is done, change it to "- [x]".', worktree: 'To avoid conflicts with other sessions running at the same time, this session has its own git worktree: {path} (branch {branch}). Read, edit and run commands only in that directory, and do not change the main checkout at {dir}. It is a fresh checkout without dependencies or other untracked files, so install them if needed. When done, commit on this branch; do not merge it or remove the worktree. The one exception is checking off to-dos: edit {dir}/.cindy/todos.md in the main checkout, change only the matching line, and do not commit it.' },
-  ja: { todo: 'このプロジェクトの ToDo を 1 件完了してください：{t}\n\nこの項目は .cindy/todos.md にあります。完了したら「- [x]」に変更してください。', worktree: '同時に実行中の他のセッションとの競合を避けるため、このセッションには専用の git worktree があります：{path}（ブランチ {branch}）。ファイルの読み書きとコマンドの実行はこのディレクトリ内だけで行い、メインの作業ディレクトリ {dir} は変更しないでください。新しくチェックアウトしたものなので、依存関係などの未追跡ファイルはありません。必要なら自分でインストールしてください。完了したらこのブランチにコミットし、マージや worktree の削除はしないでください。唯一の例外は ToDo のチェックです。メインの作業ディレクトリの {dir}/.cindy/todos.md の該当行だけを変更し、コミットはしないでください。' },
-  ko: { todo: '이 프로젝트의 할 일 하나를 완료해 주세요: {t}\n\n이 항목은 .cindy/todos.md에 있습니다. 완료하면 「- [x]」로 바꿔 주세요.', worktree: '동시에 실행 중인 다른 세션과의 충돌을 피하도록 이 세션에는 전용 git worktree가 있습니다: {path} (브랜치 {branch}). 파일 읽기·쓰기와 명령 실행은 이 디렉터리에서만 하고, 기본 작업 디렉터리 {dir}은 변경하지 마세요. 새로 체크아웃한 사본이라 의존성 등 추적되지 않는 파일이 없으니 필요하면 직접 설치하세요. 완료하면 이 브랜치에 커밋하고, 병합하거나 worktree를 삭제하지 마세요. 유일한 예외는 할 일 체크입니다. 기본 작업 디렉터리의 {dir}/.cindy/todos.md에서 해당 줄만 변경하고 커밋하지 마세요.' },
-  es: { todo: 'Completa este pendiente del proyecto: {t}\n\nViene de .cindy/todos.md. Cuando esté hecho, cámbialo a «- [x]».', worktree: 'Para evitar conflictos con otras sesiones en curso, esta sesión tiene su propio worktree de git: {path} (rama {branch}). Lee, edita y ejecuta comandos solo en ese directorio, y no cambies la copia principal en {dir}. Es una copia recién extraída, sin dependencias ni otros archivos sin seguimiento; instálalos si hace falta. Al terminar, haz commit en esta rama; no la fusiones ni elimines el worktree. La única excepción es marcar pendientes: edita {dir}/.cindy/todos.md en la copia principal, cambia solo la línea correspondiente y no hagas commit de ese archivo.' },
-  fr: { todo: 'Terminez cet élément à faire du projet : {t}\n\nIl vient de .cindy/todos.md. Une fois terminé, remplacez-le par « - [x] ».', worktree: 'Pour éviter les conflits avec les autres sessions en cours, cette session a son propre worktree git : {path} (branche {branch}). Lisez, modifiez et exécutez des commandes uniquement dans ce dossier, et ne changez pas la copie principale dans {dir}. C\'est une extraction neuve, sans dépendances ni autres fichiers non suivis : installez-les si besoin. Une fois terminé, faites un commit sur cette branche ; ne la fusionnez pas et ne supprimez pas le worktree. Seule exception, cocher les tâches : modifiez {dir}/.cindy/todos.md dans la copie principale, uniquement la ligne concernée, sans faire de commit de ce fichier.' },
-  de: { todo: 'Bitte erledige dieses To-do im Projekt: {t}\n\nEs stammt aus .cindy/todos.md. Ändere es auf „- [x]“, sobald es erledigt ist.', worktree: 'Um Konflikte mit anderen laufenden Sitzungen zu vermeiden, hat diese Sitzung einen eigenen Git-Worktree: {path} (Branch {branch}). Lies, bearbeite und führe Befehle nur in diesem Verzeichnis aus und ändere nicht das Hauptverzeichnis {dir}. Es ist ein frischer Checkout ohne Abhängigkeiten und andere nicht verfolgte Dateien; installiere sie bei Bedarf. Committe am Ende auf diesem Branch, aber führe ihn nicht zusammen und entferne den Worktree nicht. Die einzige Ausnahme ist das Abhaken von Aufgaben: Ändere in {dir}/.cindy/todos.md im Hauptverzeichnis nur die passende Zeile und committe diese Datei nicht.' },
-  'pt-BR': { todo: 'Conclua esta pendência do projeto: {t}\n\nEla vem de .cindy/todos.md. Quando estiver concluída, troque por "- [x]".', worktree: 'Para evitar conflitos com outras sessões em andamento, esta sessão tem um worktree git próprio: {path} (branch {branch}). Leia, edite e execute comandos apenas nesse diretório, e não altere a cópia principal em {dir}. É um checkout novo, sem dependências nem outros arquivos não rastreados; instale-os se precisar. Ao terminar, faça commit neste branch; não faça merge nem remova o worktree. A única exceção é marcar pendências: edite {dir}/.cindy/todos.md na cópia principal, altere só a linha correspondente e não faça commit desse arquivo.' },
-  'pt-PT': { todo: 'Conclua esta tarefa pendente do projeto: {t}\n\nVem de .cindy/todos.md. Quando estiver concluída, troque-a por "- [x]".', worktree: 'Para evitar conflitos com outras sessões em curso, esta sessão tem um worktree git próprio: {path} (branch {branch}). Leia, edite e execute comandos apenas nesse diretório, e não altere a cópia principal em {dir}. É um checkout novo, sem dependências nem outros ficheiros não seguidos; instale-os se precisar. No fim, faça commit neste branch; não faça merge nem remova o worktree. A única exceção é marcar pendentes: edite {dir}/.cindy/todos.md na cópia principal, altere apenas a linha correspondente e não faça commit desse ficheiro.' },
+  'zh-CN': { todo: '请完成这个项目里的一条待办：{t}\n\n这条待办来自 .cindy/todos.md，完成后请把它改成「- [x]」。', worktree: '为避免和同时运行的其他任务冲突，请先给这个任务建独立的 git worktree：用 Cindy 的 create_task_worktree 工具（通过 cindy_helper 的 call_tool 调用，name 填 create_task_worktree，args 里的 repo_dir 填 {dir}）。建好后读写文件和运行命令都只在返回的 worktree_path 里进行，不要改主工作目录 {dir}。新检出没有依赖等未跟踪文件，需要时自行安装。完成后在它的分支上提交，不要合并。这个工具不可用或建不成时，自己用别的办法隔离（例如自己建 git worktree）；做不到就在主工作目录里谨慎修改。无论哪种情况，都在回复里说明你是怎么处理的。唯一的例外是勾选待办：改主工作目录里的 {dir}/.cindy/todos.md，只改对应的那一行，不要提交它。' },
+  'zh-TW': { todo: '請完成這個專案裡的一條待辦：{t}\n\n這條待辦來自 .cindy/todos.md，完成後請把它改成「- [x]」。', worktree: '為避免和同時執行的其他任務衝突，請先給這個任務建立獨立的 git worktree：使用 Cindy 的 create_task_worktree 工具（透過 cindy_helper 的 call_tool 呼叫，name 填 create_task_worktree，args 裡的 repo_dir 填 {dir}）。建好後讀寫檔案和執行命令都只在回傳的 worktree_path 裡進行，不要改主工作目錄 {dir}。新檢出沒有依賴等未追蹤檔案，需要時自行安裝。完成後在它的分支上提交，不要合併。這個工具無法使用或建立失敗時，自己用別的辦法隔離（例如自己建立 git worktree）；做不到就在主工作目錄裡謹慎修改。無論哪種情況，都在回覆裡說明你是怎麼處理的。唯一的例外是勾選待辦：改主工作目錄裡的 {dir}/.cindy/todos.md，只改對應的那一行，不要提交它。' },
+  en: { todo: 'Please complete this to-do in the project: {t}\n\nThis item comes from .cindy/todos.md. When it is done, change it to "- [x]".', worktree: 'To avoid conflicts with other sessions running at the same time, first create a separate git worktree for this session with Cindy\'s create_task_worktree tool (call it through cindy_helper\'s call_tool with name "create_task_worktree" and repo_dir {dir} in args). Then read, edit and run commands only in the returned worktree_path, and do not change the main checkout at {dir}. A fresh checkout has no dependencies or other untracked files, so install them if needed. When done, commit on its branch; do not merge it. If the tool is unavailable or fails, isolate your work another way (for example, create a git worktree yourself); if you cannot, make careful changes in the main checkout. Either way, say in your reply how you handled it. The one exception is checking off to-dos: edit {dir}/.cindy/todos.md in the main checkout, change only the matching line, and do not commit it.' },
+  ja: { todo: 'このプロジェクトの ToDo を 1 件完了してください：{t}\n\nこの項目は .cindy/todos.md にあります。完了したら「- [x]」に変更してください。', worktree: '同時に実行中の他のセッションとの競合を避けるため、まずこのセッション専用の git worktree を作成してください。Cindy の create_task_worktree ツールを使います（cindy_helper の call_tool で、name に create_task_worktree、args の repo_dir に {dir} を指定）。作成後は、ファイルの読み書きとコマンドの実行を返された worktree_path の中だけで行い、メインの作業ディレクトリ {dir} は変更しないでください。新しいチェックアウトには依存関係などの未追跡ファイルがないため、必要なら自分でインストールしてください。完了したらそのブランチにコミットし、マージはしないでください。このツールが使えない、または作成に失敗した場合は、別の方法で作業を分離してください（例：自分で git worktree を作成する）。それもできない場合は、メインの作業ディレクトリで慎重に変更してください。どちらの場合も、どう対処したかを返信で説明してください。唯一の例外は ToDo のチェックです。メインの作業ディレクトリの {dir}/.cindy/todos.md の該当行だけを変更し、コミットはしないでください。' },
+  ko: { todo: '이 프로젝트의 할 일 하나를 완료해 주세요: {t}\n\n이 항목은 .cindy/todos.md에 있습니다. 완료하면 「- [x]」로 바꿔 주세요.', worktree: '동시에 실행 중인 다른 세션과의 충돌을 피하도록 먼저 이 세션 전용 git worktree를 만드세요. Cindy의 create_task_worktree 도구를 사용합니다(cindy_helper의 call_tool로 호출하고, name에 create_task_worktree, args의 repo_dir에 {dir}을 지정). 만든 뒤에는 파일 읽기·쓰기와 명령 실행을 반환된 worktree_path 안에서만 하고, 기본 작업 디렉터리 {dir}은 변경하지 마세요. 새로 체크아웃한 사본에는 의존성 등 추적되지 않는 파일이 없으니 필요하면 직접 설치하세요. 완료하면 해당 브랜치에 커밋하고 병합하지 마세요. 이 도구를 쓸 수 없거나 만들지 못하면 다른 방법으로 작업을 분리하세요(예: 직접 git worktree 만들기). 그것도 안 되면 기본 작업 디렉터리에서 신중하게 변경하세요. 어느 경우든 어떻게 처리했는지 답변에 설명하세요. 유일한 예외는 할 일 체크입니다. 기본 작업 디렉터리의 {dir}/.cindy/todos.md에서 해당 줄만 변경하고 커밋하지 마세요.' },
+  es: { todo: 'Completa este pendiente del proyecto: {t}\n\nViene de .cindy/todos.md. Cuando esté hecho, cámbialo a «- [x]».', worktree: 'Para evitar conflictos con otras sesiones en curso, primero crea un worktree de git propio para esta sesión con la herramienta create_task_worktree de Cindy (llámala con call_tool de cindy_helper, con name «create_task_worktree» y repo_dir {dir} en args). Después, lee, edita y ejecuta comandos solo en el worktree_path devuelto, y no cambies la copia principal en {dir}. Una copia recién extraída no tiene dependencias ni otros archivos sin seguimiento; instálalos si hace falta. Al terminar, haz commit en su rama; no la fusiones. Si la herramienta no está disponible o falla, aísla tu trabajo de otra forma (por ejemplo, creando tú un worktree de git); si no puedes, haz cambios con cuidado en la copia principal. En cualquier caso, explica en tu respuesta cómo lo resolviste. La única excepción es marcar pendientes: edita {dir}/.cindy/todos.md en la copia principal, cambia solo la línea correspondiente y no hagas commit de ese archivo.' },
+  fr: { todo: 'Terminez cet élément à faire du projet : {t}\n\nIl vient de .cindy/todos.md. Une fois terminé, remplacez-le par « - [x] ».', worktree: 'Pour éviter les conflits avec les autres sessions en cours, créez d\'abord un worktree git propre à cette session avec l\'outil create_task_worktree de Cindy (appelez-le via call_tool de cindy_helper, avec name « create_task_worktree » et repo_dir {dir} dans args). Ensuite, lisez, modifiez et exécutez des commandes uniquement dans le worktree_path renvoyé, et ne changez pas la copie principale dans {dir}. Une extraction neuve n\'a ni dépendances ni autres fichiers non suivis : installez-les si besoin. Une fois terminé, faites un commit sur sa branche ; ne la fusionnez pas. Si l\'outil n\'est pas disponible ou échoue, isolez votre travail autrement (par exemple en créant vous-même un worktree git) ; sinon, modifiez la copie principale avec prudence. Dans tous les cas, expliquez dans votre réponse comment vous avez procédé. Seule exception, cocher les tâches : modifiez {dir}/.cindy/todos.md dans la copie principale, uniquement la ligne concernée, sans faire de commit de ce fichier.' },
+  de: { todo: 'Bitte erledige dieses To-do im Projekt: {t}\n\nEs stammt aus .cindy/todos.md. Ändere es auf „- [x]“, sobald es erledigt ist.', worktree: 'Um Konflikte mit anderen laufenden Sitzungen zu vermeiden, lege zuerst mit Cindys Werkzeug create_task_worktree einen eigenen Git-Worktree für diese Sitzung an (über call_tool von cindy_helper aufrufen, mit name „create_task_worktree“ und repo_dir {dir} in args). Lies, bearbeite und führe Befehle danach nur im zurückgegebenen worktree_path aus und ändere nicht das Hauptverzeichnis {dir}. Ein frischer Checkout hat keine Abhängigkeiten und andere nicht verfolgte Dateien; installiere sie bei Bedarf. Committe am Ende auf seinem Branch, aber führe ihn nicht zusammen. Wenn das Werkzeug nicht verfügbar ist oder fehlschlägt, isoliere deine Arbeit auf andere Weise (zum Beispiel mit einem selbst angelegten Git-Worktree); geht das nicht, ändere das Hauptverzeichnis vorsichtig. Erkläre in jedem Fall in deiner Antwort, wie du vorgegangen bist. Die einzige Ausnahme ist das Abhaken von Aufgaben: Ändere in {dir}/.cindy/todos.md im Hauptverzeichnis nur die passende Zeile und committe diese Datei nicht.' },
+  'pt-BR': { todo: 'Conclua esta pendência do projeto: {t}\n\nEla vem de .cindy/todos.md. Quando estiver concluída, troque por "- [x]".', worktree: 'Para evitar conflitos com outras sessões em andamento, primeiro crie um worktree git próprio para esta sessão com a ferramenta create_task_worktree do Cindy (chame-a pelo call_tool do cindy_helper, com name "create_task_worktree" e repo_dir {dir} em args). Depois, leia, edite e execute comandos apenas no worktree_path retornado, e não altere a cópia principal em {dir}. Um checkout novo não tem dependências nem outros arquivos não rastreados; instale-os se precisar. Ao terminar, faça commit no branch dele; não faça merge. Se a ferramenta não estiver disponível ou falhar, isole seu trabalho de outro jeito (por exemplo, criando você mesmo um worktree git); se não conseguir, faça alterações com cuidado na cópia principal. Em qualquer caso, explique na resposta como você lidou com isso. A única exceção é marcar pendências: edite {dir}/.cindy/todos.md na cópia principal, altere só a linha correspondente e não faça commit desse arquivo.' },
+  'pt-PT': { todo: 'Conclua esta tarefa pendente do projeto: {t}\n\nVem de .cindy/todos.md. Quando estiver concluída, troque-a por "- [x]".', worktree: 'Para evitar conflitos com outras sessões em curso, crie primeiro um worktree git próprio para esta sessão com a ferramenta create_task_worktree do Cindy (chame-a através do call_tool do cindy_helper, com name "create_task_worktree" e repo_dir {dir} em args). Depois, leia, edite e execute comandos apenas no worktree_path devolvido, e não altere a cópia principal em {dir}. Um checkout novo não tem dependências nem outros ficheiros não seguidos; instale-os se precisar. No fim, faça commit no branch dele; não faça merge. Se a ferramenta não estiver disponível ou falhar, isole o trabalho de outra forma (por exemplo, criando o próprio worktree git); se não conseguir, faça alterações com cuidado na cópia principal. Em qualquer caso, explique na resposta como procedeu. A única exceção é marcar pendentes: edite {dir}/.cindy/todos.md na cópia principal, altere apenas a linha correspondente e não faça commit desse ficheiro.' },
 };
 
-// 「新任务」：和完整看板从待办新建任务一样——git 项目里先建独立 worktree，在提示词里交代；
-// 发出后记下这条待办由新任务在做，任务没发出去就撤掉 worktree。
+// 「新任务」：和完整看板从待办新建任务一样——git 项目里在提示词里请任务先建独立 worktree；
+// 发出后记下这条待办由新任务在做。
 
 async function dispatchTodo({ project, text }) {
   if (typeof text !== 'string' || !text.trim()) throw codeError('INVALID_TODO');
   if (typeof cindy.targets?.send !== 'function') throw codeError('HOST_TOO_OLD');
   await requireProject(project);
   const P = pickFrom(DISPATCH_PROMPTS, uiLocale);
-  const worktree = await node('project/create-worktree', { dir: project });
+  const { root } = await node('workdir/git-root', { dir: project });
   const prompt = P.todo.replace('{t}', text);
-  try {
-    const receipt = await cindy.targets.send({
-      target: { kind: 'project', id: project },
-      requestKey: `todo-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      title: text.length > 60 ? `${text.slice(0, 60)}…` : text,
-      text: worktree ? `${prompt}\n\n${P.worktree.replace(/\{(path|branch|dir)\}/g, (_, k) => (k === 'dir' ? project : worktree[k]))}` : prompt,
-    });
-    if (receipt.taskId) await linkTodos(project, [text], receipt.taskId).catch(() => {});
-    else boardChanged();
-    return { taskId: receipt.taskId || null, worktree: worktree ? worktree.name : null };
-  } catch (err) {
-    // 任务可能已经建好时（结果不确定）留着 worktree，别把它脚下的目录抽走。
-    if (worktree && err.code !== 'DELIVERY_UNCERTAIN' && err.code !== 'TIMEOUT')
-      node('project/remove-worktree', { dir: project, name: worktree.name }).catch(() => {});
-    throw err;
-  }
+  const receipt = await cindy.targets.send({
+    target: { kind: 'project', id: project },
+    requestKey: `todo-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    title: text.length > 60 ? `${text.slice(0, 60)}…` : text,
+    text: root ? `${prompt}\n\n${P.worktree.replaceAll('{dir}', project)}` : prompt,
+  });
+  if (receipt.taskId) await linkTodos(project, [text], receipt.taskId).catch(() => {});
+  else boardChanged();
+  return { taskId: receipt.taskId || null };
 }
 
 // 输入框工具栏按钮的标题：按任务发布，带上所在项目还没人在做的待办条数。

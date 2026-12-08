@@ -488,7 +488,7 @@ test('本项目看板页：页签不合法就拒绝', async () => {
   assert.equal((await pageError('board_panel_tab', { tab: 'other' })).isError, true);
 });
 
-test('工具栏弹出层「派成任务」：git 项目先建 worktree，提示词里交代路径和分支，新建项目任务', async () => {
+test('工具栏弹出层「派成任务」：插件不建 worktree，git 项目在提示词里请任务先用 create_task_worktree，新建项目任务', async () => {
   registered = [];
   const dir = await project('看板', { '.cindy/todos.md': '- [ ] 修复登录\n' });
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdio: 'ignore' });
@@ -497,15 +497,16 @@ test('工具栏弹出层「派成任务」：git 项目先建 worktree，提示�
   git('commit', '-q', '-m', 'init');
   const before = sent.length;
   const res = await page('board_panel_dispatch_todo', { project: dir, text: '修复登录' });
-  assert.match(res.worktree, /^todo-[0-9a-f]{8}$/);
-  assert.equal(res.taskId, `task-${before + 1}`);
+  assert.deepEqual(res, { taskId: `task-${before + 1}` });
   const request = sent.at(-1);
   assert.deepEqual(request.target, { kind: 'project', id: dir });
   assert.equal(request.title, '修复登录');
   assert.match(request.text, /^Please complete this to-do in the project: 修复登录/);
-  assert.ok(request.text.includes(path.join(dir, '.cindy-worktrees', res.worktree)));
-  assert.ok(request.text.includes(`cindy/${res.worktree}`));
-  assert.ok(fs.existsSync(path.join(dir, '.cindy-worktrees', res.worktree)));
+  assert.ok(request.text.includes('create_task_worktree'));
+  assert.ok(request.text.includes(`repo_dir ${dir} in args`));
+  assert.ok(request.text.includes(`${dir}/.cindy/todos.md`));
+  assert.equal(fs.existsSync(path.join(dir, '.cindy-worktrees')), false);
+  assert.equal(execFileSync('git', ['branch', '--list', 'cindy/*'], { cwd: dir, encoding: 'utf8' }), '');
   assert.equal(events.at(-1).name, 'board-changed');
   // 派出去的待办记为那个任务在做，本项目页不再列出
   const after = await page('board_panel_snapshot', { workingDir: dir });
@@ -533,11 +534,10 @@ test('待办放进输入框后记为当前任务在做：本项目页不再列�
   assert.equal((await pageError('board_panel_take_todo', { project: '/not-registered', text: '第二条', taskId: 's9' })).isError, true);
 });
 
-test('「派成任务」：不是 git 仓库时不建 worktree；任务没发出去就撤掉刚建的 worktree；未登记的项目拒绝', async () => {
+test('「派成任务」：不是 git 仓库时提示词里不提 worktree；任务没发出去时报错、仓库里不留东西；未登记的项目拒绝', async () => {
   registered = [];
   const plain = await project('普通目录');
-  const res = await page('board_panel_dispatch_todo', { project: plain, text: '写文档' });
-  assert.equal(res.worktree, null);
+  await page('board_panel_dispatch_todo', { project: plain, text: '写文档' });
   assert.doesNotMatch(sent.at(-1).text, /worktree/);
 
   const repo = await project('仓库');

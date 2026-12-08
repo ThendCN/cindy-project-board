@@ -7,8 +7,6 @@ const ALL = '__all__'; // 项目下拉框里「全部项目」一项的值
 const LINKS_KEY = 'project-board:links';
 const AI_FILES = new Set(['agents', 'claude']);
 const RECENT_NOTES = 3; // 资料库默认露出的资料条数，其余折叠
-const UPLOAD_CHUNK = 160 * 1024; // 每次发给工作进程的字节数：base64 后要在宿主单次请求 256 KB 的上限以内
-const MAX_UPLOAD = 50 * 1024 * 1024; // 资料随 git 提交，太大的文件不收
 
 let S = STRINGS.en;
 let lang = 'en';
@@ -463,16 +461,15 @@ function renderLibrary() {
   const { knowledge, notes } = snap;
   document.querySelector('[data-ai="knowledge"]').textContent = knowledge.length ? S.update : S.create;
   $('knowledge-count').textContent = knowledge.length ? String(knowledge.length) : '';
+  // 上传、删除、用系统应用打开已停用（插件没法把这几项绑定到核对过的目录），请用户在文件管理器里操作。
+  $('file-hint').textContent = fmt(S.fileManagerHint, { path: snap.paths.knowledge });
   const list = $('knowledge-list');
   list.replaceChildren();
   if (!knowledge.length) list.innerHTML = `<li><p class="empty">${esc(S.knowledgeEmpty)}</p></li>`;
   for (const file of knowledge) {
     const li = document.createElement('li');
     li.innerHTML = `<div class="name">${esc(file.name)}<small>${esc([file.title, bytes(file.size), ago(file.mtimeMs)].filter(Boolean).join(' · '))}</small></div>`;
-    const acts = document.createElement('span');
-    acts.className = 'acts';
-    acts.append(todoButton(S.remove, () => askConfirm(S.fileRemoveAsk, text(file.name), () => removeFile(file))));
-    li.append(acts, file.kind === 'other' ? todoButton(S.openFile, () => openFile(file.name)) : todoButton(S.view, () => viewFile(file)));
+    if (file.kind !== 'other') li.append(todoButton(S.view, () => viewFile(file)));
     list.append(li);
   }
 
@@ -534,65 +531,9 @@ async function viewFile(file) {
     frame.className = 'viewer-frame';
     frame.title = file.name;
     frame.src = url;
-    showViewer(title, frame, [todoButton(S.openFile, () => openFile(file.name)), closeButton()]);
+    showViewer(title, frame, [closeButton()]);
   } catch (err) {
     toast(fmt(S.failed, { m: err.message }));
-  }
-}
-
-async function openFile(name) {
-  try {
-    await call('openFile', { dir: current.id, name });
-    toast(S.opened);
-  } catch (err) {
-    toast(fmt(S.failed, { m: err.message }));
-  }
-}
-
-async function removeFile(file) {
-  try {
-    await call('removeFile', { dir: current.id, name: file.name });
-  } catch (err) {
-    toast(fmt(S.failed, { m: err.message }));
-  }
-  await load();
-}
-
-function toBase64(buffer) {
-  const view = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < view.length; i += 0x8000) binary += String.fromCharCode(...view.subarray(i, i + 0x8000));
-  return btoa(binary);
-}
-
-// 逐个文件分块上传到 .cindy/project-knowledge/；一个失败就停下，已传完的保留。
-async function uploadFiles(files) {
-  const dir = current.id;
-  const tooLarge = files.filter((f) => f.size > MAX_UPLOAD).map((f) => f.name);
-  let done = 0;
-  $('file-upload').disabled = true;
-  try {
-    for (const file of files.filter((f) => f.size <= MAX_UPLOAD)) {
-      let uploadId = null;
-      try {
-        ({ uploadId } = await call('uploadBegin', { dir, name: file.name, size: file.size }));
-        for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK) {
-          toast(fmt(S.uploading, { f: file.name, p: Math.floor((offset * 100) / file.size) }));
-          const data = toBase64(await file.slice(offset, offset + UPLOAD_CHUNK).arrayBuffer());
-          await call('uploadChunk', { dir, uploadId, offset, data });
-        }
-        await call('uploadFinish', { dir, uploadId });
-        done += 1;
-      } catch (err) {
-        if (uploadId) call('uploadAbort', { dir, uploadId }).catch(() => {});
-        toast(fmt(S.failed, { m: `${file.name}: ${err.message}` }));
-        return;
-      }
-    }
-    toast([done ? fmt(S.uploaded, { n: done }) : '', tooLarge.length ? fmt(S.uploadTooLarge, { f: tooLarge.join(S.joiner) }) : ''].filter(Boolean).join(' '));
-  } finally {
-    $('file-upload').disabled = false;
-    if (done && view === 'project' && current?.id === dir) await load();
   }
 }
 
@@ -1026,12 +967,12 @@ function openAsk(next) {
   loadTasks().catch(() => {});
 }
 
-// 新任务可能和哪些任务共用目录时才提醒。从待办开始的任务在 git 项目里有独立 worktree，既不用提醒，
+// 新任务可能和哪些任务共用目录时才提醒。从待办开始的任务在 git 项目里会按提示词先建独立 worktree，既不用提醒，
 // 也不算手写任务的冲突对象。待确认的任务确认后还会接着改文件，也算没结束。读不到任务列表时不提醒。
 function askWarnText() {
   if (!$('ask').open || !snap || !Array.isArray(taskList)) return '';
   if (!ask.todos && !ask.manual) return '';
-  // 和 createWorktree 同一判据：不是 git 仓库或还没有提交时建不了 worktree。
+  // 和发送时同一判据：不是 git 仓库或还没有提交时不请任务建 worktree。
   const canIsolate = snap.git?.commits.length > 0;
   if (ask.todos && canIsolate) return '';
   const inWorktree = new Set(canIsolate ? Object.values(linksFor(current.id)) : []);
@@ -1054,14 +995,13 @@ $('ask').addEventListener('close', async () => {
   const project = current;
   const sending = ask; // 发送期间可能又打开新的提问框，这里固定本次的内容
   const firstLine = text.split('\n')[0];
-  let worktree = null;
+  // 插件不自己建 worktree：git 项目里在提示词里请新任务先用 Cindy 的 create_task_worktree 建独立 worktree。
+  const isolate = Boolean(sending.todos) && snap?.git?.commits.length > 0;
   try {
-    // 宿主不能指定新任务的工作目录，只能在提示词里告诉任务去哪做。建不成就报错，不退回共用主工作目录。
-    if (sending.todos) worktree = await call('createWorktree', { dir: project.id });
     const res = await call('askAi', {
       dir: project.id,
       title: sending.title || (firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine),
-      text: worktree ? `${text}\n\n${fmt(S.worktreePrompt, { ...worktree, dir: project.id })}` : text,
+      text: isolate ? `${text}\n\n${fmt(S.worktreePrompt, { dir: project.id })}` : text,
       requestKey: `ask-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     });
     if (sending.todos && res?.taskId) {
@@ -1072,9 +1012,6 @@ $('ask').addEventListener('close', async () => {
     sending.onSent?.();
     if (view === 'project' && current?.id === project.id) loadTasks();
   } catch (err) {
-    // 任务可能已经建好时（结果不确定）留着 worktree，别把它脚下的目录抽走。
-    if (worktree && err.code !== 'DELIVERY_UNCERTAIN' && err.code !== 'TIMEOUT')
-      call('removeWorktree', { dir: project.id, name: worktree.name }).catch(() => {});
     toast(S.sendErrors[err.code] || fmt(S.failed, { m: err.message }));
   }
 });
@@ -1674,12 +1611,6 @@ async function init() {
   $('intro-more').addEventListener('click', () => { introOpen = !introOpen; fitIntro(); });
   // 关掉弹窗时清空内容，停止 iframe 里还在播放的音视频。
   $('viewer').addEventListener('close', () => $('viewer-body').replaceChildren());
-  $('file-upload').addEventListener('click', () => $('file-input').click());
-  $('file-input').addEventListener('change', () => {
-    const files = [...$('file-input').files];
-    $('file-input').value = '';
-    if (files.length && current) uploadFiles(files);
-  });
   $('intro-edit').addEventListener('click', startIntroEdit);
   $('export').textContent = S.export.button;
   $('export').addEventListener('click', () => { if (current && snap) openExport(); });
