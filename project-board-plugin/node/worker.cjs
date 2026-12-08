@@ -100,6 +100,15 @@ async function projectPath(root, rel) {
   return target;
 }
 
+/**
+ * 独占新建一个文件（临时文件用）：名字上已有文件或软链接时报 EEXIST，不会写到链接指向的地方。
+ * 先用 lstat 看一眼，是因为 Windows 上 wx 遇到悬空的软链接不报错，会在它指向的位置新建文件；lstat 连悬空的链接也能看到。
+ */
+async function createExclusive(file, content, options = {}) {
+  if (await fs.lstat(file).then(() => true, () => false)) throw Object.assign(new Error(`EEXIST: ${path.basename(file)} already exists`), { code: 'EEXIST' });
+  await fs.writeFile(file, content, { ...options, flag: 'wx' });
+}
+
 async function readDoc(dir, rel) {
   try {
     const file = await projectPath(dir, rel);
@@ -381,8 +390,7 @@ async function uploadBegin({ dir, name, size }) {
   await fs.mkdir(folder, { recursive: true });
   const uploadId = randomBytes(8).toString('hex');
   const tmpName = `.upload-${uploadId}.tmp`;
-  // wx：独占新建，名字上已有文件或软链接时失败，不会写到别处。
-  await fs.writeFile(path.join(folder, tmpName), '', { flag: 'wx' });
+  await createExclusive(path.join(folder, tmpName), '');
   uploads.set(uploadId, { dir, tmpName, name: finalName, size });
   return { uploadId };
 }
@@ -638,11 +646,11 @@ async function exportProject({ dir, title, lang, intro }) {
 }
 
 // 先写临时文件再改名：AI 同时读这个文件时不会读到写了一半的内容。
-// 临时文件名带随机数猜不到，并用 wx 独占新建：名字上已有文件或软链接时失败，不会写到别处。
+// 临时文件名带随机数猜不到，并且独占新建：名字上已有文件或软链接时失败，不会写到别处。
 async function writeAtomic(file, content) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${randomBytes(8).toString('hex')}.tmp`);
-  await fs.writeFile(tmp, content, { encoding: 'utf8', flag: 'wx' });
+  await createExclusive(tmp, content, { encoding: 'utf8' });
   await fs.rename(tmp, file);
 }
 
