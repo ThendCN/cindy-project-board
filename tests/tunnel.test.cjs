@@ -33,27 +33,67 @@ setInterval(() => {
 // 插件在 Windows 上只找 cloudflared.exe，测试没法用上面的 Node 脚本冒充，要启动隧道的测试在 Windows 上跳过。
 const NEEDS_FAKE_TOOL = { skip: process.platform === 'win32' && 'Windows 上插件只认 cloudflared.exe，无法用 Node 脚本冒充隧道程序' };
 
+// 假 tailscale：Serve/Funnel 设置存在 FAKE_TS_CONFIG 里（和 tailscale serve status --json 同样的结构），每次调用的参数记进 FAKE_TS_LOG。
+// funnel 前台运行：加上自己的设置，收到 SIGINT/SIGTERM 时撤掉再退出；FAKE_TS_FAIL 文件存在时报权限错误，并且退出时不撤（模拟留下设置）。
+const FAKE_TAILSCALE = `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_TS_LOG, args.join(' ') + '\\n');
+const HOST = 'demo.tail.ts.net';
+const read = () => { try { return JSON.parse(fs.readFileSync(process.env.FAKE_TS_CONFIG, 'utf8')); } catch { return {}; } };
+const write = (config) => fs.writeFileSync(process.env.FAKE_TS_CONFIG, JSON.stringify(config));
+function drop(port) {
+  const config = read();
+  for (const key of ['Web', 'AllowFunnel']) if (config[key]) delete config[key][HOST + ':' + port];
+  if (config.TCP) delete config.TCP[port];
+  write(config);
+}
+if (args[0] === 'status') console.log(JSON.stringify({ BackendState: 'Running', Self: { DNSName: HOST + '.' } }));
+else if (args[0] === 'serve' && args[1] === 'status') console.log(JSON.stringify(read()));
+else if (args[0] === 'serve' && args[2] === 'off') drop(args[1].split('=')[1]);
+else if (args[0] === 'funnel') {
+  const port = args[1].split('=')[1];
+  const config = read();
+  config.TCP = { ...config.TCP, [port]: { HTTPS: true } };
+  config.Web = { ...config.Web, [HOST + ':' + port]: { Handlers: { '/': { Proxy: args[2] } } } };
+  config.AllowFunnel = { ...config.AllowFunnel, [HOST + ':' + port]: true };
+  write(config);
+  const fail = fs.existsSync(process.env.FAKE_TS_FAIL);
+  const quit = () => { if (!fail) drop(port); process.exit(0); };
+  process.on('SIGINT', quit);
+  process.on('SIGTERM', quit);
+  if (fail) console.log('serve config denied');
+  else console.log('Available on the internet:\\nhttps://' + HOST + ':' + port + '/');
+  setInterval(() => {}, 1000);
+} else process.exit(1);
+`;
+const NEEDS_FAKE_TS = { skip: process.platform === 'win32' && 'Windows 上插件只认 tailscale.exe，无法用 Node 脚本冒充 tailscale' };
+
 let child;
 let tmp;
+let bin;
+let workerEnv;
 let nextId = 1;
 const waiting = new Map();
 const notifications = [];
 
 before(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'project-board-tunnel-'));
-  const bin = path.join(tmp, 'bin');
+  bin = path.join(tmp, 'bin');
   await fs.mkdir(bin);
   await fs.writeFile(path.join(bin, 'cloudflared'), FAKE_CLOUDFLARED, { mode: 0o755 });
-  child = spawn(process.execPath, [WORKER], {
-    stdio: ['pipe', 'pipe', 'inherit'],
-    env: {
-      ...process.env,
-      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-      PROJECT_BOARD_STATE_DIR: path.join(tmp, 'state'),
-      FAKE_PORT_FILE: path.join(tmp, 'port'),
-      FAKE_EXIT: path.join(tmp, 'exit'),
-    },
-  });
+  await fs.writeFile(path.join(bin, 'tailscale'), FAKE_TAILSCALE, { mode: 0o755 });
+  workerEnv = {
+    ...process.env,
+    PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    PROJECT_BOARD_STATE_DIR: path.join(tmp, 'state'),
+    FAKE_PORT_FILE: path.join(tmp, 'port'),
+    FAKE_EXIT: path.join(tmp, 'exit'),
+    FAKE_TS_CONFIG: path.join(tmp, 'ts-config.json'),
+    FAKE_TS_LOG: path.join(tmp, 'ts-log.txt'),
+    FAKE_TS_FAIL: path.join(tmp, 'ts-fail'),
+  };
+  child = spawn(process.execPath, [WORKER], { stdio: ['pipe', 'pipe', 'inherit'], env: workerEnv });
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     const msg = JSON.parse(line);
     if (msg.id === undefined) notifications.push(msg);
@@ -91,10 +131,17 @@ async function localServer() {
   return server;
 }
 
+/** 像看板一样开始公开：先探明本地服务，再带上确认过的地址开始。 */
+async function confirmedStart(params) {
+  const { local } = await call('tunnel/probe', { port: params.port });
+  return rpc('tunnel/start', { ...params, confirmed: true, local });
+}
+
 async function startTunnel() {
   const local = await localServer();
-  const tunnel = await call('tunnel/start', { dir: DIR, mode: 'cloudflare-quick', port: local.address().port });
-  return { local, tunnel };
+  const res = await confirmedStart({ dir: DIR, mode: 'cloudflare-quick', port: local.address().port });
+  if (res.error) throw new Error(res.error.message);
+  return { local, tunnel: res.result };
 }
 async function stopTunnel(local) {
   await call('tunnel/stop', { dir: DIR });
@@ -223,7 +270,7 @@ test('本地端口上没有服务时不公开，直接报 LOCAL_DOWN', NEEDS_FAK
   const local = await localServer();
   const { port } = local.address();
   await new Promise((resolve) => local.close(resolve));
-  const res = await rpc('tunnel/start', { dir: DIR, mode: 'cloudflare-quick', port });
+  const res = await rpc('tunnel/start', { dir: DIR, mode: 'cloudflare-quick', port, confirmed: true, local: `http://127.0.0.1:${port}` });
   assert.equal(res.error.message, 'LOCAL_DOWN');
   assert.deepEqual((await call('tunnel/list', {})).tunnels, []);
 });
@@ -297,4 +344,136 @@ test('端口分配：每个项目最多 20 个，超出时拒绝且不登记；�
   await assert.rejects(call('ports/allocate', { dir, name: 'one-more' }), /TOO_MANY_PORTS/);
   assert.equal((await call('ports/allocate', { dir, name: 'svc0' })).existing, true);
   assert.equal((await call('tunnel/list', {})).ports[dir].length, 20);
+});
+
+// ---------- 开始前确认 ----------
+test('确认弹窗前先探明本地服务：交回带协议的 host:port；端口上没有服务时报 LOCAL_DOWN', async () => {
+  const local = await localServer();
+  const { port } = local.address();
+  assert.deepEqual(await call('tunnel/probe', { port }), { local: `http://127.0.0.1:${port}` });
+  await new Promise((resolve) => local.close(resolve));
+  assert.equal((await rpc('tunnel/probe', { port })).error.message, 'LOCAL_DOWN');
+  assert.match((await rpc('tunnel/probe', { port: 0 })).error.message, /BAD_PORT/);
+});
+
+test('没有确认就不开始：不带 confirmed 或 local 时报 CONFIRM_REQUIRED，什么都不启动', async () => {
+  const local = await localServer();
+  const { port } = local.address();
+  for (const extra of [{}, { confirmed: false, local: `http://127.0.0.1:${port}` }, { confirmed: true }, { confirmed: 'yes', local: `http://127.0.0.1:${port}` }]) {
+    const res = await rpc('tunnel/start', { dir: DIR, mode: 'cloudflare-quick', port, ...extra });
+    assert.equal(res.error.message, 'CONFIRM_REQUIRED');
+  }
+  assert.deepEqual((await call('tunnel/list', {})).tunnels, []);
+  local.close();
+});
+
+// ---------- Tailscale：不覆盖别人的设置，只收自己建的 ----------
+const DIR_TS = path.join(os.tmpdir(), 'project-board-tunnel-ts'); // 只当项目标识用
+const TS_HOST = 'demo.tail.ts.net';
+const tsConfig = (entries) => ({
+  TCP: Object.fromEntries(Object.keys(entries).map((port) => [port, { HTTPS: true }])),
+  Web: Object.fromEntries(Object.entries(entries).map(([port, proxy]) => [`${TS_HOST}:${port}`, { Handlers: { '/': { Proxy: proxy } } }])),
+});
+const readTsConfig = async () => JSON.parse(await fs.readFile(path.join(tmp, 'ts-config.json'), 'utf8'));
+const tsLog = async () => (await fs.readFile(path.join(tmp, 'ts-log.txt'), 'utf8').catch(() => '')).split('\n').filter(Boolean);
+const ownedRecords = async (dir = path.join(tmp, 'state')) => JSON.parse(await fs.readFile(path.join(dir, 'tailscale-owned.json'), 'utf8').catch(() => '[]'));
+async function resetTs(entries) {
+  await fs.writeFile(path.join(tmp, 'ts-config.json'), JSON.stringify(tsConfig(entries)));
+  await fs.rm(path.join(tmp, 'ts-log.txt'), { force: true });
+}
+async function until(check, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!(await check())) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+test('本地服务和确认时不一样（地址或协议变了）就不开始，报 LOCAL_CHANGED，不建 Funnel', NEEDS_FAKE_TS, async () => {
+  await resetTs({});
+  const local = await localServer();
+  const { port } = local.address();
+  const res = await rpc('tunnel/start', { dir: DIR_TS, mode: 'tailscale', port, confirmed: true, local: `https://127.0.0.1:${port}` });
+  assert.equal(res.error.message, 'LOCAL_CHANGED');
+  assert.ok(!(await tsLog()).some((line) => line.startsWith('funnel')));
+  assert.deepEqual((await call('tunnel/list', {})).tunnels, []);
+  local.close();
+});
+
+test('Tailscale：端口上已有别人的设置时不用也不覆盖，换下一个空着的端口；停止时别人的设置原样保留', NEEDS_FAKE_TS, async () => {
+  const other = 'http://127.0.0.1:3000';
+  await resetTs({ 443: other });
+  const local = await localServer();
+  const res = await confirmedStart({ dir: DIR_TS, mode: 'tailscale', port: local.address().port });
+  assert.equal(res.result.state, 'online');
+  assert.equal(res.result.url, `https://${TS_HOST}:8443`);
+  assert.equal((await readTsConfig()).Web[`${TS_HOST}:443`].Handlers['/'].Proxy, other);
+  assert.deepEqual((await ownedRecords()).map((e) => e.port), [8443]);
+
+  await call('tunnel/stop', { dir: DIR_TS });
+  await until(async () => (await ownedRecords()).length === 0);
+  const config = await readTsConfig();
+  assert.deepEqual(Object.keys(config.Web), [`${TS_HOST}:443`]);
+  assert.equal(config.Web[`${TS_HOST}:443`].Handlers['/'].Proxy, other);
+  assert.ok(!(await tsLog()).some((line) => line.includes('--https=443 off')));
+  local.close();
+});
+
+test('Tailscale：三个端口都已有别人的设置时拒绝，报 TS_PORT_IN_USE，不建也不删任何设置', NEEDS_FAKE_TS, async () => {
+  const entries = { 443: 'http://127.0.0.1:3000', 8443: 'http://127.0.0.1:3001', 10000: 'http://127.0.0.1:3002' };
+  await resetTs(entries);
+  const local = await localServer();
+  const res = await confirmedStart({ dir: DIR_TS, mode: 'tailscale', port: local.address().port });
+  assert.equal(res.result.state, 'error');
+  assert.equal(res.result.error.code, 'TS_PORT_IN_USE');
+  assert.deepEqual(await readTsConfig(), tsConfig(entries));
+  assert.deepEqual((await tsLog()).filter((line) => !line.startsWith('serve status')), []);
+  assert.deepEqual(await ownedRecords(), []);
+  await call('tunnel/stop', { dir: DIR_TS });
+  local.close();
+});
+
+test('Tailscale：启动失败后只撤掉插件自己建的那条设置，别人的不动', NEEDS_FAKE_TS, async () => {
+  const other = 'http://127.0.0.1:3000';
+  await resetTs({ 443: other });
+  await fs.writeFile(path.join(tmp, 'ts-fail'), '1');
+  try {
+    const local = await localServer();
+    const res = await confirmedStart({ dir: DIR_TS, mode: 'tailscale', port: local.address().port });
+    assert.equal(res.result.state, 'error');
+    assert.equal(res.result.error.code, 'TS_DENIED');
+    // 假 tailscale 退出时把设置留下了，插件收尾时核对是自己的才撤
+    await until(async () => (await ownedRecords()).length === 0);
+    const config = await readTsConfig();
+    assert.deepEqual(Object.keys(config.Web), [`${TS_HOST}:443`]);
+    assert.equal(config.Web[`${TS_HOST}:443`].Handlers['/'].Proxy, other);
+    const offs = (await tsLog()).filter((line) => line.endsWith(' off'));
+    assert.deepEqual(offs, ['serve --https=8443 off']);
+    await call('tunnel/stop', { dir: DIR_TS });
+    local.close();
+  } finally {
+    await fs.rm(path.join(tmp, 'ts-fail'), { force: true });
+  }
+});
+
+test('Tailscale：插件重启后收尾只删记录里、核对过仍是自己建的设置', NEEDS_FAKE_TS, async () => {
+  const state = path.join(tmp, 'state-restart');
+  await fs.mkdir(state, { recursive: true });
+  await resetTs({ 443: 'http://127.0.0.1:1111', 8443: 'http://127.0.0.1:2222', 10000: 'http://127.0.0.1:4444' });
+  // 443 是上次插件建的、还在；8443 的记录还在，但那个端口已换成别人的设置；10000 没有记录。
+  await fs.writeFile(path.join(state, 'tailscale-owned.json'), JSON.stringify([
+    { port: 443, target: 'http://127.0.0.1:1111' },
+    { port: 8443, target: 'http://127.0.0.1:3333' },
+  ]));
+  const restarted = spawn(process.execPath, [WORKER], { stdio: ['pipe', 'ignore', 'inherit'], env: { ...workerEnv, PROJECT_BOARD_STATE_DIR: state } });
+  try {
+    await until(async () => (await ownedRecords(state)).length === 0);
+    const config = await readTsConfig();
+    assert.deepEqual(Object.keys(config.Web).sort(), [`${TS_HOST}:10000`, `${TS_HOST}:8443`]);
+    assert.equal(config.Web[`${TS_HOST}:8443`].Handlers['/'].Proxy, 'http://127.0.0.1:2222');
+    assert.deepEqual((await tsLog()).filter((line) => line.endsWith(' off')), ['serve --https=443 off']);
+    assert.ok(!(await tsLog()).some((line) => /reset|clear/.test(line)));
+  } finally {
+    restarted.kill();
+  }
 });

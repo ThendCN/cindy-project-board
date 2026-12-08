@@ -25,6 +25,8 @@ function stateDir() {
 const STATE = stateDir();
 const SETTINGS_FILE = path.join(STATE, 'tunnels.json');
 const RUNNING_FILE = path.join(STATE, 'running.json');
+// 插件自己建的 Tailscale Serve/Funnel 设置：[{ port, target }]。收尾时只删这里记着、并且核对过仍是这条的设置。
+const TS_OWNED_FILE = path.join(STATE, 'tailscale-owned.json');
 
 const MODES = {
   'cloudflare-quick': 'cloudflared',
@@ -120,6 +122,23 @@ async function localAddress(port) {
     if (ok) return host;
   }
   return null;
+}
+
+// 确认弹窗里给用户看、开始时再核对的本地服务地址，如 http://127.0.0.1:5173、https://[::1]:5173。
+const localUrl = (host, tls, port) => `${tls ? 'https' : 'http'}://${host.includes(':') ? `[${host}]` : host}:${port}`;
+
+function checkPort(value) {
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw codeError('BAD_PORT');
+  return port;
+}
+
+/** 确认弹窗打开前先看清要公开的是哪个本地服务：在哪个回环地址上、是不是 HTTPS。 */
+async function probe({ port }) {
+  port = checkPort(port);
+  const host = await localAddress(port);
+  if (!host) throw codeError('LOCAL_DOWN');
+  return { local: localUrl(host, await speaksTls(host, port), port) };
 }
 
 // 本地服务是不是 HTTPS（vite --https、mkcert 之类）：是的话代理也用 HTTPS 去连，否则它会一直把访客跳到 https://localhost。
@@ -389,6 +408,77 @@ async function cloudflareNamed(bin, tunnel, hostname) {
   };
 }
 
+// ---------- Tailscale：只动插件自己建的 Serve/Funnel 设置 ----------
+// 读现有设置（tailscale serve status --json，Funnel 也在里面）。读不到就不公开，免得盖掉别人的设置。
+async function serveConfig(bin) {
+  const res = await run(bin, ['serve', 'status', '--json'], 8000);
+  if (!res.ok) throw codeError('TS_STATUS', res.out.split('\n').slice(-3).join('\n'));
+  try {
+    const config = JSON.parse(res.stdout.trim() || '{}');
+    if (config && typeof config === 'object') return config;
+  } catch {
+    // 下面统一报错
+  }
+  throw codeError('TS_STATUS', 'could not read tailscale serve status');
+}
+
+const webEntries = (config, port) => Object.entries(config.Web || {}).filter(([hostPort]) => hostPort.endsWith(`:${port}`));
+/** 这个 HTTPS 端口上已经有任何 Serve/Funnel 设置。 */
+const portInUse = (config, port) => Boolean(config.TCP?.[String(port)]) || webEntries(config, port).length > 0;
+/** 这个端口上的设置仍是插件建的那一条：只有转发到插件自己本机代理（target）的处理器。 */
+function isOurs(config, { port, target }) {
+  const handlers = webEntries(config, port).flatMap(([, web]) => Object.values(web?.Handlers || {}));
+  return handlers.length > 0 && handlers.every((h) => h?.Proxy === target);
+}
+
+let ownedQueue = Promise.resolve(); // 记录文件先读后写，排队
+function withOwned(fn) {
+  const task = ownedQueue.then(async () => {
+    const list = await readJson(TS_OWNED_FILE, []).catch(() => []);
+    const next = await fn(Array.isArray(list) ? list : []);
+    if (next) await writePrivate(TS_OWNED_FILE, JSON.stringify(next) + '\n');
+  });
+  ownedQueue = task.catch(() => {});
+  return task;
+}
+const recordOwned = (entry) => withOwned((list) => [...list.filter((e) => e.port !== entry.port), entry]);
+
+/**
+ * 收掉记录里符合 pick 的设置：每条先重新读一次现有设置，仍是插件建的那条才用 serve off 关掉这个端口；
+ * 已经没了或换成别人的设置就不动它，只把记录删掉。读不到现有设置时什么都不删，记录留到下次。
+ * 不执行 reset 或清空全部设置的命令。
+ */
+function releaseOwned(bin, pick = () => true) {
+  return withOwned(async (list) => {
+    const keep = [];
+    for (const entry of list) {
+      if (!pick(entry)) {
+        keep.push(entry);
+        continue;
+      }
+      const config = await serveConfig(bin).catch(() => null);
+      if (!config) {
+        keep.push(entry);
+        continue;
+      }
+      if (isOurs(config, entry)) await run(bin, ['serve', `--https=${entry.port}`, 'off'], 8000);
+    }
+    return keep;
+  });
+}
+
+/** 退出时（只有约 2 秒）同步收尾：同样先核对仍是插件建的那条才关；记录留着，下次启动再核对一遍。 */
+function releaseOwnedSync(bin, entry) {
+  try {
+    const out = execFileSync(bin, ['serve', 'status', '--json'], { timeout: 1000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    if (isOurs(JSON.parse(out.trim() || '{}'), entry)) {
+      execFileSync(bin, ['serve', `--https=${entry.port}`, 'off'], { timeout: 1000, stdio: 'ignore', windowsHide: true });
+    }
+  } catch {
+    // 下次启动时 reapStale 再核对
+  }
+}
+
 const PLANS = {
   'cloudflare-quick': (bin, tunnel) => ({
     args: ['tunnel', '--no-autoupdate', '--metrics', '127.0.0.1:0', '--url', `http://127.0.0.1:${tunnel.proxyPort}`],
@@ -399,11 +489,19 @@ const PLANS = {
   cloudflare: (bin, tunnel, options) => cloudflareNamed(bin, tunnel, options.hostname),
   tailscale: async (bin, tunnel) => {
     const used = new Set([...tunnels.values()].filter((t) => t.mode === 'tailscale' && t !== tunnel).map((t) => t.publicPort));
-    const port = TAILSCALE_PORTS.find((p) => !used.has(p));
-    if (!port) throw codeError('TS_PORTS_FULL');
+    const free = TAILSCALE_PORTS.filter((p) => !used.has(p));
+    if (!free.length) throw codeError('TS_PORTS_FULL');
+    // 已经有别的 Serve/Funnel 设置的端口不用，不覆盖；三个端口都被占了就不公开。
+    const config = await serveConfig(bin);
+    const port = free.find((p) => !portInUse(config, p));
+    if (!port) throw codeError('TS_PORT_IN_USE');
+    const target = `http://127.0.0.1:${tunnel.proxyPort}`;
     tunnel.publicPort = port;
+    tunnel.owned = { port, target };
+    // 先记下再建：插件或 Cindy 中途被强杀，下次启动也知道这条是插件建的。
+    await recordOwned(tunnel.owned);
     return {
-      args: ['funnel', `--https=${port}`, `http://127.0.0.1:${tunnel.proxyPort}`],
+      args: ['funnel', `--https=${port}`, target],
       urlFrom: /https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?/i,
       ready: /Available on the internet|\.ts\.net/i,
       fail: (line) => {
@@ -413,9 +511,9 @@ const PLANS = {
         if (/not running|NeedsLogin|logged out|failed to connect to local tailscaled/i.test(line)) return { code: 'TS_DOWN' };
         return null;
       },
-      // 前台模式退出时自己会撤掉 Funnel；被强杀（Windows）时撤不掉，统一再关一次。
+      // 前台模式退出时自己会撤掉 Funnel；被强杀（Windows）或启动失败时可能撤不掉，核对仍是这条后再关一次。
       // 用 serve off：funnel off 在 tailnet 没开 Funnel 时会一直等开通。
-      cleanup: () => run(bin, ['serve', `--https=${port}`, 'off'], 8000),
+      cleanup: () => releaseOwned(bin, (e) => e.port === port && e.target === target),
     };
   },
 };
@@ -439,19 +537,21 @@ async function saveRunning() {
 // 上次进程被强杀（Windows 上宿主停进程不给收尾机会）时留下的隧道程序，启动时收掉。进程名对得上才杀，防止误杀复用了进程号的程序。
 async function reapStale() {
   const list = await readJson(RUNNING_FILE, []).catch(() => []);
-  for (const { pid, bin, mode, publicPort } of list) {
+  for (const { pid, bin } of list) {
     const probe = process.platform === 'win32'
       ? await run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], 5000)
       : await run('ps', ['-p', String(pid), '-o', 'comm='], 5000);
     if (probe.ok && probe.out.toLowerCase().includes(String(bin).toLowerCase().replace(/\.exe$/, '').slice(0, 15))) {
       try { process.kill(pid); } catch { /* 已经退出 */ }
     }
-    if (mode === 'tailscale' && publicPort) {
-      const tailscale = await findTool('tailscale');
-      if (tailscale) await run(tailscale, ['serve', `--https=${publicPort}`, 'off'], 8000);
-    }
   }
   if (list.length) await writePrivate(RUNNING_FILE, '[]\n').catch(() => {});
+  // 上次留下的 Tailscale 设置：只收记录里插件建的、核对过仍是那条的。
+  const owned = await readJson(TS_OWNED_FILE, []).catch(() => []);
+  if (Array.isArray(owned) && owned.length) {
+    const tailscale = await findTool('tailscale');
+    if (tailscale) await releaseOwned(tailscale).catch(() => {});
+  }
 }
 const reaped = reapStale();
 
@@ -506,10 +606,14 @@ function stopProcess(tunnel) {
   setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, 3000).unref();
 }
 
-async function start({ dir, mode, port, hostname }) {
+/**
+ * 开始公开。只接受用户在确认弹窗里确认过的请求：confirmed 为 true，local 是弹窗里给用户看的本地服务地址；
+ * 现在探到的本地服务和它不一样（换了回环地址或协议）就不开始，要重新确认。
+ */
+async function start({ dir, mode, port, hostname, confirmed, local }) {
   if (!MODES[mode]) throw codeError('BAD_MODE');
-  port = Number(port);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw codeError('BAD_PORT');
+  port = checkPort(port);
+  if (confirmed !== true || typeof local !== 'string') throw codeError('CONFIRM_REQUIRED');
   await reaped;
   if (tunnels.has(dir)) await stop({ dir });
   const bin = await findTool(MODES[mode]);
@@ -517,6 +621,7 @@ async function start({ dir, mode, port, hostname }) {
   const localHost = await localAddress(port);
   if (!localHost) throw codeError('LOCAL_DOWN');
   const localTls = await speaksTls(localHost, port);
+  if (localUrl(localHost, localTls, port) !== local) throw codeError('LOCAL_CHANGED');
 
   // 先记下这个项目的选择，下次打开直接填好。
   const settings = await readSettings();
@@ -739,6 +844,7 @@ const METHODS = {
   'ports/release': queued(releasePort),
   'tunnel/tools': detectTools,
   'tunnel/list': list,
+  'tunnel/probe': probe,
   'tunnel/start': start,
   'tunnel/stop': stop,
   'tunnel/invite': invite,
@@ -755,13 +861,7 @@ function shutdown() {
     } catch {
       // 已经退出
     }
-    if (tunnel.mode === 'tailscale' && tunnel.publicPort) {
-      try {
-        execFileSync(tunnel.bin, ['serve', `--https=${tunnel.publicPort}`, 'off'], { timeout: 1500, stdio: 'ignore', windowsHide: true });
-      } catch {
-        // 下次启动时 reapStale 再关
-      }
-    }
+    if (tunnel.owned) releaseOwnedSync(tunnel.bin, tunnel.owned);
   }
   login?.child.kill();
   process.exit(0);

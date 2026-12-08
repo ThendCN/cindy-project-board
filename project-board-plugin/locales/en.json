@@ -1,6 +1,6 @@
 {
   "name": "Project Board",
-  "description": "See each project's tasks by status, introduction, to-dos, AGENTS.md and other docs plus Git status in one page, plus an overview of all projects. Docs live in the project's .cindy folder, are committed with git, and can be edited directly or generated and updated by AI.",
+  "description": "See each project's tasks by status, introduction, to-dos, AGENTS.md and other docs plus Git status in one page, plus an overview of all projects. Docs live in the project's .cindy folder, are committed with git, and can be edited directly or generated and updated by AI. It can also share a project's local port on the internet through Cloudflare Tunnel or Tailscale Funnel after you confirm; anyone with the address and access code can then send requests to that local service, and a Cloudflare tunnel on your own domain creates or updates a DNS record in your Cloudflare account.",
   "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
   "mainView": {
     "title": "Project Board"
