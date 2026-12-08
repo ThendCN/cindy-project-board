@@ -134,6 +134,11 @@ function codeError(code, message) {
 }
 
 channel.onmessage = async ({ data }) => {
+  if (data?.type === 'focus-ack' && focusWaiters.has(data.token)) {
+    focusWaiters.get(data.token)(data.focused === true);
+    focusWaiters.delete(data.token);
+    return;
+  }
   if (data?.type !== 'req' || !OPS[data.op]) return;
   const { reqId } = data;
   if (results.has(reqId)) return channel.postMessage(results.get(reqId));
@@ -206,16 +211,16 @@ function publishTitle() {
 
 // 原生入口的标题不能写进 locales，按界面语言发布；没人看的入口宿主不会执行。
 const ENTRY_TITLES = {
-  'zh-CN': { 'save-reply': '记到项目看板', 'extract-knowledge': '提取知识到项目看板（会在这条任务里让 AI 整理）', reference: '项目看板' },
-  'zh-TW': { 'save-reply': '記到專案看板', 'extract-knowledge': '提取知識到專案看板（會在這個任務裡讓 AI 整理）', reference: '專案看板' },
-  en: { 'save-reply': 'Save to Project Board', 'extract-knowledge': 'Extract knowledge to Project Board (asks the AI in this task)', reference: 'Project Board' },
-  ja: { 'save-reply': 'プロジェクトボードに保存', 'extract-knowledge': 'ナレッジをプロジェクトボードに抽出（このタスクの AI が整理します）', reference: 'プロジェクトボード' },
-  ko: { 'save-reply': '프로젝트 보드에 저장', 'extract-knowledge': '프로젝트 보드로 지식 추출(이 작업의 AI가 정리)', reference: '프로젝트 보드' },
-  es: { 'save-reply': 'Guardar en Project Board', 'extract-knowledge': 'Extraer conocimiento a Project Board (lo hace la IA de esta sesión)', reference: 'Project Board' },
-  fr: { 'save-reply': 'Enregistrer dans Project Board', 'extract-knowledge': 'Extraire les connaissances vers Project Board (par l\'IA de cette session)', reference: 'Project Board' },
-  de: { 'save-reply': 'In Project Board speichern', 'extract-knowledge': 'Wissen in Project Board übernehmen (die KI dieser Sitzung fasst es zusammen)', reference: 'Project Board' },
-  'pt-BR': { 'save-reply': 'Salvar no Project Board', 'extract-knowledge': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)', reference: 'Project Board' },
-  'pt-PT': { 'save-reply': 'Guardar no Project Board', 'extract-knowledge': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)', reference: 'Project Board' },
+  'zh-CN': { 'panel-header': '本项目看板', 'panel-workdir': '本项目看板', 'save-reply': '记到项目看板', 'extract-knowledge': '提取知识到项目看板（会在这条任务里让 AI 整理）', reference: '项目看板' },
+  'zh-TW': { 'panel-header': '本專案看板', 'panel-workdir': '本專案看板', 'save-reply': '記到專案看板', 'extract-knowledge': '提取知識到專案看板（會在這個任務裡讓 AI 整理）', reference: '專案看板' },
+  en: { 'panel-header': 'This Project', 'panel-workdir': 'This Project (Project Board)', 'save-reply': 'Save to Project Board', 'extract-knowledge': 'Extract knowledge to Project Board (asks the AI in this task)', reference: 'Project Board' },
+  ja: { 'panel-header': 'このプロジェクト', 'panel-workdir': 'このプロジェクト（プロジェクトボード）', 'save-reply': 'プロジェクトボードに保存', 'extract-knowledge': 'ナレッジをプロジェクトボードに抽出（このタスクの AI が整理します）', reference: 'プロジェクトボード' },
+  ko: { 'panel-header': '이 프로젝트', 'panel-workdir': '이 프로젝트(프로젝트 보드)', 'save-reply': '프로젝트 보드에 저장', 'extract-knowledge': '프로젝트 보드로 지식 추출(이 작업의 AI가 정리)', reference: '프로젝트 보드' },
+  es: { 'panel-header': 'Este proyecto', 'panel-workdir': 'Este proyecto (Project Board)', 'save-reply': 'Guardar en Project Board', 'extract-knowledge': 'Extraer conocimiento a Project Board (lo hace la IA de esta sesión)', reference: 'Project Board' },
+  fr: { 'panel-header': 'Ce projet', 'panel-workdir': 'Ce projet (Project Board)', 'save-reply': 'Enregistrer dans Project Board', 'extract-knowledge': 'Extraire les connaissances vers Project Board (par l\'IA de cette session)', reference: 'Project Board' },
+  de: { 'panel-header': 'Dieses Projekt', 'panel-workdir': 'Dieses Projekt (Project Board)', 'save-reply': 'In Project Board speichern', 'extract-knowledge': 'Wissen in Project Board übernehmen (die KI dieser Sitzung fasst es zusammen)', reference: 'Project Board' },
+  'pt-BR': { 'panel-header': 'Este projeto', 'panel-workdir': 'Este projeto (Project Board)', 'save-reply': 'Salvar no Project Board', 'extract-knowledge': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)', reference: 'Project Board' },
+  'pt-PT': { 'panel-header': 'Este projeto', 'panel-workdir': 'Este projeto (Project Board)', 'save-reply': 'Guardar no Project Board', 'extract-knowledge': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)', reference: 'Project Board' },
 };
 
 function publishEntryTitles() {
@@ -352,6 +357,13 @@ const PAGE_TOOLS = {
   },
   async board_panel_allocate_port({ callId, args }) {
     sendResult(callId, await TOOLS.allocate_port({ project: args.project, name: args.name }));
+  },
+  async board_panel_tab({ callId, args }) {
+    sendResult(callId, await savePanelTab(args.tab));
+  },
+  async board_panel_focus_board({ callId, args }) {
+    await requireProject(args.project);
+    sendResult(callId, await focusBoard(args.project));
   },
 };
 
@@ -527,14 +539,50 @@ async function panelSnapshot(args) {
   } catch (err) {
     tasksError = err.code || (/^[A-Z_]+$/.test(err.message) ? err.message : 'FAILED');
   }
+  const L = pickFrom(REF_LABELS, uiLocale);
+  const todoFile = joinPath(dir, '.cindy/todos.md');
   return {
     ...where,
     branch: gitInfo?.ok ? gitInfo.result.branch : null,
     ...board,
+    // 「发到输入框」写进去的文字，和 @ 引用一样：待办带出处，资料写绝对路径。
+    todos: board.todos.map((t) => ({ ...t, insertText: L.todo.replace('{file}', todoFile).replace('{text}', t.text) })),
+    knowledge: board.knowledge.map((k) => ({ ...k, insertText: `\`${joinPath(dir, `.cindy/project-knowledge/${k.name}`)}\`` })),
+    notesRef: `\`${joinPath(dir, '.cindy/project-knowledge/notes.md')}\``,
+    tab: await readPanelTab(),
     ports: ports.map(({ name, port }) => ({ name, port })),
     tasks: taskList,
     tasksError,
   };
+}
+
+// 页签记在插件 /kv 的 panelTab 键（私有键，不进统一设置）。/kv 只能整体写，先读再合并。
+const PANEL_TABS = ['todos', 'docs', 'ports'];
+async function readPanelTab() {
+  try {
+    const { panelTab } = await (await fetch('/kv')).json();
+    return PANEL_TABS.includes(panelTab) ? panelTab : 'todos';
+  } catch {
+    return 'todos';
+  }
+}
+async function savePanelTab(tab) {
+  if (!PANEL_TABS.includes(tab)) throw codeError('INVALID_TAB');
+  const kv = await (await fetch('/kv')).json();
+  if (kv.panelTab === tab) return { tab };
+  await fetch('/kv', { method: 'PUT', body: JSON.stringify({ ...kv, panelTab: tab }) });
+  return { tab };
+}
+
+// 「打开完整看板」：宿主没有让插件打开主视图的接口。主视图开着时请它切到这个项目，等它回话；没开就交回 false。
+const focusWaiters = new Map();
+function focusBoard(project) {
+  const token = `focus-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return new Promise((resolve) => {
+    focusWaiters.set(token, resolve);
+    channel.postMessage({ type: 'event', name: 'focus-project', dir: project, token });
+    setTimeout(() => { if (focusWaiters.delete(token)) resolve(false); }, 800);
+  }).then((focused) => ({ focused }));
 }
 
 async function panelToggleTodo({ project, line, text, done }) {

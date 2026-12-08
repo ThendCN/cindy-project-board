@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project Board</title>
+<style>
+:root{color-scheme:light dark;--fg:var(--color-text-primary,CanvasText);--muted:var(--color-text-secondary,GrayText);--line:var(--color-border-primary,color-mix(in srgb,CanvasText 13%,transparent));--hover:var(--color-background-secondary,color-mix(in srgb,CanvasText 7%,transparent));--bg:var(--color-background-primary,Canvas);
+--card:var(--color-background-primary,Canvas);--accent:var(--color-text-primary,CanvasText);--accent-fg:var(--color-background-primary,Canvas);
+--awaiting:var(--color-text-warning,#c27c0e);--error:var(--color-text-danger,#d64545);--running:var(--color-text-info,#3a7bd5);--done:var(--color-text-success,#2f9e5b)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:transparent}
+body{padding:12px 10px 16px;font:13.5px/1.45 var(--font-sans,system-ui,sans-serif);color:var(--fg);overflow-x:hidden}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;background:transparent;border:0;padding:0;text-align:left}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,input:focus-visible{outline:2px solid var(--color-border-info,var(--fg));outline-offset:1px}
+.ico{width:14px;height:14px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px}
+.pill{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:3px 11px;font-size:12.5px;white-space:nowrap}
+.pill:hover:not(:disabled){background:var(--hover)}
+.pill.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.pill.primary:hover:not(:disabled){background:var(--accent);opacity:.88}
+.muted{color:var(--muted)}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.awaiting{color:var(--awaiting)}.error{color:var(--error)}.running{color:var(--running)}.done{color:var(--done)}
+.ellip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.clamp2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.head{padding:0 4px 10px}
+.pname{font-size:15px;font-weight:600}
+.wt{margin-top:3px;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.tag{border:1px solid var(--line);border-radius:5px;padding:0 5px;font-size:11px;flex:none}
+.lbl{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;font-weight:600;color:var(--muted);letter-spacing:.02em;margin:0 2px 6px}
+.lbl span:last-child{font-weight:400}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:9px 12px}
+.now{margin-bottom:12px}
+.task{display:flex;align-items:center;gap:8px;width:100%;padding:4px 2px;border-radius:6px}
+.task:hover{background:var(--hover)}
+.task .t{flex:1}
+.task .s{font-size:11.5px;color:var(--muted);flex:none}
+.quiet{font-size:12.5px;color:var(--muted);padding:2px}
+.more{font-size:12px;color:var(--muted);padding:3px 2px}
+.more:hover{color:var(--fg)}
+.next{margin-bottom:14px}
+.nx{display:flex;gap:10px;align-items:flex-start;margin-bottom:6px}
+.num{flex:none;width:18px;height:18px;border-radius:50%;background:var(--hover);font-size:11px;display:flex;align-items:center;justify-content:center;margin-top:1px}
+.nx .body{flex:1}
+.nx .g{font-size:11.5px;color:var(--muted)}
+.go{display:flex;gap:6px;margin-top:7px;flex-wrap:wrap}
+.tabs{display:flex;gap:2px;padding:3px;background:var(--hover);border-radius:10px;margin-bottom:6px}
+.tabs button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:8px;padding:5px 2px;color:var(--muted);font-size:12.5px;text-align:center}
+.tabs button[aria-selected="true"]{background:var(--card);color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.tabs .c{font-weight:400;color:var(--muted);margin-left:3px}
+.tabs .pending{font-size:10.5px;font-weight:500;color:var(--awaiting);line-height:1.2}
+.list{padding:0 2px}
+.grp{padding:9px 6px 2px;font-size:11.5px;color:var(--muted);font-weight:600}
+.item{display:flex;gap:9px;align-items:flex-start;padding:7px 6px;border-bottom:1px solid var(--line)}
+.item:last-child{border-bottom:0}
+.item .body{flex:1}
+.item .sub{font-size:11.5px;color:var(--muted)}
+.ck{flex:none;width:15px;height:15px;margin:2px 0 0;accent-color:var(--accent);cursor:pointer}
+.send{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:22px;border-radius:6px;color:var(--muted);opacity:.55}
+.item:hover .send,.send:focus-visible{opacity:1}
+.send:hover{background:var(--hover);color:var(--fg)}
+.port{display:flex;align-items:center;gap:10px;padding:7px 6px;border-bottom:1px solid var(--line)}
+.port b{font-variant-numeric:tabular-nums;min-width:46px}
+.alloc{display:flex;gap:6px;align-items:center;padding:10px 6px 2px}
+.alloc input{flex:1;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:4px 8px;font-size:12.5px}
+.empty{color:var(--muted);font-size:12.5px;padding:10px 6px}
+.foot{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 4px 0}
+.hint{font-size:12px;color:var(--muted);text-align:center}
+.toast{font-size:12.5px;margin:6px 6px 0}
+.toast.err{color:var(--error)}.toast.ok{color:var(--done)}
+.note{color:var(--muted);padding:6px 4px;font-size:13px}
+.note button{color:var(--fg);text-decoration:underline;margin-left:4px}
+[hidden]{display:none!important}
+</style>
+<main id="root" aria-live="polite"></main>
+<script type="module">
+import { App } from '@modelcontextprotocol/ext-apps';
+
+const STRINGS = {
+  'zh-CN': { now: '现在', nTasks: '{n} 个任务', quiet: '没有运行中或等你确认的任务', awaiting: '等你确认', error: '出错', running: '运行中', moreTasks: '还有 {n} 个', next: '接下来', nTodos: '{n} 条待办', noTodos: '没有未完成的待办', send: '发到输入框', complete: '完成', todos: '待办', docs: '资料', ports: '端口', pending: '{n} 条待确认', pendingHint: '{n} 条知识待确认，在完整看板的资料库里处理', doneN: '已完成 {n} 项', notes: '收集的资料', noDocs: '还没有资料', noPorts: '还没有分配端口', portName: '用途，如 web', allocate: '分配端口', allocated: '已分配 {name}：{port}', listening: '（这个端口已有程序在监听）', openBoard: '打开完整看板', boardHint: '完整看板在左侧导航的「项目看板」', focused: '已在完整看板里切到这个项目', worktree: 'worktree', noProject: '这个任务的工作目录不在任何已登记的项目里。', loading: '正在读取…', failed: '读取失败', retry: '重试', sent: '已发到输入框', noDraft: '当前 Cindy 版本不能往输入框里写', actionFailed: '没做成：{e}', changed: '这条待办刚被改过，已重新读取', tasksDenied: '还没有允许查看任务' },
+  'zh-TW': { now: '現在', nTasks: '{n} 個任務', quiet: '沒有執行中或等你確認的任務', awaiting: '等你確認', error: '出錯', running: '執行中', moreTasks: '還有 {n} 個', next: '接下來', nTodos: '{n} 條待辦', noTodos: '沒有未完成的待辦', send: '送到輸入框', complete: '完成', todos: '待辦', docs: '資料', ports: '連接埠', pending: '{n} 條待確認', pendingHint: '{n} 條知識待確認，在完整看板的資料庫裡處理', doneN: '已完成 {n} 項', notes: '收集的資料', noDocs: '還沒有資料', noPorts: '還沒有分配連接埠', portName: '用途，如 web', allocate: '分配連接埠', allocated: '已分配 {name}：{port}', listening: '（這個連接埠已有程式在監聽）', openBoard: '開啟完整看板', boardHint: '完整看板在左側導覽的「專案看板」', focused: '已在完整看板裡切到這個專案', worktree: 'worktree', noProject: '這個任務的工作目錄不在任何已登記的專案裡。', loading: '正在讀取…', failed: '讀取失敗', retry: '重試', sent: '已送到輸入框', noDraft: '目前的 Cindy 版本不能寫入輸入框', actionFailed: '沒做成：{e}', changed: '這條待辦剛被改過，已重新讀取', tasksDenied: '還沒有允許查看任務' },
+  en: { now: 'Now', nTasks: '{n} tasks', quiet: 'Nothing running or waiting for you', awaiting: 'Needs you', error: 'Error', running: 'Running', moreTasks: '{n} more', next: 'Up next', nTodos: '{n} to-dos', noTodos: 'No open to-dos', send: 'Send to chat box', complete: 'Done', todos: 'To-dos', docs: 'Docs', ports: 'Ports', pending: '{n} to review', pendingHint: '{n} knowledge items to review in the full board\'s docs', doneN: '{n} done', notes: 'Collected notes', noDocs: 'No docs yet', noPorts: 'No ports yet', portName: 'Purpose, e.g. web', allocate: 'Allocate port', allocated: 'Allocated {name}: {port}', listening: ' (something already listens on it)', openBoard: 'Open full board', boardHint: 'The full board is "Project Board" in the left navigation', focused: 'Switched the full board to this project', worktree: 'worktree', noProject: 'This task\'s working directory is not in any registered project.', loading: 'Loading…', failed: 'Could not load', retry: 'Retry', sent: 'Sent to the chat box', noDraft: 'This Cindy version cannot write to the chat box', actionFailed: 'Did not work: {e}', changed: 'This to-do just changed, so the list was reloaded', tasksDenied: 'Viewing tasks is not allowed yet' },
+  ja: { now: '現在', nTasks: 'タスク {n} 件', quiet: '実行中・確認待ちのタスクはありません', awaiting: '要確認', error: 'エラー', running: '実行中', moreTasks: 'ほか {n} 件', next: '次にやること', nTodos: 'ToDo {n} 件', noTodos: '未完了の ToDo はありません', send: '入力欄へ送る', complete: '完了', todos: 'ToDo', docs: '資料', ports: 'ポート', pending: '{n} 件確認待ち', pendingHint: '確認待ちのナレッジが {n} 件あります。フルボードの資料で処理してください', doneN: '完了 {n} 件', notes: '集めたメモ', noDocs: 'まだ資料はありません', noPorts: 'まだポートはありません', portName: '用途（例：web）', allocate: 'ポートを割り当て', allocated: '{name} に {port} を割り当てました', listening: '（すでに待ち受けているプログラムがあります）', openBoard: 'フルボードを開く', boardHint: 'フルボードは左のナビゲーションの「プロジェクトボード」です', focused: 'フルボードをこのプロジェクトに切り替えました', worktree: 'worktree', noProject: 'このタスクの作業ディレクトリは、登録済みのどのプロジェクトにも含まれていません。', loading: '読み込み中…', failed: '読み込めませんでした', retry: '再試行', sent: '入力欄に送りました', noDraft: 'この Cindy のバージョンでは入力欄に書き込めません', actionFailed: 'できませんでした：{e}', changed: 'この ToDo は変更されたため、一覧を読み直しました', tasksDenied: 'タスクの閲覧がまだ許可されていません' },
+  ko: { now: '지금', nTasks: '작업 {n}개', quiet: '실행 중이거나 확인을 기다리는 작업이 없습니다', awaiting: '확인 필요', error: '오류', running: '실행 중', moreTasks: '{n}개 더', next: '다음 할 일', nTodos: '할 일 {n}개', noTodos: '남은 할 일이 없습니다', send: '입력창으로 보내기', complete: '완료', todos: '할 일', docs: '자료', ports: '포트', pending: '{n}개 확인 대기', pendingHint: '확인할 지식이 {n}개 있습니다. 전체 보드의 자료에서 처리하세요', doneN: '{n}개 완료', notes: '모은 자료', noDocs: '아직 자료가 없습니다', noPorts: '아직 포트가 없습니다', portName: '용도(예: web)', allocate: '포트 할당', allocated: '{name}에 {port} 할당', listening: ' (이미 수신 중인 프로그램이 있습니다)', openBoard: '전체 보드 열기', boardHint: '전체 보드는 왼쪽 탐색의 "프로젝트 보드"에 있습니다', focused: '전체 보드를 이 프로젝트로 전환했습니다', worktree: 'worktree', noProject: '이 작업의 작업 디렉터리는 등록된 어떤 프로젝트에도 속하지 않습니다.', loading: '불러오는 중…', failed: '불러오지 못함', retry: '다시 시도', sent: '입력창으로 보냈습니다', noDraft: '이 Cindy 버전에서는 입력창에 쓸 수 없습니다', actionFailed: '실패: {e}', changed: '이 할 일이 방금 바뀌어 목록을 다시 읽었습니다', tasksDenied: '작업 보기가 아직 허용되지 않았습니다' },
+  es: { now: 'Ahora', nTasks: '{n} sesiones', quiet: 'Nada en curso ni esperándote', awaiting: 'Te espera', error: 'Error', running: 'En curso', moreTasks: '{n} más', next: 'A continuación', nTodos: '{n} pendientes', noTodos: 'No hay pendientes abiertos', send: 'Enviar al cuadro de chat', complete: 'Hecho', todos: 'Pendientes', docs: 'Docs', ports: 'Puertos', pending: '{n} por revisar', pendingHint: '{n} elementos de conocimiento por revisar en los documentos del tablero completo', doneN: '{n} hechos', notes: 'Notas recopiladas', noDocs: 'Aún no hay documentos', noPorts: 'Aún no hay puertos', portName: 'Uso, p. ej. web', allocate: 'Asignar puerto', allocated: 'Asignado {name}: {port}', listening: ' (ya hay algo escuchando)', openBoard: 'Abrir tablero completo', boardHint: 'El tablero completo es «Project Board» en la navegación izquierda', focused: 'El tablero completo cambió a este proyecto', worktree: 'worktree', noProject: 'El directorio de trabajo de esta sesión no está en ningún proyecto registrado.', loading: 'Cargando…', failed: 'No se pudo cargar', retry: 'Reintentar', sent: 'Enviado al cuadro de chat', noDraft: 'Esta versión de Cindy no puede escribir en el cuadro de chat', actionFailed: 'No funcionó: {e}', changed: 'Este pendiente acaba de cambiar; se recargó la lista', tasksDenied: 'Aún no se permite ver las sesiones' },
+  fr: { now: 'Maintenant', nTasks: '{n} sessions', quiet: 'Rien en cours ni en attente', awaiting: 'Action requise', error: 'Erreur', running: 'En cours', moreTasks: '{n} de plus', next: 'À suivre', nTodos: '{n} tâches', noTodos: 'Aucune tâche ouverte', send: 'Envoyer dans la zone de saisie', complete: 'Fait', todos: 'Tâches', docs: 'Docs', ports: 'Ports', pending: '{n} à valider', pendingHint: '{n} connaissances à valider dans les documents du tableau complet', doneN: '{n} terminées', notes: 'Notes recueillies', noDocs: 'Aucun document pour l\'instant', noPorts: 'Aucun port pour l\'instant', portName: 'Usage, ex. web', allocate: 'Attribuer un port', allocated: '{name} : {port} attribué', listening: ' (un programme écoute déjà)', openBoard: 'Ouvrir le tableau complet', boardHint: 'Le tableau complet est « Project Board » dans la navigation de gauche', focused: 'Le tableau complet est passé à ce projet', worktree: 'worktree', noProject: 'Le répertoire de travail de cette session n\'appartient à aucun projet enregistré.', loading: 'Chargement…', failed: 'Chargement impossible', retry: 'Réessayer', sent: 'Envoyé dans la zone de saisie', noDraft: 'Cette version de Cindy ne peut pas écrire dans la zone de saisie', actionFailed: 'Échec : {e}', changed: 'Cette tâche vient de changer ; la liste a été rechargée', tasksDenied: 'L\'affichage des sessions n\'est pas encore autorisé' },
+  de: { now: 'Jetzt', nTasks: '{n} Sitzungen', quiet: 'Nichts läuft oder wartet auf dich', awaiting: 'Wartet auf dich', error: 'Fehler', running: 'Läuft', moreTasks: '{n} weitere', next: 'Als Nächstes', nTodos: '{n} To-dos', noTodos: 'Keine offenen To-dos', send: 'Ins Eingabefeld', complete: 'Erledigt', todos: 'To-dos', docs: 'Doku', ports: 'Ports', pending: '{n} zu prüfen', pendingHint: '{n} Wissenseinträge warten im vollständigen Board unter Doku auf Prüfung', doneN: '{n} erledigt', notes: 'Gesammelte Notizen', noDocs: 'Noch keine Dokumente', noPorts: 'Noch keine Ports', portName: 'Zweck, z. B. web', allocate: 'Port zuweisen', allocated: '{name}: {port} zugewiesen', listening: ' (dort lauscht bereits ein Programm)', openBoard: 'Vollständiges Board öffnen', boardHint: 'Das vollständige Board ist „Project Board“ in der linken Navigation', focused: 'Das vollständige Board zeigt jetzt dieses Projekt', worktree: 'worktree', noProject: 'Das Arbeitsverzeichnis dieser Sitzung gehört zu keinem registrierten Projekt.', loading: 'Wird geladen…', failed: 'Laden fehlgeschlagen', retry: 'Erneut versuchen', sent: 'Ins Eingabefeld übernommen', noDraft: 'Diese Cindy-Version kann nicht ins Eingabefeld schreiben', actionFailed: 'Hat nicht geklappt: {e}', changed: 'Dieses To-do wurde gerade geändert; die Liste wurde neu geladen', tasksDenied: 'Das Anzeigen von Sitzungen ist noch nicht erlaubt' },
+  'pt-BR': { now: 'Agora', nTasks: '{n} sessões', quiet: 'Nada em execução nem esperando por você', awaiting: 'Precisa de você', error: 'Erro', running: 'Em execução', moreTasks: 'mais {n}', next: 'A seguir', nTodos: '{n} pendências', noTodos: 'Nenhuma pendência aberta', send: 'Enviar para a caixa de chat', complete: 'Concluir', todos: 'Pendências', docs: 'Docs', ports: 'Portas', pending: '{n} para revisar', pendingHint: '{n} itens de conhecimento para revisar nos documentos do quadro completo', doneN: '{n} concluídas', notes: 'Notas coletadas', noDocs: 'Ainda não há documentos', noPorts: 'Ainda não há portas', portName: 'Uso, ex.: web', allocate: 'Alocar porta', allocated: '{name}: {port} alocada', listening: ' (já há algo escutando nela)', openBoard: 'Abrir quadro completo', boardHint: 'O quadro completo é "Project Board" na navegação à esquerda', focused: 'O quadro completo mudou para este projeto', worktree: 'worktree', noProject: 'O diretório de trabalho desta sessão não está em nenhum projeto registrado.', loading: 'Carregando…', failed: 'Não foi possível carregar', retry: 'Tentar novamente', sent: 'Enviado para a caixa de chat', noDraft: 'Esta versão do Cindy não consegue escrever na caixa de chat', actionFailed: 'Não deu certo: {e}', changed: 'Esta pendência acabou de mudar; a lista foi recarregada', tasksDenied: 'Ver sessões ainda não foi permitido' },
+  'pt-PT': { now: 'Agora', nTasks: '{n} sessões', quiet: 'Nada em execução nem à sua espera', awaiting: 'Requer a sua atenção', error: 'Erro', running: 'Em execução', moreTasks: 'mais {n}', next: 'A seguir', nTodos: '{n} tarefas pendentes', noTodos: 'Nenhuma tarefa pendente', send: 'Enviar para a caixa de conversa', complete: 'Concluir', todos: 'Tarefas', docs: 'Docs', ports: 'Portas', pending: '{n} para rever', pendingHint: '{n} itens de conhecimento para rever nos documentos do quadro completo', doneN: '{n} concluídas', notes: 'Notas recolhidas', noDocs: 'Ainda não há documentos', noPorts: 'Ainda não há portas', portName: 'Utilização, ex.: web', allocate: 'Atribuir porta', allocated: '{name}: {port} atribuída', listening: ' (já há um programa à escuta)', openBoard: 'Abrir quadro completo', boardHint: 'O quadro completo é "Project Board" na navegação à esquerda', focused: 'O quadro completo mudou para este projeto', worktree: 'worktree', noProject: 'O diretório de trabalho desta sessão não pertence a nenhum projeto registado.', loading: 'A carregar…', failed: 'Não foi possível carregar', retry: 'Tentar novamente', sent: 'Enviado para a caixa de conversa', noDraft: 'Esta versão do Cindy não consegue escrever na caixa de conversa', actionFailed: 'Não resultou: {e}', changed: 'Esta tarefa acabou de mudar; a lista foi recarregada', tasksDenied: 'Ainda não é permitido ver sessões' },
+};
+const NOW_STATUSES = ['awaiting', 'error', 'running']; // 「现在」只放要你管和正在跑的
+const NOW_SHOWN = 3;
+const NEXT_SHOWN = 2;
+const POLL_MS = 20000;
+
+const ICON = {
+  send: '<svg class="ico" viewBox="0 0 16 16"><path d="M3 8h8M8 4.5 11.5 8 8 11.5"/><path d="M13.5 3v10"/></svg>',
+  branch: '<svg class="ico" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 2.5-3 2.5-6 4"/></svg>',
+  doc: '<svg class="ico" viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>',
+  note: '<svg class="ico" viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6"/></svg>',
+  plus: '<svg class="ico" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>',
+  ext: '<svg class="ico" viewBox="0 0 16 16"><path d="M9 3h4v4M13 3 7.5 8.5M11 9.5V13H3V5h3.5"/></svg>',
+};
+
+const app = new App({ name: 'Project Board panel', version: '0.11.0' }, {}, { autoResize: true });
+const lifetime = new AbortController();
+const CALL = { timeout: 30000, maxTotalTimeout: 30000, signal: lifetime.signal };
+const root = document.getElementById('root');
+
+let locale = 'en';
+let S = STRINGS.en;
+let snap = null;
+let loadError = null;
+let tab = null; // 当前页签；后台记住的值在第一次读取时带回
+let showAllTasks = false;
+let allocOpen = false;
+let toast = null; // {text, tone}
+let toastTimer = null;
+let busy = false;
+
+function pickLang(value) {
+  value = String(value || '');
+  if (STRINGS[value]) return value;
+  if (/^zh-(Hant|TW|HK|MO)/.test(value)) return 'zh-TW';
+  const base = value.split('-')[0];
+  return Object.keys(STRINGS).find((k) => k.split('-')[0] === base) || 'en';
+}
+const fmt = (text, vars) => text.replace(/\{(\w+)\}/g, (_, k) => vars[k]);
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c != null && c !== false));
+  return node;
+}
+const icon = (name) => { const s = document.createElement('span'); s.innerHTML = ICON[name]; return s.firstChild; };
+
+function ago(at) {
+  if (!at) return '';
+  const ms = at < 1e12 ? at * 1000 : at;
+  const minutes = Math.round((ms - Date.now()) / 60000);
+  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'narrow' });
+  if (Math.abs(minutes) < 60) return rtf.format(minutes, 'minute');
+  if (Math.abs(minutes) < 1440) return rtf.format(Math.round(minutes / 60), 'hour');
+  return rtf.format(Math.round(minutes / 1440), 'day');
+}
+
+const ctx = () => app.getHostContext()?.cindy ?? {};
+const workingDir = () => ctx().context?.workingDir ?? ctx().context?.task?.workingDir ?? null;
+const canDraft = () => (ctx().capabilities || []).includes('draft');
+
+async function call(name, args) {
+  const result = await app.callServerTool({ name, arguments: args }, CALL);
+  if (result.isError) throw new Error(result.content?.find((x) => x.type === 'text')?.text || 'FAILED');
+  return result.structuredContent;
+}
+
+function flash(text, tone = 'ok') {
+  toast = { text, tone };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast = null; render(); }, 4000);
+  render();
+}
+
+async function load() {
+  try {
+    snap = await call('board_panel_snapshot', { workingDir: workingDir() });
+    loadError = null;
+    if (!tab) tab = snap.tab || 'todos';
+  } catch (err) {
+    if (lifetime.signal.aborted) return;
+    loadError = err;
+  }
+  render();
+}
+
+async function act(fn) {
+  if (busy) return;
+  busy = true;
+  try {
+    await fn();
+  } catch (err) {
+    if (lifetime.signal.aborted) return;
+    flash(err.message === 'CHANGED' ? S.changed : fmt(S.actionFailed, { e: err.message }), 'err');
+  } finally {
+    busy = false;
+  }
+  await load();
+}
+
+async function sendToDraft(text) {
+  if (!canDraft()) return flash(S.noDraft, 'err');
+  try {
+    const result = await app.callServerTool({ name: 'cindy.ui.draft', arguments: { mode: 'append', text: `${text}\n` } }, CALL);
+    if (result.isError) throw new Error(result.content?.find((x) => x.type === 'text')?.text || 'FAILED');
+    flash(S.sent);
+  } catch (err) {
+    if (!lifetime.signal.aborted) flash(fmt(S.actionFailed, { e: err.message }), 'err');
+  }
+}
+
+const completeTodo = (todo) => act(() => call('board_panel_toggle_todo', { project: snap.project.id, line: todo.line, text: todo.text, done: true }));
+
+function sendButton(text, label = S.send) {
+  const b = el('button', { className: 'send', type: 'button', title: label, ariaLabel: label }, icon('send'));
+  b.onclick = (e) => { e.stopPropagation(); sendToDraft(text); };
+  return b;
+}
+
+function header() {
+  const box = el('div', { className: 'head' }, el('div', { className: 'pname ellip', textContent: snap.project.label, title: snap.project.id }));
+  if (snap.branch || snap.worktree) {
+    box.append(el('div', { className: 'wt' }, icon('branch'), snap.branch ? el('span', { className: 'ellip', textContent: snap.branch }) : null,
+      snap.worktree ? el('span', { className: 'tag', textContent: S.worktree }) : null));
+  }
+  return box;
+}
+
+function nowCard() {
+  const active = (snap.tasks || []).filter((t) => NOW_STATUSES.includes(t.status))
+    .sort((a, b) => NOW_STATUSES.indexOf(a.status) - NOW_STATUSES.indexOf(b.status) || b.lastActivityAt - a.lastActivityAt);
+  const card = el('div', { className: 'card now' }, el('div', { className: 'lbl' }, el('span', { textContent: S.now }), el('span', { textContent: active.length ? fmt(S.nTasks, { n: active.length }) : '' })));
+  if (snap.tasksError) card.append(el('div', { className: 'quiet', textContent: snap.tasksError === 'PERMISSION_DENIED' ? S.tasksDenied : S.failed }));
+  else if (!active.length) card.append(el('div', { className: 'quiet', textContent: S.quiet }));
+  const shown = showAllTasks ? active : active.slice(0, NOW_SHOWN);
+  for (const t of shown) {
+    const row = el('button', { className: 'task', type: 'button', title: t.title },
+      el('span', { className: `dot ${t.status}` }), el('span', { className: 't ellip', textContent: t.title }), el('span', { className: 's', textContent: S[t.status] }));
+    row.onclick = () => call('board_sidebar_open_task', { taskId: t.id }).catch(() => {});
+    card.append(row);
+  }
+  if (active.length > NOW_SHOWN && !showAllTasks) {
+    const more = el('button', { className: 'more', type: 'button', textContent: fmt(S.moreTasks, { n: active.length - NOW_SHOWN }) });
+    more.onclick = () => { showAllTasks = true; render(); };
+    card.append(more);
+  }
+  return card;
+}
+
+function nextBlock() {
+  const box = el('div', { className: 'next' }, el('div', { className: 'lbl' }, el('span', { textContent: S.next }), el('span', { textContent: snap.todos.length ? fmt(S.nTodos, { n: snap.todos.length }) : '' })));
+  if (!snap.todos.length) {
+    box.append(el('div', { className: 'card quiet', textContent: S.noTodos }));
+    return box;
+  }
+  snap.todos.slice(0, NEXT_SHOWN).forEach((todo, i) => {
+    const body = el('div', { className: 'body' }, el('div', { className: 'clamp2', textContent: todo.text, title: todo.text }), todo.group ? el('div', { className: 'g', textContent: todo.group }) : null);
+    if (i === 0) {
+      const send = el('button', { className: 'pill primary', type: 'button' }, icon('send'), S.send);
+      send.onclick = () => sendToDraft(todo.insertText);
+      const done = el('button', { className: 'pill', type: 'button', textContent: S.complete });
+      done.onclick = () => completeTodo(todo);
+      body.append(el('div', { className: 'go' }, send, done));
+    }
+    box.append(el('div', { className: 'card nx' }, el('span', { className: 'num', textContent: String(i + 1) }), body));
+  });
+  return box;
+}
+
+function tabsBar() {
+  const docCount = snap.knowledge.length + snap.noteCount;
+  const defs = [['todos', S.todos, snap.todos.length], ['docs', S.docs, docCount], ['ports', S.ports, snap.ports.length]];
+  const bar = el('div', { className: 'tabs', role: 'tablist' });
+  for (const [id, label, count] of defs) {
+    const b = el('button', { type: 'button', role: 'tab' }, el('span', {}, label, el('span', { className: 'c', textContent: String(count) })),
+      id === 'docs' && snap.candidates > 0 ? el('span', { className: 'pending', textContent: fmt(S.pending, { n: snap.candidates }) }) : null);
+    b.setAttribute('aria-selected', String(tab === id));
+    b.onclick = () => {
+      if (tab === id) return;
+      tab = id;
+      render();
+      call('board_panel_tab', { tab: id }).catch(() => {});
+    };
+    bar.append(b);
+  }
+  return bar;
+}
+
+function todosTab() {
+  const list = el('div', { className: 'list', role: 'tabpanel' });
+  if (!snap.todos.length) list.append(el('div', { className: 'empty', textContent: S.noTodos }));
+  let group = null;
+  for (const todo of snap.todos) {
+    if (todo.group !== group) {
+      group = todo.group;
+      if (group) list.append(el('div', { className: 'grp', textContent: group }));
+    }
+    const box = el('input', { type: 'checkbox', className: 'ck', ariaLabel: S.complete, title: S.complete });
+    box.onchange = () => completeTodo(todo);
+    list.append(el('div', { className: 'item' }, box, el('div', { className: 'body clamp2', textContent: todo.text, title: todo.text }), sendButton(todo.insertText)));
+  }
+  if (snap.doneCount) list.append(el('div', { className: 'empty', textContent: fmt(S.doneN, { n: snap.doneCount }) }));
+  return list;
+}
+
+function docsTab() {
+  const list = el('div', { className: 'list', role: 'tabpanel' });
+  if (snap.candidates > 0) list.append(el('div', { className: 'empty', textContent: fmt(S.pendingHint, { n: snap.candidates }) }));
+  if (!snap.knowledge.length && !snap.noteCount) list.append(el('div', { className: 'empty', textContent: S.noDocs }));
+  for (const k of snap.knowledge) {
+    list.append(el('div', { className: 'item' }, icon('doc'),
+      el('div', { className: 'body' }, el('div', { className: 'ellip', textContent: k.title || k.name, title: k.name }), el('div', { className: 'sub ellip', textContent: `${k.name} · ${ago(k.mtimeMs)}` })),
+      sendButton(k.insertText)));
+  }
+  if (snap.noteCount) {
+    list.append(el('div', { className: 'grp', textContent: `${S.notes} · ${snap.noteCount}` }));
+    for (const n of snap.notes) {
+      list.append(el('div', { className: 'item' }, icon('note'),
+        el('div', { className: 'body' }, el('div', { className: 'clamp2', textContent: n.text.replace(/\s+/g, ' ') }), el('div', { className: 'sub', textContent: n.at })),
+        sendButton(n.text)));
+    }
+  }
+  return list;
+}
+
+function portsTab() {
+  const list = el('div', { className: 'list', role: 'tabpanel' });
+  if (!snap.ports.length) list.append(el('div', { className: 'empty', textContent: S.noPorts }));
+  for (const p of snap.ports) list.append(el('div', { className: 'port' }, el('b', { textContent: String(p.port) }), el('span', { className: 'ellip', textContent: p.name })));
+  if (!allocOpen) {
+    const open = el('button', { className: 'pill', type: 'button', style: 'margin:10px 6px 0' }, icon('plus'), S.allocate);
+    open.onclick = () => { allocOpen = true; render(); root.querySelector('.alloc input')?.focus(); };
+    list.append(open);
+  } else {
+    const input = el('input', { placeholder: S.portName, maxLength: 30, value: snap.ports.length ? '' : 'web' });
+    const go = el('button', { className: 'pill primary', type: 'button', textContent: S.allocate });
+    const submit = () => {
+      const name = input.value.trim();
+      if (!name) return;
+      act(async () => {
+        const r = await call('board_panel_allocate_port', { project: snap.project.id, name });
+        allocOpen = false;
+        flash(fmt(S.allocated, { name: r.name, port: r.port }) + (r.listening ? S.listening : ''));
+      });
+    };
+    go.onclick = submit;
+    input.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) submit(); if (e.key === 'Escape') { allocOpen = false; render(); } };
+    list.append(el('div', { className: 'alloc' }, input, go));
+  }
+  return list;
+}
+
+function footer() {
+  const b = el('button', { className: 'pill', type: 'button' }, icon('ext'), S.openBoard);
+  b.onclick = async () => {
+    try {
+      const { focused } = await call('board_panel_focus_board', { project: snap.project.id });
+      flash(focused ? S.focused : S.boardHint, focused ? 'ok' : '');
+    } catch {
+      flash(S.boardHint, '');
+    }
+  };
+  return el('div', { className: 'foot' }, b);
+}
+
+function render() {
+  const kept = root.querySelector('.alloc input');
+  const keptValue = kept?.value;
+  root.replaceChildren();
+  if (!snap) {
+    if (loadError) {
+      const retry = el('button', { type: 'button', textContent: S.retry });
+      retry.onclick = () => { loadError = null; render(); load(); };
+      root.append(el('p', { className: 'note' }, S.failed, retry));
+    } else root.append(el('p', { className: 'note', textContent: S.loading }));
+    return;
+  }
+  if (!snap.project) {
+    root.append(el('p', { className: 'note', textContent: S.noProject }));
+    return;
+  }
+  root.append(header(), nowCard(), nextBlock(), tabsBar());
+  root.append(tab === 'docs' ? docsTab() : tab === 'ports' ? portsTab() : todosTab());
+  if (toast) root.append(el('div', { className: `toast ${toast.tone}`, textContent: toast.text, role: 'status' }));
+  root.append(footer());
+  const input = root.querySelector('.alloc input');
+  if (input && keptValue !== undefined) input.value = keptValue;
+}
+
+// 页面在看时每 20 秒重读一次；切回来时立刻重读。
+let pollTimer = null;
+function schedule() {
+  clearTimeout(pollTimer);
+  if (lifetime.signal.aborted) return;
+  pollTimer = setTimeout(async () => { if (!document.hidden && !busy) await load(); schedule(); }, POLL_MS);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+
+function onContext() {
+  const context = app.getHostContext() ?? {};
+  if (context.theme) document.documentElement.style.colorScheme = context.theme;
+  const next = pickLang(context.locale);
+  if (next !== locale) { locale = next; S = STRINGS[next]; document.documentElement.lang = context.locale || next; }
+  render();
+}
+
+app.onhostcontextchanged = onContext;
+app.onteardown = async () => { lifetime.abort(); clearTimeout(pollTimer); return {}; };
+try {
+  await app.connect();
+  onContext();
+  await load();
+  schedule();
+} catch (err) {
+  loadError = err;
+  render();
+}
+</script>
+</html>

@@ -197,13 +197,34 @@
         "required": ["project", "name"],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "board_panel_tab",
+      "description": "Called by the This Project page beside a chat only. Remembers which tab the user picked.",
+      "parameters": {
+        "type": "object",
+        "properties": { "tab": { "type": "string", "enum": ["todos", "docs", "ports"] } },
+        "required": ["tab"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "board_panel_focus_board",
+      "description": "Called by the This Project page beside a chat only. If the full board is open, switches it to this project; returns whether it did.",
+      "parameters": {
+        "type": "object",
+        "properties": { "project": { "type": "string" } },
+        "required": ["project"],
+        "additionalProperties": false
+      }
     }
   ],
   "mcpApps": {
     "ui": {
       "resources": [
         { "uri": "ui://project-board/sidebar", "file": "ui/sidebar.html" },
-        { "uri": "ui://project-board/capture", "file": "ui/capture.html" }
+        { "uri": "ui://project-board/capture", "file": "ui/capture.html" },
+        { "uri": "ui://project-board/panel", "file": "ui/panel.html" }
       ],
       "tools": {
         "board_sidebar_snapshot": { "visibility": ["app"] },
@@ -215,19 +236,24 @@
         "board_extract_knowledge": { "visibility": ["app"] },
         "board_panel_snapshot": { "visibility": ["app"] },
         "board_panel_toggle_todo": { "visibility": ["app"] },
-        "board_panel_allocate_port": { "visibility": ["app"] }
+        "board_panel_allocate_port": { "visibility": ["app"] },
+        "board_panel_tab": { "visibility": ["app"] },
+        "board_panel_focus_board": { "visibility": ["app"] }
       }
     },
     "host": {
       "views": [
         { "id": "sidebar", "title": "Tasks", "resourceUri": "ui://project-board/sidebar", "scope": "global" },
-        { "id": "capture", "title": "Save to Project Board", "resourceUri": "ui://project-board/capture", "scope": "task" }
+        { "id": "capture", "title": "Save to Project Board", "resourceUri": "ui://project-board/capture", "scope": "task" },
+        { "id": "panel", "title": "This Project", "resourceUri": "ui://project-board/panel", "scope": "task" }
       ],
       "contributions": [
         { "id": "sidebar-tasks", "title": "Tasks", "position": "sidebar.section", "view": "sidebar" },
         { "id": "save-reply", "title": "Save to Project Board", "position": "message.body", "view": "capture", "match": { "roles": ["assistant"] } },
         { "id": "reference", "title": "Project Board", "position": "composer.completion", "tool": "board_complete", "trigger": "@" },
-        { "id": "extract-knowledge", "title": "Extract knowledge to Project Board (asks the AI in this task)", "position": "session.menu", "tool": "board_extract_knowledge" }
+        { "id": "extract-knowledge", "title": "Extract knowledge to Project Board (asks the AI in this task)", "position": "session.menu", "tool": "board_extract_knowledge" },
+        { "id": "panel-header", "title": "This Project", "position": "session.header", "view": "panel" },
+        { "id": "panel-workdir", "title": "This Project (Project Board)", "position": "workdir.menu", "view": "panel" }
       ],
       "capabilities": ["context", "draft"],
       "settings": [
