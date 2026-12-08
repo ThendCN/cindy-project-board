@@ -601,6 +601,8 @@ const gitIn = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 
 async function repo(files = { 'a.txt': '原文\n' }) {
   const dir = await project(files);
   gitIn(dir, 'init', '-q');
+  // Windows 上的 git 默认检出时把 LF 换成 CRLF，测试要比对原文，关掉。
+  gitIn(dir, 'config', 'core.autocrlf', 'false');
   gitIn(dir, 'add', '.');
   gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
   return dir;

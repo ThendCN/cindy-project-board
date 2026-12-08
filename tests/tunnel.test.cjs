@@ -258,7 +258,7 @@ test('端口分配：自动挑的端口避开其他项目已登记的和本机�
     assert.deepEqual([again.port, again.existing], [web.port, true]);
 
     // 指定端口：登记给别的项目的拒绝，并说出是哪个项目；正在监听的照给，但标出来
-    await assert.rejects(call('ports/allocate', { dir: P2, name: 'api', port: web.port }), new RegExp(`^Error: PORT_TAKEN: ${P1}$`));
+    await assert.rejects(call('ports/allocate', { dir: P2, name: 'api', port: web.port }), new RegExp(`^Error: PORT_TAKEN: ${P1.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}$`));
     const listening = await call('ports/allocate', { dir: P2, name: 'dev', port: web.port + 1 });
     assert.deepEqual([listening.port, listening.listening], [web.port + 1, true]);
   } finally {
@@ -268,8 +268,11 @@ test('端口分配：自动挑的端口避开其他项目已登记的和本机�
   const { ports } = await call('tunnel/list', {});
   assert.deepEqual(ports[P1].map((p) => p.name), ['web', 'api']);
   assert.deepEqual(ports[P2].map((p) => p.name), ['web', 'dev']);
-  const stat = await fs.stat(path.join(tmp, 'state', 'ports.json'));
-  assert.equal(stat.mode & 0o777, 0o600); // 只许本人读写
+  // 只许本人读写。Windows 不用这套权限位（文件总是报 0o666），只在其他系统上核对。
+  if (process.platform !== 'win32') {
+    const stat = await fs.stat(path.join(tmp, 'state', 'ports.json'));
+    assert.equal(stat.mode & 0o777, 0o600);
+  }
 
   // 释放后别的项目才能指定它
   assert.deepEqual((await call('ports/release', { dir: P1, name: 'web' })).ports.map((p) => p.name), ['api']);
