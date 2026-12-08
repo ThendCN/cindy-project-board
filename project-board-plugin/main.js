@@ -20,9 +20,9 @@ async function requireProject(dir) {
 async function node(method, params) {
   await requireProject(params.dir);
   const response = await cindy.node.request({ method, params, timeoutMs: 30000 });
-  // 工作进程拒绝读写项目外的位置、拒绝已停用的功能时，消息以「OUTSIDE_PROJECT:」「FEATURE_DISABLED:」开头，单独交出这个错误码。
+  // 工作进程拒绝读写项目外的位置、多链接文件、已停用的功能或不支持的平台时，消息以错误码加冒号开头，单独交出这个错误码。
   if (!response.ok) {
-    const known = /^(OUTSIDE_PROJECT|FEATURE_DISABLED):\s*([\s\S]*)$/.exec(response.message || '');
+    const known = /^(OUTSIDE_PROJECT|HARD_LINKED|FEATURE_DISABLED|PLATFORM_UNSUPPORTED):\s*([\s\S]*)$/.exec(response.message || '');
     throw known ? codeError(known[1], known[2]) : codeError('NODE_FAILED', response.message);
   }
   return response.result;
@@ -783,6 +783,8 @@ const TOOL_ERRORS = {
   INVALID_ITEM: 'Pass the item object returned by add_todo or add_note, or {kind:"todo", text}.',
   PORT_TAKEN: 'That port is already reserved by another project. Nothing was changed. Omit port to get a free one.',
   OUTSIDE_PROJECT: 'The file or one of its folders is a symbolic link that points outside the project, so nothing was read or changed. Tell the user which link to fix; do not work around it.',
+  HARD_LINKED: 'The file has more than one hard link, so it may also exist outside the project. Nothing was read or changed. Tell the user; do not work around it.',
+  PLATFORM_UNSUPPORTED: 'Project Board cannot read or change project files on Windows, because it cannot keep file access inside the project folder there. Nothing was read or changed. Tell the user.',
 };
 
 // 写入前重读项目列表：项目刚从 Cindy 移除时不能再写。

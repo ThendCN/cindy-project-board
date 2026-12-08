@@ -673,6 +673,33 @@ test('读：发出预览地址后资料库目录被换成指向项目外的软�
   assert.equal((await fetchLocal(url.replace(/view$/, 'raw'))).status, 404);
 });
 
+test('读：有多个硬链接的文件当作不存在，读取和预览都拒绝（HARD_LINKED）', async () => {
+  const outside = await outsideDir();
+  const dir = await project({ [`${KNOWLEDGE}/keep.md`]: '# 留着\n', [`${KNOWLEDGE}/b.png`]: '里面的 png' });
+  await fs.mkdir(path.join(dir, '.cindy'), { recursive: true });
+  await fs.link(path.join(outside, 'project.md'), path.join(dir, '.cindy/project.md'));
+  await fs.link(path.join(outside, 'secret.md'), path.join(dir, `${KNOWLEDGE}/linked.md`));
+  await fs.link(path.join(outside, 'a.png'), path.join(dir, `${KNOWLEDGE}/linked.png`));
+  const snap = await call('project/snapshot', { dir });
+  assert.equal(snap.docs.intro, null);
+  assert.deepEqual(snap.knowledge.map((k) => k.name), ['b.png', 'keep.md']);
+  assert.deepEqual(await call('project/brief', { dir }), { intro: null });
+  assert.doesNotMatch((await call('project/export', { dir, intro: true })).content, /外面/);
+  assert.deepEqual((await call('project/search', { dir, query: '项目外' })).hits, []);
+  for (const [method, name] of [['project/read-knowledge', 'linked.md'], ['project/file-url', 'linked.png']]) {
+    assert.match((await rpc(method, { dir, name })).error?.message ?? '', /^HARD_LINKED: /, method);
+  }
+  // 写同样拒绝
+  assert.match((await rpc('project/write-doc', { dir, id: 'intro', content: 'x', expected: '外面的介绍' })).error.message, /^HARD_LINKED: /);
+
+  // 发出预览地址之后才多出一个硬链接：再取文件返回 404
+  const { url } = await call('project/file-url', { dir, name: 'b.png' });
+  await fs.link(path.join(dir, `${KNOWLEDGE}/b.png`), path.join(outside, 'b-copy.png'));
+  assert.equal((await fetchLocal(url.replace(/view$/, 'raw'))).status, 404);
+  await fs.rm(path.join(outside, 'b-copy.png'));
+  await unchanged(outside);
+});
+
 test('写：指向项目外的文件、悬空链接、目录、上级目录都拒绝写入，项目外不变', async () => {
   const outside = await outsideDir();
   // 文件本身是指向项目外的软链接（包括指向一个还不存在的文件）
@@ -758,7 +785,7 @@ test('删待办、删资料：.cindy 和资料库目录是指向项目内的软�
   for (const rel of ['.cindy', 'meta/project-knowledge']) assert.ok((await fs.lstat(path.join(dir, rel))).isSymbolicLink(), rel);
 });
 
-test('写：就地覆写同一个文件（不换 inode、不留临时文件）；有别的硬链接时拒绝写，项目外的那个名字不变', async () => {
+test('写：就地覆写同一个文件（不换 inode、不留临时文件）；有别的硬链接时拒绝写（HARD_LINKED），项目外的那个名字不变', async () => {
   const dir = await project({ '.cindy/todos.md': '- [ ] 甲\n' });
   const before = await fs.stat(path.join(dir, '.cindy/todos.md'));
   await call('project/add-todo', { dir, text: '乙' });
@@ -770,7 +797,7 @@ test('写：就地覆写同一个文件（不换 inode、不留临时文件）�
   const outside = await outsideDir();
   const linked = await project({ '.cindy/keep.md': '' });
   await fs.link(path.join(outside, 'todos.md'), path.join(linked, '.cindy/todos.md'));
-  await rejectsOutside('project/add-todo', { dir: linked, text: '乙' });
+  assert.match((await rpc('project/add-todo', { dir: linked, text: '乙' })).error.message, /^HARD_LINKED: /);
   await unchanged(outside);
 });
 
