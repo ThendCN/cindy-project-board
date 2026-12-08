@@ -181,14 +181,16 @@ let sectionTimer = null;
 let sectionRunning = false;
 let sectionDirty = false; // 统计期间又来了事件，结束后再算一次
 
-function pickTitleLabels(locale) {
+// 按界面语言挑文案：繁体中文地区用 zh-TW，其余按语言前缀，找不到用英文。
+function pickFrom(table, locale) {
   const value = String(locale || '');
-  if (TITLE_LABELS[value]) return TITLE_LABELS[value];
-  if (/^zh-(Hant|TW|HK|MO)/.test(value)) return TITLE_LABELS['zh-TW'];
+  if (table[value]) return table[value];
+  if (/^zh-(Hant|TW|HK|MO)/.test(value)) return table['zh-TW'];
   const base = value.split('-')[0];
-  const key = Object.keys(TITLE_LABELS).find((k) => k.split('-')[0] === base);
-  return TITLE_LABELS[key] || TITLE_LABELS.en;
+  const key = Object.keys(table).find((k) => k.split('-')[0] === base);
+  return table[key] || table.en;
 }
+const pickTitleLabels = (locale) => pickFrom(TITLE_LABELS, locale);
 
 function sectionTitle(counts) {
   const parts = STATUS_ORDER.filter((s) => counts[s] > 0).map((s) => `${counts[s]}${titleLabels.sep}${titleLabels[s]}`);
@@ -200,6 +202,25 @@ const hasTitleConsumer = () => cindy.ui?.hasConsumers?.(SECTION_ID) === true;
 function publishTitle() {
   if (!snapshot || snapshot.error) return;
   cindy.ui?.updateContribution?.(SECTION_ID, () => ({ title: sectionTitle(snapshot.counts) }))?.catch(() => {});
+}
+
+// 原生入口的标题不能写进 locales，按界面语言发布；没人看的入口宿主不会执行。
+const ENTRY_TITLES = {
+  'zh-CN': { 'save-reply': '记到项目看板', 'extract-knowledge': '提取知识到项目看板（会在这条任务里让 AI 整理）', reference: '项目看板' },
+  'zh-TW': { 'save-reply': '記到專案看板', 'extract-knowledge': '提取知識到專案看板（會在這個任務裡讓 AI 整理）', reference: '專案看板' },
+  en: { 'save-reply': 'Save to Project Board', 'extract-knowledge': 'Extract knowledge to Project Board (asks the AI in this task)', reference: 'Project Board' },
+  ja: { 'save-reply': 'プロジェクトボードに保存', 'extract-knowledge': 'ナレッジをプロジェクトボードに抽出（このタスクの AI が整理します）', reference: 'プロジェクトボード' },
+  ko: { 'save-reply': '프로젝트 보드에 저장', 'extract-knowledge': '프로젝트 보드로 지식 추출(이 작업의 AI가 정리)', reference: '프로젝트 보드' },
+  es: { 'save-reply': 'Guardar en Project Board', 'extract-knowledge': 'Extraer conocimiento a Project Board (lo hace la IA de esta sesión)', reference: 'Project Board' },
+  fr: { 'save-reply': 'Enregistrer dans Project Board', 'extract-knowledge': 'Extraire les connaissances vers Project Board (par l\'IA de cette session)', reference: 'Project Board' },
+  de: { 'save-reply': 'In Project Board speichern', 'extract-knowledge': 'Wissen in Project Board übernehmen (die KI dieser Sitzung fasst es zusammen)', reference: 'Project Board' },
+  'pt-BR': { 'save-reply': 'Salvar no Project Board', 'extract-knowledge': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)', reference: 'Project Board' },
+  'pt-PT': { 'save-reply': 'Guardar no Project Board', 'extract-knowledge': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)', reference: 'Project Board' },
+};
+
+function publishEntryTitles() {
+  const titles = pickFrom(ENTRY_TITLES, uiLocale);
+  for (const [id, title] of Object.entries(titles)) cindy.ui?.updateContribution?.(id, () => ({ title }))?.catch(() => {});
 }
 
 // 样式存在插件 /kv 的 style 键（Cindy 统一设置登记的同名字段），缺省 b。
@@ -307,6 +328,31 @@ const PAGE_TOOLS = {
     await cindy.observe.openTask({ taskId: args.taskId });
     sendResult(callId, { opened: true });
   },
+  // AI 回复下「记到项目看板」：先认项目（认不出给收集箱），用户选好待办或资料后写入，复用 add_todo / add_note。
+  async board_capture_target({ callId, args }) {
+    sendResult(callId, await projectForDir(callDir(args)));
+  },
+  async board_capture({ callId, args }) {
+    const tool = args.kind === 'todo' ? 'add_todo' : args.kind === 'note' ? 'add_note' : null;
+    if (!tool) throw codeError('INVALID_KIND');
+    sendResult(callId, await TOOLS[tool]({ project: args.project, text: args.text }));
+  },
+  // 输入框 @ 引用：宿主只给 2 秒。
+  async board_complete({ callId, args }) {
+    sendResult(callId, { items: await completeReferences(args) });
+  },
+  async board_extract_knowledge({ callId, args }) {
+    sendResult(callId, await extractKnowledge(args));
+  },
+  async board_panel_snapshot({ callId, args }) {
+    sendResult(callId, await panelSnapshot(args));
+  },
+  async board_panel_toggle_todo({ callId, args }) {
+    sendResult(callId, await panelToggleTodo(args));
+  },
+  async board_panel_allocate_port({ callId, args }) {
+    sendResult(callId, await TOOLS.allocate_port({ project: args.project, name: args.name }));
+  },
 };
 
 async function runPageTool({ callId, tool, args }) {
@@ -321,8 +367,182 @@ async function runPageTool({ callId, tool, args }) {
 async function startSection() {
   const app = await cindy.request({ kind: 'app-context' }).catch(() => null);
   titleLabels = pickTitleLabels(app?.context?.locale);
+  uiLocale = app?.context?.locale || 'en';
   await cindy.ping?.(); // 取回已有的入口需求（侧栏已显示时不会再发 ui-consumers）
+  publishEntryTitles();
   scheduleSection();
+}
+
+// ---------- 按任务的工作目录认项目：回复下记录、@ 引用、提取知识、本项目看板共用 ----------
+let uiLocale = 'en';
+const INBOX_NAME = /^(收集箱|inbox)$/i;
+const baseName = (dir) => dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+const isInbox = (p) => INBOX_NAME.test(String(p.label || '').trim()) || INBOX_NAME.test(baseName(p.id));
+const trimDir = (dir) => (dir.length > 1 ? dir.replace(/[\\/]+$/, '') : dir);
+const within = (dir, root) => dir === root || dir.startsWith(`${root}/`) || dir.startsWith(`${root}\\`);
+
+// 工作目录在项目里（含项目下的 .cindy-worktrees/…）就认这个项目，嵌套时取最近的一层；
+// 不在任何项目目录里时，再按 git 找主仓库（项目目录之外的 worktree）。
+async function projectForDir(workdir) {
+  const projects = await listProjects();
+  const inbox = projects.find(isInbox) || null;
+  const dir = typeof workdir === 'string' && workdir ? trimDir(workdir) : null;
+  const nearest = (d) => projects.filter((p) => within(d, trimDir(p.id))).sort((a, b) => b.id.length - a.id.length)[0] || null;
+  let project = dir ? nearest(dir) : null;
+  if (!project && dir) {
+    const reply = await cindy.node.request({ method: 'workdir/git-root', params: { dir }, timeoutMs: 5000 }).catch(() => null);
+    if (reply?.ok && reply.result?.root) project = nearest(trimDir(reply.result.root));
+  }
+  const pick = (p) => p && { id: p.id, label: p.label };
+  return { project: pick(project), inbox: pick(inbox), worktree: Boolean(project && dir !== trimDir(project.id)) };
+}
+
+// 工具调用里的工作目录：宿主注入的会话上下文优先（声明了 sessionContext），远程工作区不算本机目录。
+function callDir(args) {
+  const ctx = args.session_context;
+  if (ctx && typeof ctx.workdir === 'string') return ctx.workdir_is_local === false ? null : ctx.workdir;
+  return typeof args.workingDir === 'string' ? args.workingDir : null;
+}
+
+// 输入框 @ 引用插入的文字：资料写绝对路径（在 worktree 里也指向项目本身），待办写原文和出处，Agent 能直接读到。
+const REF_LABELS = {
+  'zh-CN': { todo: '待办（{file}）：{text}', doc: '项目资料', todos: '待办', notes: '收集的资料' },
+  'zh-TW': { todo: '待辦（{file}）：{text}', doc: '專案資料', todos: '待辦', notes: '收集的資料' },
+  en: { todo: 'To-do ({file}): {text}', doc: 'Project doc', todos: 'To-do', notes: 'Collected notes' },
+  ja: { todo: 'ToDo（{file}）：{text}', doc: 'プロジェクト資料', todos: 'ToDo', notes: '集めたメモ' },
+  ko: { todo: '할 일({file}): {text}', doc: '프로젝트 자료', todos: '할 일', notes: '모은 자료' },
+  es: { todo: 'Pendiente ({file}): {text}', doc: 'Documento del proyecto', todos: 'Pendiente', notes: 'Notas recopiladas' },
+  fr: { todo: 'Tâche ({file}) : {text}', doc: 'Document du projet', todos: 'Tâche', notes: 'Notes recueillies' },
+  de: { todo: 'To-do ({file}): {text}', doc: 'Projektdokument', todos: 'To-do', notes: 'Gesammelte Notizen' },
+  'pt-BR': { todo: 'Pendência ({file}): {text}', doc: 'Documento do projeto', todos: 'Pendência', notes: 'Notas coletadas' },
+  'pt-PT': { todo: 'Tarefa pendente ({file}): {text}', doc: 'Documento do projeto', todos: 'Tarefa pendente', notes: 'Notas recolhidas' },
+};
+const MAX_REFS = 8; // 宿主每个提供者最多显示 8 项
+const joinPath = (dir, rel) => (/^[A-Za-z]:\\/.test(dir) ? `${trimDir(dir)}\\${rel.replaceAll('/', '\\')}` : `${trimDir(dir)}/${rel}`);
+
+async function completeReferences(args) {
+  const query = String(args.query || '').trim().toLowerCase();
+  const { project } = await projectForDir(callDir(args));
+  if (!project) return [];
+  const L = pickFrom(REF_LABELS, uiLocale);
+  const refs = await node('project/references', { dir: project.id });
+  const has = (...texts) => !query || texts.some((t) => String(t || '').toLowerCase().includes(query));
+  const quote = (p) => `\`${p}\``;
+  const docs = refs.knowledge.filter((k) => has(k.name, k.title)).map((k, i) => ({
+    id: `k${i}`,
+    label: (k.title || k.name).slice(0, 200),
+    description: `${L.doc} · ${k.name}`,
+    insertText: quote(joinPath(project.id, `.cindy/project-knowledge/${k.name}`)),
+  }));
+  if (refs.notes && has(L.notes, 'notes.md')) {
+    docs.push({ id: 'notes', label: L.notes, description: `${L.doc} · notes.md`, insertText: quote(joinPath(project.id, '.cindy/project-knowledge/notes.md')) });
+  }
+  const todoFile = joinPath(project.id, '.cindy/todos.md');
+  const todos = refs.todos.filter((t) => has(t.text, t.group)).map((t) => ({
+    id: `t${t.line}`,
+    label: t.text.slice(0, 200),
+    description: t.group ? `${L.todos} · ${t.group}` : L.todos,
+    insertText: L.todo.replace('{file}', todoFile).replace('{text}', t.text),
+  }));
+  // 两类都留位置：各先放 4 项，哪类不够就让给另一类。
+  const half = MAX_REFS / 2;
+  const docCount = Math.min(docs.length, Math.max(half, MAX_REFS - todos.length));
+  return [...docs.slice(0, docCount), ...todos.slice(0, MAX_REFS - docCount)];
+}
+
+// 任务右键「提取知识到项目看板」：把请求投进那条任务，让原对话里的 Agent 调 propose_knowledge。
+const EXTRACT_PROMPTS = {
+  'zh-CN': {
+    known: '{dir}', unknown: 'list_projects 返回的、包含你当前工作目录的那个项目（找不到就不提交，直接告诉我）',
+    text: '请回顾这条任务里的对话和你做过的改动，找出值得长期保留的项目知识，每条调用项目看板插件（ghost_id: project-board）的 propose_knowledge 工具提交为候选，project 传 {project}。只提交三类：跨需求稳定的业务术语（term）、跨需求有效的架构或系统知识（architecture）、已被代码或测试证实的旧知识修正（correction）。先对照项目 .cindy/project-knowledge/ 里已有的内容，每条都要核对当前的代码、配置或测试，并在 evidence 写明依据；不要写一次性的实现细节、推测、密钥或个人信息。最多 5 条，没有值得保留的就不提交，直接告诉我。不要直接改 .cindy/project-knowledge/，候选由我在项目看板里确认后才写入。',
+  },
+  'zh-TW': {
+    known: '{dir}', unknown: 'list_projects 回傳的、包含你目前工作目錄的那個專案（找不到就不提交，直接告訴我）',
+    text: '請回顧這個任務裡的對話和你做過的變更，找出值得長期保留的專案知識，每條呼叫專案看板外掛（ghost_id: project-board）的 propose_knowledge 工具提交為候選，project 傳 {project}。只提交三類：跨需求穩定的業務術語（term）、跨需求有效的架構或系統知識（architecture）、已被程式碼或測試證實的舊知識修正（correction）。先對照專案 .cindy/project-knowledge/ 裡已有的內容，每條都要核對目前的程式碼、設定或測試，並在 evidence 寫明依據；不要寫一次性的實作細節、推測、金鑰或個人資訊。最多 5 條，沒有值得保留的就不提交，直接告訴我。不要直接改 .cindy/project-knowledge/，候選由我在專案看板裡確認後才寫入。',
+  },
+  en: {
+    known: '{dir}', unknown: 'the project from list_projects that contains your current working directory (if there is none, submit nothing and tell me)',
+    text: 'Look back over the conversation in this task and the changes you made, and find project knowledge worth keeping. Submit each piece as a candidate with the propose_knowledge tool of the Project Board plugin (ghost_id: project-board), passing {project} as project. Submit only three kinds: stable business terms (term), lasting architecture or system knowledge (architecture), and fixes to existing knowledge that code or tests prove is out of date (correction). First compare with what is already in the project\'s .cindy/project-knowledge/, check each piece against the current code, config or tests, and state the proof in evidence; leave out one-off implementation details, guesses, secrets and personal data. Submit at most 5. If nothing is worth keeping, submit nothing and tell me. Do not edit .cindy/project-knowledge/ directly; candidates are written only after I accept them on the Project Board.',
+  },
+  ja: {
+    known: '{dir}', unknown: 'list_projects が返すプロジェクトのうち、現在の作業ディレクトリを含むもの（見つからなければ提出せずにそう伝えてください）',
+    text: 'このタスクでの会話と行った変更を振り返り、長く残す価値のあるプロジェクトのナレッジを見つけてください。1 件ごとにプロジェクトボードプラグイン（ghost_id: project-board）の propose_knowledge ツールで候補として提出し、project には {project} を渡してください。提出するのは次の 3 種類だけです：要件をまたいで安定した業務用語（term）、要件をまたいで有効なアーキテクチャやシステムの知識（architecture）、コードやテストで確認できた既存ナレッジの修正（correction）。まずプロジェクトの .cindy/project-knowledge/ の既存の内容と照らし合わせ、それぞれ現在のコード、設定、テストと照合して根拠を evidence に書いてください。一度きりの実装の詳細、推測、シークレット、個人情報は含めないでください。最大 5 件とし、残す価値のあるものがなければ提出せずにそう伝えてください。.cindy/project-knowledge/ を直接変更しないでください。候補はプロジェクトボードで私が確認してから保存されます。',
+  },
+  ko: {
+    known: '{dir}', unknown: 'list_projects가 반환한 프로젝트 중 현재 작업 디렉터리를 포함하는 프로젝트(없으면 제출하지 말고 알려 주세요)',
+    text: '이 작업의 대화와 직접 한 변경을 돌아보고 오래 남길 만한 프로젝트 지식을 찾아 주세요. 항목마다 프로젝트 보드 플러그인(ghost_id: project-board)의 propose_knowledge 도구로 후보를 제출하고, project에는 {project}을 전달하세요. 다음 세 종류만 제출하세요: 요구 사항을 넘어 안정적인 업무 용어(term), 요구 사항을 넘어 유효한 아키텍처나 시스템 지식(architecture), 코드나 테스트로 확인된 기존 지식의 수정(correction). 먼저 프로젝트의 .cindy/project-knowledge/에 있는 기존 내용과 비교하고, 각 항목을 현재 코드, 설정, 테스트와 대조해 근거를 evidence에 적으세요. 일회성 구현 세부 사항, 추측, 비밀 키, 개인 정보는 쓰지 마세요. 최대 5개까지이며, 남길 만한 것이 없으면 제출하지 말고 그렇게 알려 주세요. .cindy/project-knowledge/를 직접 수정하지 마세요. 후보는 제가 프로젝트 보드에서 확인한 뒤에 저장됩니다.',
+  },
+  es: {
+    known: '{dir}', unknown: 'el proyecto de list_projects que contiene tu directorio de trabajo actual (si no hay ninguno, no envíes nada y dímelo)',
+    text: 'Repasa la conversación de esta sesión y los cambios que hiciste, y busca el conocimiento del proyecto que valga la pena conservar. Envía cada elemento como candidato con la herramienta propose_knowledge del plugin Project Board (ghost_id: project-board), pasando {project} como project. Envía solo tres tipos: términos de negocio estables (term), conocimiento de arquitectura o del sistema duradero (architecture) y correcciones de conocimiento existente que el código o las pruebas demuestran desactualizado (correction). Primero compáralo con lo que ya hay en .cindy/project-knowledge/ del proyecto, comprueba cada uno con el código, la configuración o las pruebas actuales e indica la prueba en evidence; omite detalles de implementación puntuales, suposiciones, secretos y datos personales. Envía 5 como máximo. Si nada merece conservarse, no envíes nada y dímelo. No edites .cindy/project-knowledge/ directamente; los candidatos se escriben solo cuando los acepto en Project Board.',
+  },
+  fr: {
+    known: '{dir}', unknown: 'le projet renvoyé par list_projects qui contient votre répertoire de travail actuel (s\'il n\'y en a aucun, ne soumettez rien et dites-le-moi)',
+    text: 'Passez en revue la conversation de cette session et les modifications que vous avez faites, et repérez les connaissances du projet à conserver. Soumettez chacune comme candidat avec l\'outil propose_knowledge du plugin Project Board (ghost_id: project-board), en passant {project} comme project. Ne soumettez que trois types : termes métier stables (term), connaissances durables d\'architecture ou de système (architecture) et corrections de connaissances existantes dont le code ou les tests prouvent qu\'elles sont obsolètes (correction). Comparez d\'abord avec ce qui existe déjà dans .cindy/project-knowledge/ du projet, vérifiez chacune avec le code, la configuration ou les tests actuels et indiquez la preuve dans evidence ; laissez de côté les détails d\'implémentation ponctuels, les suppositions, les secrets et les données personnelles. Soumettez-en 5 au maximum. Si rien ne mérite d\'être conservé, ne soumettez rien et dites-le-moi. Ne modifiez pas directement .cindy/project-knowledge/ : les candidats ne sont écrits qu\'après ma validation dans Project Board.',
+  },
+  de: {
+    known: '{dir}', unknown: 'das Projekt aus list_projects, das dein aktuelles Arbeitsverzeichnis enthält (wenn es keines gibt, reiche nichts ein und sag mir das)',
+    text: 'Sieh dir das Gespräch in dieser Sitzung und deine Änderungen an und finde Projektwissen, das sich zu behalten lohnt. Reiche jeden Punkt als Vorschlag mit dem Tool propose_knowledge des Plugins Project Board (ghost_id: project-board) ein und übergib {project} als project. Reiche nur drei Arten ein: stabile Fachbegriffe (term), dauerhaftes Architektur- oder Systemwissen (architecture) und Korrekturen an bestehendem Wissen, das laut Code oder Tests veraltet ist (correction). Vergleiche zuerst mit dem Inhalt von .cindy/project-knowledge/ im Projekt, prüfe jeden Punkt am aktuellen Code, an der Konfiguration oder an Tests und nenne den Beleg in evidence; lass einmalige Implementierungsdetails, Vermutungen, Geheimnisse und persönliche Daten weg. Reiche höchstens 5 ein. Wenn sich nichts zu behalten lohnt, reiche nichts ein und sag mir das. Ändere .cindy/project-knowledge/ nicht direkt; Vorschläge werden erst geschrieben, wenn ich sie in Project Board übernehme.',
+  },
+  'pt-BR': {
+    known: '{dir}', unknown: 'o projeto de list_projects que contém seu diretório de trabalho atual (se não houver, não envie nada e me avise)',
+    text: 'Revise a conversa desta sessão e as alterações que você fez, e encontre o conhecimento do projeto que vale a pena manter. Envie cada item como candidato com a ferramenta propose_knowledge do plugin Project Board (ghost_id: project-board), passando {project} como project. Envie apenas três tipos: termos de negócio estáveis (term), conhecimento duradouro de arquitetura ou de sistema (architecture) e correções de conhecimento existente que o código ou os testes provam estar desatualizado (correction). Primeiro compare com o que já existe em .cindy/project-knowledge/ do projeto, confira cada um com o código, a configuração ou os testes atuais e indique a prova em evidence; deixe de fora detalhes pontuais de implementação, suposições, segredos e dados pessoais. Envie no máximo 5. Se nada valer a pena manter, não envie nada e me avise. Não edite .cindy/project-knowledge/ diretamente; os candidatos só são gravados depois que eu os aceitar no Project Board.',
+  },
+  'pt-PT': {
+    known: '{dir}', unknown: 'o projeto de list_projects que contém o seu diretório de trabalho atual (se não houver, não submeta nada e diga-me)',
+    text: 'Reveja a conversa desta sessão e as alterações que fez, e encontre o conhecimento do projeto que vale a pena manter. Submeta cada item como candidato com a ferramenta propose_knowledge do plugin Project Board (ghost_id: project-board), indicando {project} como project. Submeta apenas três tipos: termos de negócio estáveis (term), conhecimento duradouro de arquitetura ou de sistema (architecture) e correções de conhecimento existente que o código ou os testes provam estar desatualizado (correction). Primeiro compare com o que já existe em .cindy/project-knowledge/ do projeto, confirme cada um com o código, a configuração ou os testes atuais e indique a prova em evidence; deixe de fora detalhes pontuais de implementação, suposições, segredos e dados pessoais. Submeta no máximo 5. Se nada valer a pena manter, não submeta nada e diga-me. Não edite .cindy/project-knowledge/ diretamente; os candidatos só são escritos depois de eu os aceitar no Project Board.',
+  },
+};
+
+async function extractKnowledge(args) {
+  const sessionId = args.cindy_ui?.sessionId;
+  if (typeof sessionId !== 'string' || !sessionId) throw codeError('NO_TASK');
+  if (typeof cindy.targets?.send !== 'function') throw codeError('HOST_TOO_OLD');
+  const { project } = await projectForDir(callDir(args)).catch(() => ({ project: null }));
+  const P = pickFrom(EXTRACT_PROMPTS, uiLocale);
+  const text = P.text.replace('{project}', project ? P.known.replace('{dir}', project.id) : P.unknown);
+  const receipt = await cindy.targets.send({ target: { kind: 'task', id: sessionId }, requestKey: `extract-${sessionId}-${Date.now()}`, text });
+  return { sent: true, taskId: receipt.taskId, delivery: receipt.delivery, project };
+}
+
+// 聊天旁的「本项目看板」页：一次读齐本项目的待办、资料、端口、任务和当前分支。
+const PANEL_TASKS = 10;
+async function panelSnapshot(args) {
+  const workdir = callDir(args);
+  const where = await projectForDir(workdir);
+  if (!where.project) return { ...where, branch: null };
+  const dir = where.project.id;
+  // 逐个请求：单插件的在途 Node 请求有上限。
+  const board = await node('project/panel', { dir });
+  const gitInfo = workdir ? await cindy.node.request({ method: 'workdir/git-root', params: { dir: workdir }, timeoutMs: 5000 }).catch(() => null) : null;
+  const ports = await tunnelList().then((state) => state.ports[dir] || []).catch(() => []);
+  let taskList = [];
+  let tasksError = null;
+  try {
+    taskList = (await tasks({ dir }))
+      .filter((t) => !t.archived && t.status !== 'idle')
+      .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+      .slice(0, PANEL_TASKS)
+      .map(({ id, title, status, lastActivityAt }) => ({ id, title, status, lastActivityAt }));
+  } catch (err) {
+    tasksError = err.code || (/^[A-Z_]+$/.test(err.message) ? err.message : 'FAILED');
+  }
+  return {
+    ...where,
+    branch: gitInfo?.ok ? gitInfo.result.branch : null,
+    ...board,
+    ports: ports.map(({ name, port }) => ({ name, port })),
+    tasks: taskList,
+    tasksError,
+  };
+}
+
+async function panelToggleTodo({ project, line, text, done }) {
+  await listProjects();
+  const result = await node('project/update-todo', { dir: project, line, text, change: { done: done === true } });
+  if (result.ok === false) throw codeError('CHANGED');
+  channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+  return { done: done === true };
 }
 
 // ---------- 给 Agent 调用的工具（伙伴经 ghost_call 记待办、存资料） ----------
@@ -395,10 +615,13 @@ cindy.onHostMessage((msg) => {
   if (msg?.type === 'tool-call') return runTool(msg);
   if (msg?.type === 'host-context-changed' && msg.context?.locale) {
     titleLabels = pickTitleLabels(msg.context.locale);
+    uiLocale = msg.context.locale;
+    publishEntryTitles();
     return publishTitle();
   }
   if (msg?.type === 'ui-consumers') {
     publishTitle();
+    publishEntryTitles();
     return scheduleSection();
   }
   if (msg?.type !== 'event' || msg.name?.startsWith('did-thinking-')) return;

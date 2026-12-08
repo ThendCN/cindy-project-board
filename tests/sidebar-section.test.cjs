@@ -12,6 +12,7 @@ function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays
   let hostMessage;
   const results = new Map(); // callId → 页面工具的交卷
   const titles = [];
+  const entryTitles = {}; // 其它原生入口按界面语言发布的标题
   const opened = [];
   const stats = { calls: 0, running: 0, maxRunning: 0 };
   const host = { consumers };
@@ -37,6 +38,7 @@ function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays
       hasConsumers: (id) => id === 'sidebar-tasks' && host.consumers,
       updateContribution: async (id, build) => {
         if (!host.consumers) return { ok: true, observed: false };
+        if (id !== 'sidebar-tasks') { entryTitles[id] = build().title; return { ok: true, observed: true }; }
         titles.push(build().title);
         return { ok: true, observed: true };
       },
@@ -61,7 +63,7 @@ function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays
     if (!res) return { pending: true, callId, done: () => results.get(callId)?.result.structuredContent };
     return res.result.isError ? { error: res.result.content[0].text } : res.result.structuredContent;
   }
-  return { titles, opened, stats, host, call, results, kv, event: (name) => hostMessage({ type: 'event', name }), message: (msg) => hostMessage(msg) };
+  return { titles, entryTitles, opened, stats, host, call, results, kv, event: (name) => hostMessage({ type: 'event', name }), message: (msg) => hostMessage(msg) };
 }
 
 const task = (id, status, lastActivityAt = 1, archived = false) => ({ id, title: `T-${id}`, status, lastActivityAt, archived });
@@ -197,4 +199,13 @@ test('宿主拒绝查看任务时，快照带错误码，等用户重试', async
 test('旧的侧栏状态条代码和声明已清除', () => {
   assert.doesNotMatch(source, /sidebar-widget|sidebarWidget/);
   assert.doesNotMatch(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8'), /sidebarWidget/);
+});
+
+test('其它原生入口的标题按界面语言发布，语言切换后跟着变', async () => {
+  const h = run({ projects: {}, locale: 'zh-CN' });
+  await wait(20);
+  assert.equal(h.entryTitles['save-reply'], '记到项目看板');
+  assert.match(h.entryTitles['extract-knowledge'], /会在这条任务里让 AI 整理/);
+  h.message({ type: 'host-context-changed', context: { locale: 'de-AT' } });
+  assert.equal(h.entryTitles['save-reply'], 'In Project Board speichern');
 });

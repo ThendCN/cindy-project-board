@@ -1,11 +1,11 @@
 {
   "schemaVersion": 3,
-  "minCindyVersion": "0.1.136",
+  "minCindyVersion": "0.1.146",
   "id": "project-board",
   "name": "Project Board",
   "description": "See each project's tasks by status, introduction, to-dos, AGENTS.md and other docs plus Git status in one page, plus an overview of all projects. Docs live in the project's .cindy folder, are committed with git, and can be edited directly or generated and updated by AI.",
   "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "releaseNotes": "Compared with the listed 0.9.0: New Tasks section in the left sidebar shows tasks across all projects that need you, failed, are running or just finished. Its header shows the counts even while collapsed, for example \"2 need you · 3 running\". Expand it to see the tasks and click one to open it; the list refreshes on its own while it is open. Pick one of three styles: Counts (a row of count chips, click one to list those tasks), By status (grouped by status, up to 5 per group, expandable) or By project (one row per project with its counts, click to see its tasks). Switch with the small menu at the top right of the section or with Sidebar style in Cindy's plugin settings; the default is By status. This replaces the experimental sidebar status strip, and Cindy 0.1.136 or later is required. Updating asks you to approve the new sidebar section, its page and the style setting; no new data permissions are added.",
   "entry": "main.js",
   "icon": "assets/icon.png",
@@ -113,27 +113,123 @@
     },
     {
       "name": "board_sidebar_open_task",
-      "description": "Called by the sidebar Tasks section page only. Opens the task the user clicked in the main window.",
+      "description": "Called by the plugin's pages only. Opens the task the user clicked in the main window.",
       "parameters": {
         "type": "object",
         "properties": { "taskId": { "type": "string", "description": "Task id from the snapshot." } },
         "required": ["taskId"],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "board_capture_target",
+      "description": "Called by the Save to Project Board view under an AI reply only. Works out which project the task's working directory belongs to, with the Inbox project as the fallback; changes nothing.",
+      "parameters": {
+        "type": "object",
+        "properties": { "workingDir": { "type": "string", "description": "Working directory of the task the reply is in." } },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "board_capture",
+      "description": "Called by the Save to Project Board view under an AI reply only, after the user presses Save. Adds the text to the project as a to-do or a note, the same way add_todo and add_note do.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": { "type": "string", "description": "Project id from board_capture_target." },
+          "kind": { "type": "string", "enum": ["todo", "note"] },
+          "text": { "type": "string", "description": "The to-do line or the note text." }
+        },
+        "required": ["project", "kind", "text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "board_complete",
+      "description": "Called by the chat box @ completion only. Lists the current project's docs and open to-dos that match the query; changes nothing.",
+      "approval": "auto",
+      "parameters": {
+        "type": "object",
+        "properties": { "trigger": { "type": "string", "enum": ["@", "/"] }, "query": { "type": "string" } },
+        "required": ["trigger", "query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "board_extract_knowledge",
+      "description": "Called by the task menu item Extract knowledge to Project Board only. Sends one message into that task asking its AI to review the conversation and propose lasting knowledge with propose_knowledge.",
+      "parameters": {
+        "type": "object",
+        "properties": { "cindy_ui": { "type": "object", "description": "Filled in by Cindy with the task the menu was opened on." } },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "board_panel_snapshot",
+      "description": "Called by the This Project page beside a chat only. Reads the open to-dos, docs, recent notes, ports, tasks and branch of the project the task's working directory belongs to; changes nothing.",
+      "parameters": {
+        "type": "object",
+        "properties": { "workingDir": { "type": "string", "description": "Working directory of the task the page is open beside." } },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "board_panel_toggle_todo",
+      "description": "Called by the This Project page beside a chat only, when the user ticks or unticks a to-do.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": { "type": "string" },
+          "line": { "type": "integer" },
+          "text": { "type": "string" },
+          "done": { "type": "boolean" }
+        },
+        "required": ["project", "line", "text", "done"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "board_panel_allocate_port",
+      "description": "Called by the This Project page beside a chat only, when the user asks for a port. Same as allocate_port.",
+      "parameters": {
+        "type": "object",
+        "properties": { "project": { "type": "string" }, "name": { "type": "string" } },
+        "required": ["project", "name"],
+        "additionalProperties": false
+      }
     }
   ],
   "mcpApps": {
     "ui": {
-      "resources": [{ "uri": "ui://project-board/sidebar", "file": "ui/sidebar.html" }],
+      "resources": [
+        { "uri": "ui://project-board/sidebar", "file": "ui/sidebar.html" },
+        { "uri": "ui://project-board/capture", "file": "ui/capture.html" }
+      ],
       "tools": {
         "board_sidebar_snapshot": { "visibility": ["app"] },
         "board_sidebar_wait": { "visibility": ["app"] },
-        "board_sidebar_open_task": { "visibility": ["app"] }
+        "board_sidebar_open_task": { "visibility": ["app"] },
+        "board_capture_target": { "visibility": ["app"] },
+        "board_capture": { "visibility": ["app"] },
+        "board_complete": { "visibility": ["app"] },
+        "board_extract_knowledge": { "visibility": ["app"] },
+        "board_panel_snapshot": { "visibility": ["app"] },
+        "board_panel_toggle_todo": { "visibility": ["app"] },
+        "board_panel_allocate_port": { "visibility": ["app"] }
       }
     },
     "host": {
-      "views": [{ "id": "sidebar", "title": "Tasks", "resourceUri": "ui://project-board/sidebar", "scope": "global" }],
-      "contributions": [{ "id": "sidebar-tasks", "title": "Tasks", "position": "sidebar.section", "view": "sidebar" }],
+      "views": [
+        { "id": "sidebar", "title": "Tasks", "resourceUri": "ui://project-board/sidebar", "scope": "global" },
+        { "id": "capture", "title": "Save to Project Board", "resourceUri": "ui://project-board/capture", "scope": "task" }
+      ],
+      "contributions": [
+        { "id": "sidebar-tasks", "title": "Tasks", "position": "sidebar.section", "view": "sidebar" },
+        { "id": "save-reply", "title": "Save to Project Board", "position": "message.body", "view": "capture", "match": { "roles": ["assistant"] } },
+        { "id": "reference", "title": "Project Board", "position": "composer.completion", "tool": "board_complete", "trigger": "@" },
+        { "id": "extract-knowledge", "title": "Extract knowledge to Project Board (asks the AI in this task)", "position": "session.menu", "tool": "board_extract_knowledge" }
+      ],
+      "capabilities": ["context", "draft"],
       "settings": [
         {
           "id": "style",
@@ -168,6 +264,7 @@
     "targets": true,
     "observe": true
   },
+  "sessionContext": true,
   "launch": "resident",
   "subscribe": {
     "topics": [
