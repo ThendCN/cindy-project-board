@@ -822,8 +822,52 @@ function serialized(fn) {
   };
 }
 
+/** 输入框 @ 引用的候选：资料库文档和未完成的待办。只读文件，不跑 git，保证 2 秒内答完。 */
+async function references({ dir }) {
+  const todos = await readDoc(dir, DOCS.todos);
+  const knowledge = await listKnowledge(dir);
+  const notes = await readDoc(dir, DOCS.notes);
+  return {
+    knowledge: knowledge.map(({ name, title }) => ({ name, title })),
+    notes: Boolean(notes?.content.trim()),
+    todos: todos ? parseTodos(todos.content).filter((t) => !t.done).map(({ line, text, group }) => ({ line, text, group })) : [],
+  };
+}
+
+/**
+ * 任务工作目录的 git 信息：主仓库目录（--git-common-dir 的上一级，用来认出项目目录之外的 worktree）和当前分支。
+ * 不是 git 仓库时都是 null。
+ */
+async function gitRoot({ dir }) {
+  const [common, branch] = await Promise.all([
+    git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']),
+    git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']),
+  ]);
+  if (!common) return { root: null, branch: null };
+  return { root: path.basename(common) === '.git' ? path.dirname(common) : null, branch: branch || null };
+}
+
+/** 本项目看板页：未完成的待办、资料库文档、最近 3 条收集的资料、待确认的知识数。只读文件，不跑 git。 */
+async function panel({ dir }) {
+  const [todosDoc, notesDoc, knowledge, candidates] = await Promise.all([
+    readDoc(dir, DOCS.todos), readDoc(dir, DOCS.notes), listKnowledge(dir), readCandidates(dir),
+  ]);
+  const todos = todosDoc ? parseTodos(todosDoc.content) : [];
+  return {
+    todos: todos.filter((t) => !t.done).map(({ line, text, group }) => ({ line, text, group })),
+    doneCount: todos.filter((t) => t.done).length,
+    knowledge: knowledge.map(({ name, title, mtimeMs }) => ({ name, title, mtimeMs })),
+    notes: (notesDoc ? parseNotes(notesDoc.content) : []).slice(0, 3).map(({ id, at, text }) => ({ id, at, text: text.slice(0, 300) })),
+    noteCount: notesDoc ? parseNotes(notesDoc.content).length : 0,
+    candidates: candidates.length,
+  };
+}
+
 const METHODS = {
   'project/snapshot': snapshot,
+  'project/references': references,
+  'workdir/git-root': gitRoot,
+  'project/panel': panel,
   'project/summary': summary,
   'project/brief': brief,
   'project/search': search,
