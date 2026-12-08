@@ -259,7 +259,7 @@ test('allocate_port 给项目分配端口并交回全部端口；重复申请交
 test('ghost.json 声明的工具都有实现，手册目录存在', async () => {
   // 页面和原生入口专用的工具只对页面可见，AI 看不到；侧栏分区的在 sidebar-section.test.cjs 里测，其余在本文件后面。
   const pageOnly = Object.keys(manifest.mcpApps.ui.tools).filter((name) => manifest.mcpApps.ui.tools[name].visibility.join() === 'app');
-  assert.deepEqual(pageOnly.sort(), ['board_capture', 'board_capture_target', 'board_complete', 'board_extract_knowledge', 'board_panel_allocate_port', 'board_panel_focus_board', 'board_panel_snapshot', 'board_panel_tab', 'board_panel_toggle_todo', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
+  assert.deepEqual(pageOnly.sort(), ['board_capture', 'board_capture_target', 'board_complete', 'board_extract_knowledge', 'board_panel_allocate_port', 'board_panel_snapshot', 'board_panel_tab', 'board_panel_toggle_todo', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
   const modelTools = manifest.tools.filter((t) => !pageOnly.includes(t.name));
   assert.deepEqual(modelTools.map((t) => t.name).sort(), ['add_note', 'add_todo', 'allocate_port', 'list_projects', 'propose_knowledge', 'remove_item']);
   for (const t of modelTools) {
@@ -449,20 +449,6 @@ test('本项目看板页：勾选待办写回文件；条目已变就报 CHANGED
   assert.ok(port.port >= 4100);
 });
 
-test('本项目看板页「打开完整看板」：主视图开着就请它切项目；没人回话交回 false；页签不合法就拒绝', async () => {
-  registered = [];
-  const dir = await project('看板');
-  // 模拟开着的主视图：收到 focus-project 就回话
-  const channelInstance = FakeChannel.instance;
-  const before = events.length;
-  const pending = page('board_panel_focus_board', { project: dir });
-  await new Promise((r) => setTimeout(r, 50));
-  const ask = events.slice(before).find((e) => e.name === 'focus-project');
-  assert.equal(ask.dir, dir);
-  await channelInstance.onmessage({ data: { type: 'focus-ack', token: ask.token, focused: true } });
-  assert.deepEqual(await pending, { focused: true });
-
-  assert.deepEqual(await page('board_panel_focus_board', { project: dir }), { focused: false });
-  assert.equal((await pageError('board_panel_focus_board', { project: '/not-registered' })).isError, true);
+test('本项目看板页：页签不合法就拒绝', async () => {
   assert.equal((await pageError('board_panel_tab', { tab: 'other' })).isError, true);
 });

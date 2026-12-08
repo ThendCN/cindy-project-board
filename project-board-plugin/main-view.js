@@ -41,13 +41,6 @@ const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>
 const channel = new BroadcastChannel('project-board');
 const pending = new Map();
 channel.onmessage = ({ data }) => {
-  if (data?.type === 'event' && data.name === 'focus-project') {
-    // 聊天旁「本项目看板」页点了「打开完整看板」：切到那个项目并回话。
-    const found = projects.some((p) => p.id === data.dir);
-    if (found) switchTo(data.dir).catch(() => {});
-    channel.postMessage({ type: 'focus-ack', token: data.token, focused: found });
-    return;
-  }
   if (data?.type === 'event' && data.name === 'tunnel-changed') {
     // 隧道连上、断开：只重读隧道状态，不重读任务和资料。
     loadShare(false).then(() => { if (view === 'all') redrawOverview(); }).catch(() => {});

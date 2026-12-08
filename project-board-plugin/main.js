@@ -134,11 +134,6 @@ function codeError(code, message) {
 }
 
 channel.onmessage = async ({ data }) => {
-  if (data?.type === 'focus-ack' && focusWaiters.has(data.token)) {
-    focusWaiters.get(data.token)(data.focused === true);
-    focusWaiters.delete(data.token);
-    return;
-  }
   if (data?.type !== 'req' || !OPS[data.op]) return;
   const { reqId } = data;
   if (results.has(reqId)) return channel.postMessage(results.get(reqId));
@@ -361,10 +356,6 @@ const PAGE_TOOLS = {
   async board_panel_tab({ callId, args }) {
     sendResult(callId, await savePanelTab(args.tab));
   },
-  async board_panel_focus_board({ callId, args }) {
-    await requireProject(args.project);
-    sendResult(callId, await focusBoard(args.project));
-  },
 };
 
 async function runPageTool({ callId, tool, args }) {
@@ -572,17 +563,6 @@ async function savePanelTab(tab) {
   if (kv.panelTab === tab) return { tab };
   await fetch('/kv', { method: 'PUT', body: JSON.stringify({ ...kv, panelTab: tab }) });
   return { tab };
-}
-
-// 「打开完整看板」：宿主没有让插件打开主视图的接口。主视图开着时请它切到这个项目，等它回话；没开就交回 false。
-const focusWaiters = new Map();
-function focusBoard(project) {
-  const token = `focus-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return new Promise((resolve) => {
-    focusWaiters.set(token, resolve);
-    channel.postMessage({ type: 'event', name: 'focus-project', dir: project, token });
-    setTimeout(() => { if (focusWaiters.delete(token)) resolve(false); }, 800);
-  }).then((focused) => ({ focused }));
 }
 
 async function panelToggleTodo({ project, line, text, done }) {

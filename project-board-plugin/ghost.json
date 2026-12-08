@@ -207,16 +207,6 @@
         "required": ["tab"],
         "additionalProperties": false
       }
-    },
-    {
-      "name": "board_panel_focus_board",
-      "description": "Called by the This Project page beside a chat only. If the full board is open, switches it to this project; returns whether it did.",
-      "parameters": {
-        "type": "object",
-        "properties": { "project": { "type": "string" } },
-        "required": ["project"],
-        "additionalProperties": false
-      }
     }
   ],
   "mcpApps": {
@@ -237,8 +227,7 @@
         "board_panel_snapshot": { "visibility": ["app"] },
         "board_panel_toggle_todo": { "visibility": ["app"] },
         "board_panel_allocate_port": { "visibility": ["app"] },
-        "board_panel_tab": { "visibility": ["app"] },
-        "board_panel_focus_board": { "visibility": ["app"] }
+        "board_panel_tab": { "visibility": ["app"] }
       }
     },
     "host": {
