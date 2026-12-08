@@ -88,7 +88,8 @@ async function askAi({ dir, title, text, requestKey }) {
 
 const OPS = {
   projects: () => listProjects(),
-  snapshot: ({ dir }) => node('project/snapshot', { dir }),
+  snapshot: async ({ dir }) => ({ ...(await node('project/snapshot', { dir })), todoTasks: await readTodoTasks(dir) }),
+  linkTodos: async ({ dir, todos, taskId }) => { await requireProject(dir); await linkTodos(dir, todos, taskId); return { linked: true }; },
   summary: ({ dir }) => node('project/summary', { dir }),
   search,
   updateTodo: (args) => node('project/update-todo', args),
@@ -106,8 +107,8 @@ const OPS = {
   exportProject: (args) => node('project/export', args),
   writeDoc: (args) => node('project/write-doc', args),
   addEntry: (args) => node('project/add-entry', args),
-  acceptCandidate: (args) => node('project/accept-candidate', args).finally(scheduleQuickTitles),
-  rejectCandidate: (args) => node('project/reject-candidate', args).finally(scheduleQuickTitles),
+  acceptCandidate: (args) => node('project/accept-candidate', args),
+  rejectCandidate: (args) => node('project/reject-candidate', args),
   tasks,
   openTask: ({ taskId }) => cindy.observe.openTask({ taskId }),
   askAi,
@@ -128,6 +129,12 @@ const OPS = {
   },
   releasePort: ({ dir, name }) => tunnel('ports/release', { dir, name }),
 };
+
+// 看板内容变了：通知完整看板刷新，工具栏按钮上的待办数也重算。
+function boardChanged() {
+  channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+  scheduleQuickTitles();
+}
 
 function codeError(code, message) {
   return Object.assign(new Error(message || code), { code });
@@ -356,6 +363,12 @@ const PAGE_TOOLS = {
   async board_panel_dispatch_todo({ callId, args }) {
     sendResult(callId, await dispatchTodo(args));
   },
+  // 待办发到输入框后：记为这条任务在做
+  async board_panel_take_todo({ callId, args }) {
+    await requireProject(args.project);
+    await linkTodos(args.project, [args.text], args.taskId);
+    sendResult(callId, { linked: true });
+  },
 };
 
 async function runPageTool({ callId, tool, args }) {
@@ -533,12 +546,17 @@ async function panelSnapshot(args) {
   }
   const L = pickFrom(REF_LABELS, uiLocale);
   const todoFile = joinPath(dir, '.cindy/todos.md');
+  // 已经有任务在做的待办不再列出
+  const links = await readTodoTasks(dir);
+  pruneTodoTasks(dir, new Set(board.todos.map((t) => t.text))).catch(() => {});
+  const free = board.todos.filter((t) => !links[t.text]);
   return {
     ...where,
     branch: gitInfo?.ok ? gitInfo.result.branch : null,
     ...board,
     // 「发到输入框」写进去的文字，和 @ 引用一样：待办带出处，资料写绝对路径。
-    todos: board.todos.map((t) => ({ ...t, insertText: L.todo.replace('{file}', todoFile).replace('{text}', t.text) })),
+    todos: free.map((t) => ({ ...t, insertText: L.todo.replace('{file}', todoFile).replace('{text}', t.text) })),
+    doingCount: board.todos.length - free.length,
     knowledge: board.knowledge.map((k) => ({ ...k, insertText: `\`${joinPath(dir, `.cindy/project-knowledge/${k.name}`)}\`` })),
     notesRef: `\`${joinPath(dir, '.cindy/project-knowledge/notes.md')}\``,
     tab: await readPanelTab(),
@@ -560,17 +578,65 @@ async function readPanelTab() {
 }
 async function savePanelTab(tab) {
   if (!PANEL_TABS.includes(tab)) throw codeError('INVALID_TAB');
-  const kv = await (await fetch('/kv')).json();
-  if (kv.panelTab === tab) return { tab };
-  await fetch('/kv', { method: 'PUT', body: JSON.stringify({ ...kv, panelTab: tab }) });
+  await updateKv((kv) => (kv.panelTab === tab ? null : { ...kv, panelTab: tab }));
   return { tab };
+}
+
+// /kv 只能整体写：读改写排队进行，免得两处同时写互相覆盖。change 返回 null 表示不用写。
+let kvQueue = Promise.resolve();
+function updateKv(change) {
+  const run = kvQueue.then(async () => {
+    const kv = await (await fetch('/kv')).json();
+    const next = change(kv || {});
+    if (next) await fetch('/kv', { method: 'PUT', body: JSON.stringify(next) });
+  });
+  kvQueue = run.catch(() => {});
+  return run;
+}
+
+// 待办和任务的对应：{ [项目目录]: { [待办文字]: 任务 ID } }，存在 /kv 的 todoTasks 键。
+// 「发到输入框」记为当前任务在做，「派成任务」记为新任务在做；本项目页和工具栏弹出层不再列出这些待办，
+// 完整看板在待办旁显示对应的任务。只存在本机（任务 ID 对别的电脑没有意义），不写进 todos.md。
+async function readTodoTasks(dir) {
+  try {
+    const { todoTasks } = await (await fetch('/kv')).json();
+    return todoTasks?.[dir] || {};
+  } catch {
+    return {};
+  }
+}
+
+async function linkTodos(dir, texts, taskId) {
+  if (typeof taskId !== 'string' || !taskId || !Array.isArray(texts)) throw codeError('INVALID_LINK');
+  const list = texts.filter((t) => typeof t === 'string' && t);
+  if (!list.length) throw codeError('INVALID_LINK');
+  await updateKv((kv) => {
+    const all = { ...(kv.todoTasks || {}) };
+    all[dir] = { ...(all[dir] || {}) };
+    for (const text of list) all[dir][text] = taskId;
+    return { ...kv, todoTasks: all };
+  });
+  boardChanged();
+}
+
+// 待办已完成或不在文件里了，就丢掉它的对应。
+function pruneTodoTasks(dir, openTexts) {
+  return updateKv((kv) => {
+    const links = kv.todoTasks?.[dir];
+    if (!links || Object.keys(links).every((t) => openTexts.has(t))) return null;
+    const kept = Object.fromEntries(Object.entries(links).filter(([t]) => openTexts.has(t)));
+    const all = { ...kv.todoTasks };
+    if (Object.keys(kept).length) all[dir] = kept;
+    else delete all[dir];
+    return { ...kv, todoTasks: all };
+  });
 }
 
 async function panelToggleTodo({ project, line, text, done }) {
   await listProjects();
   const result = await node('project/update-todo', { dir: project, line, text, change: { done: done === true } });
   if (result.ok === false) throw codeError('CHANGED');
-  channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+  boardChanged();
   return { done: done === true };
 }
 
@@ -588,17 +654,8 @@ const DISPATCH_PROMPTS = {
   'pt-PT': { todo: 'Conclua esta tarefa pendente do projeto: {t}\n\nVem de .cindy/todos.md. Quando estiver concluída, troque-a por "- [x]".', worktree: 'Para evitar conflitos com outras sessões em curso, esta sessão tem um worktree git próprio: {path} (branch {branch}). Leia, edite e execute comandos apenas nesse diretório, e não altere a cópia principal em {dir}. É um checkout novo, sem dependências nem outros ficheiros não seguidos; instale-os se precisar. No fim, faça commit neste branch; não faça merge nem remova o worktree. A única exceção é marcar pendentes: edite {dir}/.cindy/todos.md na cópia principal, altere apenas a linha correspondente e não faça commit desse ficheiro.' },
 };
 
-// 「派成任务」：和完整看板从待办新建任务一样——git 项目里先建独立 worktree，在提示词里交代；
-// 发出后在本机记下待办和任务的对应（与完整看板共用 localStorage 里的同一份），任务没发出去就撤掉 worktree。
-const LINKS_KEY = 'project-board:links';
-function linkTodo(dir, text, taskId) {
-  if (typeof localStorage === 'undefined' || !taskId) return;
-  try {
-    const all = JSON.parse(localStorage.getItem(LINKS_KEY)) || {};
-    all[dir] = { ...(all[dir] || {}), [text]: taskId };
-    localStorage.setItem(LINKS_KEY, JSON.stringify(all));
-  } catch { /* 存不了就不记 */ }
-}
+// 「新任务」：和完整看板从待办新建任务一样——git 项目里先建独立 worktree，在提示词里交代；
+// 发出后记下这条待办由新任务在做，任务没发出去就撤掉 worktree。
 
 async function dispatchTodo({ project, text }) {
   if (typeof text !== 'string' || !text.trim()) throw codeError('INVALID_TODO');
@@ -614,8 +671,8 @@ async function dispatchTodo({ project, text }) {
       title: text.length > 60 ? `${text.slice(0, 60)}…` : text,
       text: worktree ? `${prompt}\n\n${P.worktree.replace(/\{(path|branch|dir)\}/g, (_, k) => (k === 'dir' ? project : worktree[k]))}` : prompt,
     });
-    linkTodo(project, text, receipt.taskId);
-    channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+    if (receipt.taskId) await linkTodos(project, [text], receipt.taskId).catch(() => {});
+    else boardChanged();
     return { taskId: receipt.taskId || null, worktree: worktree ? worktree.name : null };
   } catch (err) {
     // 任务可能已经建好时（结果不确定）留着 worktree，别把它脚下的目录抽走。
@@ -625,20 +682,20 @@ async function dispatchTodo({ project, text }) {
   }
 }
 
-// 输入框工具栏按钮的标题：按任务发布，所在项目有待确认的知识时带上条数。
+// 输入框工具栏按钮的标题：按任务发布，带上所在项目还没人在做的待办条数。
 // 宿主只给任务 ID，所以按项目的任务列表反查任务属于哪个项目。
 const QUICK_ID = 'composer-quick';
 const QUICK_TITLES = {
-  'zh-CN': { title: '看板', count: '看板 · {n} 待确认' },
-  'zh-TW': { title: '看板', count: '看板 · {n} 待確認' },
-  en: { title: 'Board', count: 'Board · {n} to review' },
-  ja: { title: 'ボード', count: 'ボード · {n} 件確認待ち' },
-  ko: { title: '보드', count: '보드 · {n}개 확인 대기' },
-  es: { title: 'Tablero', count: 'Tablero · {n} por revisar' },
-  fr: { title: 'Tableau', count: 'Tableau · {n} à valider' },
-  de: { title: 'Board', count: 'Board · {n} zu prüfen' },
-  'pt-BR': { title: 'Quadro', count: 'Quadro · {n} para revisar' },
-  'pt-PT': { title: 'Quadro', count: 'Quadro · {n} para rever' },
+  'zh-CN': { title: '待办', count: '待办 {n}' },
+  'zh-TW': { title: '待辦', count: '待辦 {n}' },
+  en: { title: 'To-dos', count: 'To-dos {n}' },
+  ja: { title: 'ToDo', count: 'ToDo {n}' },
+  ko: { title: '할 일', count: '할 일 {n}' },
+  es: { title: 'Pendientes', count: 'Pendientes {n}' },
+  fr: { title: 'Tâches', count: 'Tâches {n}' },
+  de: { title: 'To-dos', count: 'To-dos {n}' },
+  'pt-BR': { title: 'Pendências', count: 'Pendências {n}' },
+  'pt-PT': { title: 'Tarefas', count: 'Tarefas {n}' },
 };
 let quickSessions = [];
 let quickTimer = null;
@@ -671,8 +728,10 @@ async function publishQuickTitles() {
       if (counts.size === sessions.size) break;
       const mine = (await tasks({ dir: project.id }).catch(() => [])).filter((t) => sessions.has(t.id));
       if (!mine.length) continue;
-      const { candidates } = await node('project/summary', { dir: project.id }).catch(() => ({ candidates: 0 }));
-      for (const t of mine) counts.set(t.id, candidates || 0);
+      const refs = await node('project/references', { dir: project.id }).catch(() => ({ todos: [] }));
+      const links = await readTodoTasks(project.id);
+      const open = refs.todos.filter((t) => !links[t.text]).length;
+      for (const t of mine) counts.set(t.id, open);
     }
   }
   const T = pickFrom(QUICK_TITLES, uiLocale);
@@ -696,7 +755,7 @@ async function write(method, project, params) {
   await listProjects();
   const result = await node(method, { dir: project, ...params });
   if (result.ok === false) throw codeError('ITEM_NOT_FOUND');
-  channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+  boardChanged();
   return result;
 }
 
@@ -728,12 +787,11 @@ const TOOLS = {
     await listProjects();
     await requireProject(project);
     const result = await tunnel('ports/allocate', { dir: project, name, port });
-    if (!result.existing) channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+    if (!result.existing) boardChanged();
     return { project, name: result.name, port: result.port, existing: result.existing, listening: result.listening, ports: result.ports };
   },
   async propose_knowledge({ project, kind, file, text, replaces, evidence }) {
     const { id } = await write('project/propose-knowledge', project, { kind, file, text, replaces, evidence });
-    scheduleQuickTitles();
     return { project, id };
   },
 };
@@ -777,6 +835,7 @@ cindy.onHostMessage((msg) => {
     }
     return;
   }
+  if (msg.name === 'did-turn-end') scheduleQuickTitles(); // AI 可能直接改了 todos.md
   scheduleSection(); // 切换任务不用刷新看板，但看过「刚完成」的任务后侧栏分区要变
   if (msg.name === 'did-session-switched') return;
   channel.postMessage({ type: 'event', name: msg.name, dropped: msg.dropped || 0 });

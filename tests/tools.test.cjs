@@ -27,6 +27,12 @@ const taskFixtures = {}; // 假宿主里各项目的任务
 const uiUpdates = []; // main.js 发布的入口标题（带目标任务）
 let sendFailure = null; // 设了就让下一次 targets.send 失败
 let hostMessage;
+let kvStore = {}; // 假宿主的插件 /kv
+const fakeFetch = async (url, init = {}) => {
+  assert.equal(url, '/kv');
+  if (init.method === 'PUT') kvStore = JSON.parse(init.body);
+  return { ok: true, json: async () => JSON.parse(JSON.stringify(kvStore)) };
+};
 
 class FakeChannel {
   constructor() {
@@ -83,7 +89,7 @@ before(() => {
       waiting.delete(msg.id);
     });
   }
-  new Function('cindy', 'BroadcastChannel', fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'))(cindy, FakeChannel);
+  new Function('cindy', 'BroadcastChannel', 'fetch', fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'))(cindy, FakeChannel, fakeFetch);
 });
 after(() => {
   child.kill();
@@ -269,7 +275,7 @@ test('allocate_port 给项目分配端口并交回全部端口；重复申请交
 test('ghost.json 声明的工具都有实现，手册目录存在', async () => {
   // 页面和原生入口专用的工具只对页面可见，AI 看不到；侧栏分区的在 sidebar-section.test.cjs 里测，其余在本文件后面。
   const pageOnly = Object.keys(manifest.mcpApps.ui.tools).filter((name) => manifest.mcpApps.ui.tools[name].visibility.join() === 'app');
-  assert.deepEqual(pageOnly.sort(), ['board_capture', 'board_complete', 'board_extract_knowledge', 'board_panel_allocate_port', 'board_panel_dispatch_todo', 'board_panel_snapshot', 'board_panel_tab', 'board_panel_toggle_todo', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
+  assert.deepEqual(pageOnly.sort(), ['board_capture', 'board_complete', 'board_extract_knowledge', 'board_panel_allocate_port', 'board_panel_dispatch_todo', 'board_panel_snapshot', 'board_panel_tab', 'board_panel_take_todo', 'board_panel_toggle_todo', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
   const modelTools = manifest.tools.filter((t) => !pageOnly.includes(t.name));
   assert.deepEqual(modelTools.map((t) => t.name).sort(), ['add_note', 'add_todo', 'allocate_port', 'list_projects', 'propose_knowledge', 'remove_item']);
   for (const t of modelTools) {
@@ -485,6 +491,30 @@ test('工具栏弹出层「派成任务」：git 项目先建 worktree，提示�
   assert.ok(request.text.includes(`cindy/${res.worktree}`));
   assert.ok(fs.existsSync(path.join(dir, '.cindy-worktrees', res.worktree)));
   assert.equal(events.at(-1).name, 'board-changed');
+  // 派出去的待办记为那个任务在做，本项目页不再列出
+  const after = await page('board_panel_snapshot', { workingDir: dir });
+  assert.deepEqual(after.todos, []);
+  assert.equal(after.doingCount, 1);
+});
+
+test('待办放进输入框后记为当前任务在做：本项目页不再列出，完整看板的快照带上对应任务；待办勾掉后对应关系清掉', async () => {
+  registered = [];
+  const dir = await project('看板', { '.cindy/todos.md': '- [ ] 第一条\n- [ ] 第二条\n' });
+  assert.deepEqual(await page('board_panel_take_todo', { project: dir, text: '第一条', taskId: 's9' }), { linked: true });
+  assert.equal(events.at(-1).name, 'board-changed');
+  const snap = await page('board_panel_snapshot', { workingDir: dir });
+  assert.deepEqual(snap.todos.map((t) => t.text), ['第二条']);
+  assert.equal(snap.doingCount, 1);
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 第一条\n- [ ] 第二条\n', '文件不动');
+  assert.equal(kvStore.todoTasks[dir]['第一条'].taskId ?? kvStore.todoTasks[dir]['第一条'], 's9');
+
+  await page('board_panel_toggle_todo', { project: dir, line: 0, text: '第一条', done: true });
+  await page('board_panel_snapshot', { workingDir: dir });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(kvStore.todoTasks[dir]?.['第一条'], undefined);
+
+  assert.equal((await pageError('board_panel_take_todo', { project: dir, text: '第二条' })).isError, true);
+  assert.equal((await pageError('board_panel_take_todo', { project: '/not-registered', text: '第二条', taskId: 's9' })).isError, true);
 });
 
 test('「派成任务」：不是 git 仓库时不建 worktree；任务没发出去就撤掉刚建的 worktree；未登记的项目拒绝', async () => {
@@ -510,17 +540,22 @@ test('「派成任务」：不是 git 仓库时不建 worktree；任务没发出
   assert.equal((await pageError('board_panel_dispatch_todo', { project: plain, text: '  ' })).isError, true);
 });
 
-test('工具栏按钮的标题按任务发布：所在项目有待确认知识时带条数，认不出项目的任务只显示名称', async () => {
+test('工具栏按钮的标题按任务发布：所在项目还没人在做的待办条数，认不出项目的任务只显示名称', async () => {
   registered = [];
-  const dir = await project('看板');
+  const dir = await project('看板', { '.cindy/todos.md': '- [ ] 甲\n- [ ] 乙\n- [x] 丙\n' });
   taskFixtures[dir] = [{ id: 's1', title: 'T', status: 'running', lastActivityAt: 1, archived: false }];
-  await tool('propose_knowledge', { project: dir, kind: 'term', file: 'terms.md', text: '伙伴：常驻的 Agent', evidence: 'docs' });
   uiUpdates.length = 0;
   hostMessage({ type: 'ui-consumers', consumers: [{ instanceId: 'x', id: 'composer-quick', sessionId: 's1' }, { instanceId: 'x', id: 'composer-quick', sessionId: 's2' }, { instanceId: 'x', id: 'panel-header' }] });
   await new Promise((r) => setTimeout(r, 1200));
-  const quick = uiUpdates.filter((u) => u.id === 'composer-quick');
-  assert.deepEqual(quick.find((u) => u.target?.sessionId === 's1').title, 'Board · 1 to review');
-  assert.deepEqual(quick.find((u) => u.target?.sessionId === 's2').title, 'Board');
+  let quick = uiUpdates.filter((u) => u.id === 'composer-quick');
+  assert.equal(quick.find((u) => u.target?.sessionId === 's1').title, 'To-dos 2');
+  assert.equal(quick.find((u) => u.target?.sessionId === 's2').title, 'To-dos');
   assert.ok(quick.every((u) => u.target), '工具栏按钮不发全局标题');
+
+  uiUpdates.length = 0;
+  await page('board_panel_take_todo', { project: dir, text: '甲', taskId: 's1' });
+  await new Promise((r) => setTimeout(r, 1200));
+  quick = uiUpdates.filter((u) => u.id === 'composer-quick');
+  assert.equal(quick.find((u) => u.target?.sessionId === 's1').title, 'To-dos 1');
   delete taskFixtures[dir];
 });

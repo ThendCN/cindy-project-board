@@ -158,7 +158,8 @@ function updateLinks(dir, change) {
   else delete all[dir];
   try { localStorage.setItem(LINKS_KEY, JSON.stringify(all)); } catch { /* 存不了就不记 */ }
 }
-const linksFor = (dir) => readLinks()[dir] || {};
+// 聊天旁的本项目页、工具栏弹出层记下的对应在后台（快照里的 todoTasks），和本机这份合起来看。
+const linksFor = (dir) => ({ ...(snap?.todoTasks && current?.id === dir ? snap.todoTasks : {}), ...(readLinks()[dir] || {}) });
 
 // ---------- 渲染 ----------
 function toast(text) {
@@ -1063,7 +1064,10 @@ $('ask').addEventListener('close', async () => {
       text: worktree ? `${text}\n\n${fmt(S.worktreePrompt, { ...worktree, dir: project.id })}` : text,
       requestKey: `ask-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     });
-    if (sending.todos && res?.taskId) updateLinks(project.id, (links) => { for (const t of sending.todos) links[t] = res.taskId; });
+    if (sending.todos && res?.taskId) {
+      updateLinks(project.id, (links) => { for (const t of sending.todos) links[t] = res.taskId; });
+      call('linkTodos', { dir: project.id, todos: sending.todos, taskId: res.taskId }).catch(() => {});
+    }
     toast(fmt(S.sent, { p: project.label }));
     sending.onSent?.();
     if (view === 'project' && current?.id === project.id) loadTasks();
