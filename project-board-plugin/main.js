@@ -106,8 +106,8 @@ const OPS = {
   exportProject: (args) => node('project/export', args),
   writeDoc: (args) => node('project/write-doc', args),
   addEntry: (args) => node('project/add-entry', args),
-  acceptCandidate: (args) => node('project/accept-candidate', args),
-  rejectCandidate: (args) => node('project/reject-candidate', args),
+  acceptCandidate: (args) => node('project/accept-candidate', args).finally(scheduleQuickTitles),
+  rejectCandidate: (args) => node('project/reject-candidate', args).finally(scheduleQuickTitles),
   tasks,
   openTask: ({ taskId }) => cindy.observe.openTask({ taskId }),
   askAi,
@@ -356,6 +356,9 @@ const PAGE_TOOLS = {
   async board_panel_tab({ callId, args }) {
     sendResult(callId, await savePanelTab(args.tab));
   },
+  async board_panel_dispatch_todo({ callId, args }) {
+    sendResult(callId, await dispatchTodo(args));
+  },
 };
 
 async function runPageTool({ callId, tool, args }) {
@@ -371,8 +374,9 @@ async function startSection() {
   const app = await cindy.request({ kind: 'app-context' }).catch(() => null);
   titleLabels = pickTitleLabels(app?.context?.locale);
   uiLocale = app?.context?.locale || 'en';
-  await cindy.ping?.(); // 取回已有的入口需求（侧栏已显示时不会再发 ui-consumers）
+  const pong = await cindy.ping?.(); // 取回已有的入口需求（侧栏已显示时不会再发 ui-consumers）
   publishEntryTitles();
+  setQuickConsumers(pong?.nativeUiConsumers);
   scheduleSection();
 }
 
@@ -573,6 +577,115 @@ async function panelToggleTodo({ project, line, text, done }) {
   return { done: done === true };
 }
 
+// 从待办派任务的提示词，和完整看板（main-view-i18n.js 的 todoPrompt / worktreePrompt）同一套。
+const DISPATCH_PROMPTS = {
+  'zh-CN': { todo: '请完成这个项目里的一条待办：{t}\n\n这条待办来自 .cindy/todos.md，完成后请把它改成「- [x]」。', worktree: '为避免和同时运行的其他任务冲突，这个任务有独立的 git worktree：{path}（分支 {branch}）。读写文件和运行命令都只在这个目录里进行，不要改主工作目录 {dir}。这是一份新检出，没有依赖等未跟踪文件，需要时自行安装。完成后在这个分支上提交，不要合并，也不要删除这个 worktree。唯一的例外是勾选待办：改主工作目录里的 {dir}/.cindy/todos.md，只改对应的那一行，不要提交它。' },
+  'zh-TW': { todo: '請完成這個專案裡的一條待辦：{t}\n\n這條待辦來自 .cindy/todos.md，完成後請把它改成「- [x]」。', worktree: '為避免和同時執行的其他任務衝突，這個任務有獨立的 git worktree：{path}（分支 {branch}）。讀寫檔案和執行命令都只在這個目錄裡進行，不要改主工作目錄 {dir}。這是一份新檢出，沒有依賴等未追蹤檔案，需要時自行安裝。完成後在這個分支上提交，不要合併，也不要刪除這個 worktree。唯一的例外是勾選待辦：改主工作目錄裡的 {dir}/.cindy/todos.md，只改對應的那一行，不要提交它。' },
+  en: { todo: 'Please complete this to-do in the project: {t}\n\nThis item comes from .cindy/todos.md. When it is done, change it to "- [x]".', worktree: 'To avoid conflicts with other sessions running at the same time, this session has its own git worktree: {path} (branch {branch}). Read, edit and run commands only in that directory, and do not change the main checkout at {dir}. It is a fresh checkout without dependencies or other untracked files, so install them if needed. When done, commit on this branch; do not merge it or remove the worktree. The one exception is checking off to-dos: edit {dir}/.cindy/todos.md in the main checkout, change only the matching line, and do not commit it.' },
+  ja: { todo: 'このプロジェクトの ToDo を 1 件完了してください：{t}\n\nこの項目は .cindy/todos.md にあります。完了したら「- [x]」に変更してください。', worktree: '同時に実行中の他のセッションとの競合を避けるため、このセッションには専用の git worktree があります：{path}（ブランチ {branch}）。ファイルの読み書きとコマンドの実行はこのディレクトリ内だけで行い、メインの作業ディレクトリ {dir} は変更しないでください。新しくチェックアウトしたものなので、依存関係などの未追跡ファイルはありません。必要なら自分でインストールしてください。完了したらこのブランチにコミットし、マージや worktree の削除はしないでください。唯一の例外は ToDo のチェックです。メインの作業ディレクトリの {dir}/.cindy/todos.md の該当行だけを変更し、コミットはしないでください。' },
+  ko: { todo: '이 프로젝트의 할 일 하나를 완료해 주세요: {t}\n\n이 항목은 .cindy/todos.md에 있습니다. 완료하면 「- [x]」로 바꿔 주세요.', worktree: '동시에 실행 중인 다른 세션과의 충돌을 피하도록 이 세션에는 전용 git worktree가 있습니다: {path} (브랜치 {branch}). 파일 읽기·쓰기와 명령 실행은 이 디렉터리에서만 하고, 기본 작업 디렉터리 {dir}은 변경하지 마세요. 새로 체크아웃한 사본이라 의존성 등 추적되지 않는 파일이 없으니 필요하면 직접 설치하세요. 완료하면 이 브랜치에 커밋하고, 병합하거나 worktree를 삭제하지 마세요. 유일한 예외는 할 일 체크입니다. 기본 작업 디렉터리의 {dir}/.cindy/todos.md에서 해당 줄만 변경하고 커밋하지 마세요.' },
+  es: { todo: 'Completa este pendiente del proyecto: {t}\n\nViene de .cindy/todos.md. Cuando esté hecho, cámbialo a «- [x]».', worktree: 'Para evitar conflictos con otras sesiones en curso, esta sesión tiene su propio worktree de git: {path} (rama {branch}). Lee, edita y ejecuta comandos solo en ese directorio, y no cambies la copia principal en {dir}. Es una copia recién extraída, sin dependencias ni otros archivos sin seguimiento; instálalos si hace falta. Al terminar, haz commit en esta rama; no la fusiones ni elimines el worktree. La única excepción es marcar pendientes: edita {dir}/.cindy/todos.md en la copia principal, cambia solo la línea correspondiente y no hagas commit de ese archivo.' },
+  fr: { todo: 'Terminez cet élément à faire du projet : {t}\n\nIl vient de .cindy/todos.md. Une fois terminé, remplacez-le par « - [x] ».', worktree: 'Pour éviter les conflits avec les autres sessions en cours, cette session a son propre worktree git : {path} (branche {branch}). Lisez, modifiez et exécutez des commandes uniquement dans ce dossier, et ne changez pas la copie principale dans {dir}. C\'est une extraction neuve, sans dépendances ni autres fichiers non suivis : installez-les si besoin. Une fois terminé, faites un commit sur cette branche ; ne la fusionnez pas et ne supprimez pas le worktree. Seule exception, cocher les tâches : modifiez {dir}/.cindy/todos.md dans la copie principale, uniquement la ligne concernée, sans faire de commit de ce fichier.' },
+  de: { todo: 'Bitte erledige dieses To-do im Projekt: {t}\n\nEs stammt aus .cindy/todos.md. Ändere es auf „- [x]“, sobald es erledigt ist.', worktree: 'Um Konflikte mit anderen laufenden Sitzungen zu vermeiden, hat diese Sitzung einen eigenen Git-Worktree: {path} (Branch {branch}). Lies, bearbeite und führe Befehle nur in diesem Verzeichnis aus und ändere nicht das Hauptverzeichnis {dir}. Es ist ein frischer Checkout ohne Abhängigkeiten und andere nicht verfolgte Dateien; installiere sie bei Bedarf. Committe am Ende auf diesem Branch, aber führe ihn nicht zusammen und entferne den Worktree nicht. Die einzige Ausnahme ist das Abhaken von Aufgaben: Ändere in {dir}/.cindy/todos.md im Hauptverzeichnis nur die passende Zeile und committe diese Datei nicht.' },
+  'pt-BR': { todo: 'Conclua esta pendência do projeto: {t}\n\nEla vem de .cindy/todos.md. Quando estiver concluída, troque por "- [x]".', worktree: 'Para evitar conflitos com outras sessões em andamento, esta sessão tem um worktree git próprio: {path} (branch {branch}). Leia, edite e execute comandos apenas nesse diretório, e não altere a cópia principal em {dir}. É um checkout novo, sem dependências nem outros arquivos não rastreados; instale-os se precisar. Ao terminar, faça commit neste branch; não faça merge nem remova o worktree. A única exceção é marcar pendências: edite {dir}/.cindy/todos.md na cópia principal, altere só a linha correspondente e não faça commit desse arquivo.' },
+  'pt-PT': { todo: 'Conclua esta tarefa pendente do projeto: {t}\n\nVem de .cindy/todos.md. Quando estiver concluída, troque-a por "- [x]".', worktree: 'Para evitar conflitos com outras sessões em curso, esta sessão tem um worktree git próprio: {path} (branch {branch}). Leia, edite e execute comandos apenas nesse diretório, e não altere a cópia principal em {dir}. É um checkout novo, sem dependências nem outros ficheiros não seguidos; instale-os se precisar. No fim, faça commit neste branch; não faça merge nem remova o worktree. A única exceção é marcar pendentes: edite {dir}/.cindy/todos.md na cópia principal, altere apenas a linha correspondente e não faça commit desse ficheiro.' },
+};
+
+// 「派成任务」：和完整看板从待办新建任务一样——git 项目里先建独立 worktree，在提示词里交代；
+// 发出后在本机记下待办和任务的对应（与完整看板共用 localStorage 里的同一份），任务没发出去就撤掉 worktree。
+const LINKS_KEY = 'project-board:links';
+function linkTodo(dir, text, taskId) {
+  if (typeof localStorage === 'undefined' || !taskId) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(LINKS_KEY)) || {};
+    all[dir] = { ...(all[dir] || {}), [text]: taskId };
+    localStorage.setItem(LINKS_KEY, JSON.stringify(all));
+  } catch { /* 存不了就不记 */ }
+}
+
+async function dispatchTodo({ project, text }) {
+  if (typeof text !== 'string' || !text.trim()) throw codeError('INVALID_TODO');
+  if (typeof cindy.targets?.send !== 'function') throw codeError('HOST_TOO_OLD');
+  await requireProject(project);
+  const P = pickFrom(DISPATCH_PROMPTS, uiLocale);
+  const worktree = await node('project/create-worktree', { dir: project });
+  const prompt = P.todo.replace('{t}', text);
+  try {
+    const receipt = await cindy.targets.send({
+      target: { kind: 'project', id: project },
+      requestKey: `todo-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      title: text.length > 60 ? `${text.slice(0, 60)}…` : text,
+      text: worktree ? `${prompt}\n\n${P.worktree.replace(/\{(path|branch|dir)\}/g, (_, k) => (k === 'dir' ? project : worktree[k]))}` : prompt,
+    });
+    linkTodo(project, text, receipt.taskId);
+    channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+    return { taskId: receipt.taskId || null, worktree: worktree ? worktree.name : null };
+  } catch (err) {
+    // 任务可能已经建好时（结果不确定）留着 worktree，别把它脚下的目录抽走。
+    if (worktree && err.code !== 'DELIVERY_UNCERTAIN' && err.code !== 'TIMEOUT')
+      node('project/remove-worktree', { dir: project, name: worktree.name }).catch(() => {});
+    throw err;
+  }
+}
+
+// 输入框工具栏按钮的标题：按任务发布，所在项目有待确认的知识时带上条数。
+// 宿主只给任务 ID，所以按项目的任务列表反查任务属于哪个项目。
+const QUICK_ID = 'composer-quick';
+const QUICK_TITLES = {
+  'zh-CN': { title: '看板', count: '看板 · {n} 待确认' },
+  'zh-TW': { title: '看板', count: '看板 · {n} 待確認' },
+  en: { title: 'Board', count: 'Board · {n} to review' },
+  ja: { title: 'ボード', count: 'ボード · {n} 件確認待ち' },
+  ko: { title: '보드', count: '보드 · {n}개 확인 대기' },
+  es: { title: 'Tablero', count: 'Tablero · {n} por revisar' },
+  fr: { title: 'Tableau', count: 'Tableau · {n} à valider' },
+  de: { title: 'Board', count: 'Board · {n} zu prüfen' },
+  'pt-BR': { title: 'Quadro', count: 'Quadro · {n} para revisar' },
+  'pt-PT': { title: 'Quadro', count: 'Quadro · {n} para rever' },
+};
+let quickSessions = [];
+let quickTimer = null;
+let quickRunning = false;
+let quickDirty = false;
+
+function setQuickConsumers(consumers) {
+  if (!Array.isArray(consumers)) return;
+  quickSessions = [...new Set(consumers.filter((c) => c?.id === QUICK_ID && typeof c.sessionId === 'string').map((c) => c.sessionId))];
+  scheduleQuickTitles();
+}
+
+function scheduleQuickTitles() {
+  if (quickRunning) { quickDirty = true; return; }
+  if (quickTimer || !quickSessions.length) return;
+  quickTimer = setTimeout(async () => {
+    quickTimer = null;
+    quickRunning = true;
+    await publishQuickTitles().catch(() => {});
+    quickRunning = false;
+    if (quickDirty) { quickDirty = false; scheduleQuickTitles(); }
+  }, 500);
+}
+
+async function publishQuickTitles() {
+  const sessions = new Set(quickSessions);
+  const counts = new Map();
+  if (typeof cindy.observe?.projectTasks === 'function') {
+    for (const project of await listProjects()) {
+      if (counts.size === sessions.size) break;
+      const mine = (await tasks({ dir: project.id }).catch(() => [])).filter((t) => sessions.has(t.id));
+      if (!mine.length) continue;
+      const { candidates } = await node('project/summary', { dir: project.id }).catch(() => ({ candidates: 0 }));
+      for (const t of mine) counts.set(t.id, candidates || 0);
+    }
+  }
+  const T = pickFrom(QUICK_TITLES, uiLocale);
+  for (const sessionId of sessions) {
+    const n = counts.get(sessionId) || 0;
+    const title = n > 0 ? T.count.replace('{n}', n) : T.title;
+    cindy.ui?.updateContribution?.(QUICK_ID, () => ({ title }), { sessionId })?.catch(() => {});
+  }
+}
+
 // ---------- 给 Agent 调用的工具（伙伴经 ghost_call 记待办、存资料） ----------
 const TOOL_ERRORS = {
   UNKNOWN_PROJECT: 'This project is not registered in Cindy. Call list_projects and use one of the returned ids.',
@@ -623,6 +736,7 @@ const TOOLS = {
   },
   async propose_knowledge({ project, kind, file, text, replaces, evidence }) {
     const { id } = await write('project/propose-knowledge', project, { kind, file, text, replaces, evidence });
+    scheduleQuickTitles();
     return { project, id };
   },
 };
@@ -645,11 +759,13 @@ cindy.onHostMessage((msg) => {
     titleLabels = pickTitleLabels(msg.context.locale);
     uiLocale = msg.context.locale;
     publishEntryTitles();
+    scheduleQuickTitles();
     return publishTitle();
   }
   if (msg?.type === 'ui-consumers') {
     publishTitle();
     publishEntryTitles();
+    setQuickConsumers(msg.consumers);
     return scheduleSection();
   }
   if (msg?.type !== 'event' || msg.name?.startsWith('did-thinking-')) return;

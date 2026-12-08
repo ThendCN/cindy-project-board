@@ -24,6 +24,8 @@ const results = new Map(); // callId → 交卷回调
 const events = []; // main.js 发给主视图的事件
 const sent = []; // main.js 经 targets.send 投出的消息
 const taskFixtures = {}; // 假宿主里各项目的任务
+const uiUpdates = []; // main.js 发布的入口标题（带目标任务）
+let sendFailure = null; // 设了就让下一次 targets.send 失败
 let hostMessage;
 
 class FakeChannel {
@@ -43,13 +45,21 @@ const cindy = {
   },
   targets: {
     list: async () => ({ targets: registered.map(({ id, label }) => ({ kind: 'project', id, label, detail: id })) }),
-    send: async (request) => { sent.push(request); return { taskId: request.target.id, accepted: true, delivery: 'queue' }; },
+    send: async (request) => {
+      if (sendFailure) { const err = sendFailure; sendFailure = null; throw err; }
+      sent.push(request);
+      return { taskId: request.target.kind === 'task' ? request.target.id : `task-${sent.length}`, accepted: true, delivery: 'queue' };
+    },
   },
   observe: {
     projectTasks: async ({ project }) => {
       if (taskFixtures[project] instanceof Error) throw taskFixtures[project];
       return { tasks: taskFixtures[project] || [] };
     },
+  },
+  ui: {
+    hasConsumers: (id) => id === 'composer-quick',
+    updateContribution: async (id, build, target) => { uiUpdates.push({ id, title: build().title, target }); return { ok: true, observed: true }; },
   },
   // 和宿主一样，把 main.js 的请求转给工作进程，并把回复包成 {ok,result} / {ok,message}。
   node: {
@@ -259,7 +269,7 @@ test('allocate_port 给项目分配端口并交回全部端口；重复申请交
 test('ghost.json 声明的工具都有实现，手册目录存在', async () => {
   // 页面和原生入口专用的工具只对页面可见，AI 看不到；侧栏分区的在 sidebar-section.test.cjs 里测，其余在本文件后面。
   const pageOnly = Object.keys(manifest.mcpApps.ui.tools).filter((name) => manifest.mcpApps.ui.tools[name].visibility.join() === 'app');
-  assert.deepEqual(pageOnly.sort(), ['board_capture', 'board_capture_target', 'board_complete', 'board_extract_knowledge', 'board_panel_allocate_port', 'board_panel_snapshot', 'board_panel_tab', 'board_panel_toggle_todo', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
+  assert.deepEqual(pageOnly.sort(), ['board_capture', 'board_capture_target', 'board_complete', 'board_extract_knowledge', 'board_panel_allocate_port', 'board_panel_dispatch_todo', 'board_panel_snapshot', 'board_panel_tab', 'board_panel_toggle_todo', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
   const modelTools = manifest.tools.filter((t) => !pageOnly.includes(t.name));
   assert.deepEqual(modelTools.map((t) => t.name).sort(), ['add_note', 'add_todo', 'allocate_port', 'list_projects', 'propose_knowledge', 'remove_item']);
   for (const t of modelTools) {
@@ -451,4 +461,63 @@ test('本项目看板页：勾选待办写回文件；条目已变就报 CHANGED
 
 test('本项目看板页：页签不合法就拒绝', async () => {
   assert.equal((await pageError('board_panel_tab', { tab: 'other' })).isError, true);
+});
+
+test('工具栏弹出层「派成任务」：git 项目先建 worktree，提示词里交代路径和分支，新建项目任务', async () => {
+  registered = [];
+  const dir = await project('看板', { '.cindy/todos.md': '- [ ] 修复登录\n' });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdio: 'ignore' });
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  const before = sent.length;
+  const res = await page('board_panel_dispatch_todo', { project: dir, text: '修复登录' });
+  assert.match(res.worktree, /^todo-[0-9a-f]{8}$/);
+  assert.equal(res.taskId, `task-${before + 1}`);
+  const request = sent.at(-1);
+  assert.deepEqual(request.target, { kind: 'project', id: dir });
+  assert.equal(request.title, '修复登录');
+  assert.match(request.text, /^Please complete this to-do in the project: 修复登录/);
+  assert.ok(request.text.includes(path.join(dir, '.cindy-worktrees', res.worktree)));
+  assert.ok(request.text.includes(`cindy/${res.worktree}`));
+  assert.ok(fs.existsSync(path.join(dir, '.cindy-worktrees', res.worktree)));
+  assert.equal(events.at(-1).name, 'board-changed');
+});
+
+test('「派成任务」：不是 git 仓库时不建 worktree；任务没发出去就撤掉刚建的 worktree；未登记的项目拒绝', async () => {
+  registered = [];
+  const plain = await project('普通目录');
+  const res = await page('board_panel_dispatch_todo', { project: plain, text: '写文档' });
+  assert.equal(res.worktree, null);
+  assert.doesNotMatch(sent.at(-1).text, /worktree/);
+
+  const repo = await project('仓库');
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, stdio: 'ignore' });
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'init');
+  sendFailure = Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED' });
+  const failed = await pageError('board_panel_dispatch_todo', { project: repo, text: '修复' });
+  assert.equal(failed.isError, true);
+  assert.equal(failed.content[0].text, 'PERMISSION_DENIED');
+  await new Promise((r) => setTimeout(r, 300));
+  const left = await fsp.readdir(path.join(repo, '.cindy-worktrees')).catch(() => []);
+  assert.deepEqual(left, []);
+
+  assert.equal((await pageError('board_panel_dispatch_todo', { project: '/not-registered', text: 'x' })).isError, true);
+  assert.equal((await pageError('board_panel_dispatch_todo', { project: plain, text: '  ' })).isError, true);
+});
+
+test('工具栏按钮的标题按任务发布：所在项目有待确认知识时带条数，认不出项目的任务只显示名称', async () => {
+  registered = [];
+  const dir = await project('看板');
+  taskFixtures[dir] = [{ id: 's1', title: 'T', status: 'running', lastActivityAt: 1, archived: false }];
+  await tool('propose_knowledge', { project: dir, kind: 'term', file: 'terms.md', text: '伙伴：常驻的 Agent', evidence: 'docs' });
+  uiUpdates.length = 0;
+  hostMessage({ type: 'ui-consumers', consumers: [{ instanceId: 'x', id: 'composer-quick', sessionId: 's1' }, { instanceId: 'x', id: 'composer-quick', sessionId: 's2' }, { instanceId: 'x', id: 'save-reply' }] });
+  await new Promise((r) => setTimeout(r, 1200));
+  const quick = uiUpdates.filter((u) => u.id === 'composer-quick');
+  assert.deepEqual(quick.find((u) => u.target?.sessionId === 's1').title, 'Board · 1 to review');
+  assert.deepEqual(quick.find((u) => u.target?.sessionId === 's2').title, 'Board');
+  assert.ok(quick.every((u) => u.target), '工具栏按钮不发全局标题');
+  delete taskFixtures[dir];
 });
