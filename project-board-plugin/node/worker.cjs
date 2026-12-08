@@ -353,7 +353,8 @@ async function removeFile({ dir, name }) {
 }
 
 // ---------- 上传：看板分块发来文件内容（单次请求有大小上限），先写临时文件，收齐后改成正式文件名 ----------
-const uploads = new Map(); // uploadId → { dir, tmp, name, size }
+// 只记项目和临时文件名，不记绝对路径：每一步都重新经 projectPath 找到并核对位置。
+const uploads = new Map(); // uploadId → { dir, tmpName, name, size }
 
 function uploadName(value) {
   const base = String(value ?? '').split(/[\\/]/).pop().replace(/[\x00-\x1f]/g, '').trim().replace(/^\.+/, '');
@@ -379,9 +380,10 @@ async function uploadBegin({ dir, name, size }) {
   const folder = await projectPath(dir, KNOWLEDGE_DIR);
   await fs.mkdir(folder, { recursive: true });
   const uploadId = randomBytes(8).toString('hex');
-  const tmp = path.join(folder, `.upload-${uploadId}.tmp`);
-  await fs.writeFile(tmp, '');
-  uploads.set(uploadId, { dir, tmp, name: finalName, size });
+  const tmpName = `.upload-${uploadId}.tmp`;
+  // wx：独占新建，名字上已有文件或软链接时失败，不会写到别处。
+  await fs.writeFile(path.join(folder, tmpName), '', { flag: 'wx' });
+  uploads.set(uploadId, { dir, tmpName, name: finalName, size });
   return { uploadId };
 }
 
@@ -391,12 +393,49 @@ function upload(dir, uploadId) {
   return entry;
 }
 
+/**
+ * 重新找到并核对上传的临时文件：project-knowledge 和临时文件都必须还在项目里（指向项目外报 OUTSIDE_PROJECT），
+ * 临时文件还得是普通文件，被换成软链接时报 UPLOAD_CHANGED。
+ */
+async function uploadTmp(entry) {
+  const folder = await projectPath(entry.dir, KNOWLEDGE_DIR);
+  const tmp = path.join(folder, entry.tmpName);
+  await projectPath(entry.dir, `${KNOWLEDGE_DIR}/${entry.tmpName}`);
+  if (!(await fs.lstat(tmp)).isFile()) throw Object.assign(new Error('UPLOAD_CHANGED: the upload file was replaced'), { code: 'UPLOAD_CHANGED' });
+  return { folder, tmp };
+}
+
+/**
+ * 核对失败时放弃这次上传，并删掉自己建的临时文件。只在 project-knowledge 仍在项目里、临时文件仍是普通文件时才删；
+ * 目录已被换成指向项目外时，经这个路径删的会是项目外的文件，所以不删，临时文件留在项目里原来的目录中。
+ */
+async function discardUpload(uploadId, entry) {
+  uploads.delete(uploadId);
+  try {
+    const tmp = path.join(await projectPath(entry.dir, KNOWLEDGE_DIR), entry.tmpName);
+    if ((await fs.lstat(tmp)).isFile()) await fs.unlink(tmp);
+  } catch {
+    // 找不到或不在项目里：不删
+  }
+}
+
+/** 核对临时文件；核对不过就放弃这次上传再报错。 */
+async function checkedUploadTmp(uploadId, entry) {
+  try {
+    return await uploadTmp(entry);
+  } catch (err) {
+    await discardUpload(uploadId, entry);
+    throw err;
+  }
+}
+
 /** 写入一块。按 offset 写，看板重发同一块也不会写重。 */
 async function uploadChunk({ dir, uploadId, offset, data }) {
   const entry = upload(dir, uploadId);
   const bytes = Buffer.from(String(data ?? ''), 'base64');
   if (!Number.isInteger(offset) || offset < 0 || offset + bytes.length > entry.size) throw new Error('chunk is outside the file');
-  const handle = await fs.open(entry.tmp, 'r+');
+  const { tmp } = await checkedUploadTmp(uploadId, entry);
+  const handle = await fs.open(tmp, 'r+');
   try {
     await handle.write(bytes, 0, bytes.length, offset);
   } finally {
@@ -407,31 +446,54 @@ async function uploadChunk({ dir, uploadId, offset, data }) {
 
 async function uploadFinish({ dir, uploadId }) {
   const entry = upload(dir, uploadId);
-  if ((await fs.stat(entry.tmp)).size !== entry.size) throw new Error('upload is incomplete');
-  const folder = path.dirname(entry.tmp);
+  const { folder, tmp } = await checkedUploadTmp(uploadId, entry);
+  if ((await fs.lstat(tmp)).size !== entry.size) throw new Error('upload is incomplete');
   const name = await freeName(folder, entry.name);
-  await fs.rename(entry.tmp, path.join(folder, name));
+  let target;
+  try {
+    target = await projectPath(dir, `${KNOWLEDGE_DIR}/${name}`);
+  } catch (err) {
+    await discardUpload(uploadId, entry);
+    throw err;
+  }
+  await fs.rename(tmp, target);
   uploads.delete(uploadId);
   return { ok: true, name };
 }
 
+/** 放弃上传：先重新核对，临时文件还在项目里才删；指向项目外时报错，不删任何东西。 */
 async function uploadAbort({ dir, uploadId }) {
   const entry = upload(dir, uploadId);
   uploads.delete(uploadId);
-  await fs.rm(entry.tmp, { force: true });
+  let tmp;
+  try {
+    ({ tmp } = await uploadTmp(entry));
+  } catch (err) {
+    if (err.code === 'ENOENT') return { ok: true };
+    throw err;
+  }
+  await fs.unlink(tmp);
   return { ok: true };
 }
 
 // ---------- 预览：在本机回环地址上提供文件，看板页面用 iframe 显示（宿主只放行本插件页面嵌入回环地址） ----------
 const LINK_TTL_MS = 30 * 60 * 1000;
-const links = new Map(); // 随机令牌 → { file, type, name, expires }
+// 只记项目和文件名，不记绝对路径：每次取文件都重新核对位置，发出地址之后被换成指向项目外的软链接也读不到。
+const links = new Map(); // 随机令牌 → { dir, name, type, expires }
 let server = null;
 
-function serve(req, res) {
+async function serve(req, res) {
   const [, token, part] = req.url.split('/');
   const link = links.get(token);
   // 只认 127.0.0.1:端口 这个 Host，挡住借别的域名指向本机的网页来读文件。
   if (req.headers.host !== `127.0.0.1:${server.address().port}` || !['GET', 'HEAD'].includes(req.method) || !link || link.expires < Date.now()) {
+    res.writeHead(404).end();
+    return;
+  }
+  let file;
+  try {
+    ({ file } = await knowledgeFile(link.dir, link.name));
+  } catch {
     res.writeHead(404).end();
     return;
   }
@@ -451,15 +513,15 @@ function serve(req, res) {
   }
   res.writeHead(200, headers);
   if (req.method === 'HEAD') res.end();
-  else createReadStream(link.file).on('error', () => res.destroy()).pipe(res);
+  else createReadStream(file).on('error', () => res.destroy()).pipe(res);
 }
 
 async function fileUrl({ dir, name }) {
-  const { file } = await knowledgeFile(dir, name);
+  await knowledgeFile(dir, name);
   const [kind, type] = typeOf(name);
   if (kind === 'other') throw new Error('this file type cannot be previewed');
   if (!server) {
-    server = http.createServer(serve);
+    server = http.createServer((req, res) => serve(req, res).catch(() => res.destroy()));
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', resolve);
@@ -468,7 +530,7 @@ async function fileUrl({ dir, name }) {
   const now = Date.now();
   for (const [token, link] of links) if (link.expires < now) links.delete(token);
   const token = randomBytes(16).toString('hex');
-  links.set(token, { file, type, name, expires: now + LINK_TTL_MS });
+  links.set(token, { dir, name, type, expires: now + LINK_TTL_MS });
   return { url: `http://127.0.0.1:${server.address().port}/${token}/${kind === 'image' ? 'view' : encodeURIComponent(name)}`, kind };
 }
 
@@ -576,10 +638,11 @@ async function exportProject({ dir, title, lang, intro }) {
 }
 
 // 先写临时文件再改名：AI 同时读这个文件时不会读到写了一半的内容。
+// 临时文件名带随机数猜不到，并用 wx 独占新建：名字上已有文件或软链接时失败，不会写到别处。
 async function writeAtomic(file, content) {
   await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`);
-  await fs.writeFile(tmp, content, 'utf8');
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${randomBytes(8).toString('hex')}.tmp`);
+  await fs.writeFile(tmp, content, { encoding: 'utf8', flag: 'wx' });
   await fs.rename(tmp, file);
 }
 

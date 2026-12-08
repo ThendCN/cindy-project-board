@@ -5,8 +5,8 @@
   "name": "Project Board",
   "description": "See each project's tasks by status, introduction, to-dos, AGENTS.md and other docs plus Git status in one page, plus an overview of all projects. Docs live in the project's .cindy folder, are committed with git, and can be edited directly or generated and updated by AI.",
   "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
-  "version": "0.11.5",
-  "releaseNotes": "Reading and writing project files now refuses symbolic links that point outside the project.",
+  "version": "0.11.6",
+  "releaseNotes": "Reading and writing project files now refuses symbolic links that point outside the project, and previews and uploads check this again on every request.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "locales": {
