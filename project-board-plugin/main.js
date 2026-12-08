@@ -267,8 +267,50 @@ async function collectSnapshot() {
     const code = err.code || (/^[A-Z_]+$/.test(err.message) ? err.message : 'FAILED');
     return { style, counts, tasks: [], skipped, error: code };
   }
+  for (const item of [...await companionItems(), ...await dialogueItems()]) {
+    counts[item.status] += 1;
+    all.push(item);
+  }
   all.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   return { style, counts, tasks: all.slice(0, MAX_TASKS), skipped };
+}
+
+const toMs = (value) => (typeof value === 'number' ? value : Date.parse(value) || 0);
+
+// 伙伴：cindy.companions 的状态和侧边栏同源；有未读回复算「刚完成」。离线、空闲的不列。读不到就当没有。
+async function companionItems() {
+  if (typeof cindy.companions?.list !== 'function') return [];
+  try {
+    const { companions } = await cindy.companions.list();
+    return (companions || []).flatMap((c) => {
+      const status = c.status === 'unread' || (c.status === 'idle' && c.unread === true) ? 'done' : c.status;
+      if (!STATUS_ORDER.includes(status)) return [];
+      return [{ kind: 'companion', id: c.id, title: c.name, status, project: { id: '@companions', label: '' }, lastActivityAt: toMs(c.lastReplyAt) || Date.now() }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+// 侧栏「对话」分组里的独立对话：先列出最近 7 天有活动的本机任务，挑出对话，再按 ID 查侧栏状态。读不到就当没有。
+const DIALOGUE_DAYS = 7;
+async function dialogueItems() {
+  if (typeof cindy.host?.call !== 'function' || typeof cindy.observe?.sessionStatus !== 'function') return [];
+  try {
+    const from = new Date(Date.now() - DIALOGUE_DAYS * 86400000).toISOString();
+    const res = await cindy.host.call('cindy_helper', 'list_sessions', { device: 'local', time_field: 'activity', from, limit: 200 });
+    if (res?.isError) return [];
+    const { sessions = [] } = JSON.parse(res?.content?.[0]?.text || '{}');
+    const dialogues = sessions.filter((x) => x.workspaceKind === 'dialogue' && !x.companion && !x.hiddenAt && x.status !== 'archived' && x.status !== 'deleted');
+    if (!dialogues.length) return [];
+    const { sessions: states = [] } = await cindy.observe.sessionStatus({ sessionIds: dialogues.map((x) => x.id) });
+    const status = new Map(states.map((x) => [x.id, x.status]));
+    return dialogues.flatMap((x) => (STATUS_ORDER.includes(status.get(x.id))
+      ? [{ kind: 'dialogue', id: x.id, title: x.title, status: status.get(x.id), project: { id: '@dialogues', label: '' }, lastActivityAt: toMs(x.lastActivityAt || x.updatedAt) }]
+      : []));
+  } catch {
+    return [];
+  }
 }
 
 async function refreshSnapshot() {
@@ -332,7 +374,9 @@ const PAGE_TOOLS = {
     }, WAIT_MS));
   },
   async board_sidebar_open_task({ callId, args }) {
-    await cindy.observe.openTask({ taskId: args.taskId });
+    if (args.kind === 'companion') await cindy.companions.open({ companionId: args.taskId });
+    else if (args.kind === 'dialogue') await cindy.observe.openSession({ sessionId: args.taskId });
+    else await cindy.observe.openTask({ taskId: args.taskId });
     sendResult(callId, { opened: true });
   },
   // 工具栏弹出层「记一条」：写进本项目或收集箱，复用 add_todo / add_note。
@@ -823,6 +867,12 @@ cindy.onHostMessage((msg) => {
     setQuickConsumers(msg.consumers);
     return scheduleSection();
   }
+  // 伙伴有变化（心跳不带新的 seq）：重算侧栏分区
+  if (msg?.type === 'companions-changed') {
+    if (msg.seq === companionSeq) return;
+    companionSeq = msg.seq;
+    return scheduleSection();
+  }
   if (msg?.type !== 'event' || msg.name?.startsWith('did-thinking-')) return;
   // 隧道连上、断开，或隧道进程停了（插件停用、崩溃）：只让主视图重读隧道状态，不当成任务事件。
   if (msg.name === 'node-notification' && msg.method === 'tunnel/changed') {
@@ -841,4 +891,6 @@ cindy.onHostMessage((msg) => {
   channel.postMessage({ type: 'event', name: msg.name, dropped: msg.dropped || 0 });
 });
 
+let companionSeq;
+cindy.companions?.watch?.()?.catch?.(() => {});
 startSection().catch(() => {});
