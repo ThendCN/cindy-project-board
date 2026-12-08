@@ -1278,14 +1278,27 @@ function renderCloudflare(form, ready) {
   form.append(acts);
 }
 
-// 公开前说清楚公开的是什么、有什么风险，用户勾选确认后才开始。
-function confirmShare(mode, port) {
-  $('share-confirm-title').textContent = fmt(S.share.confirmTitle, { port });
-  $('share-confirm-body').replaceChildren(...S.share.confirmPoints.map((point) => h('li', '', fmt(point, { port, via: S.share.modes[mode].via }))));
+// 公开前说清楚经哪家服务商、公开的是哪个本地服务（先探明回环地址和协议）、有什么风险，用户勾选并点确认后才开始。
+// 取消或关掉弹窗什么都不做。开始请求带上确认过的本地服务地址，隧道进程会再核对一次。
+async function confirmShare(mode, port) {
+  const dir = current.id;
+  const hostname = mode === 'cloudflare' ? (shareDraft?.mode === mode ? shareDraft.hostname : share.projects?.[dir]?.hostname)?.trim() : undefined;
+  let local;
+  try {
+    ({ local } = await call('tunnelProbe', { dir, port: Number(port) }));
+  } catch (err) {
+    toast(S.share.errors[err.code] || fmt(S.failed, { m: err.message }));
+    return;
+  }
+  if (current?.id !== dir) return;
+  const text = shareConfirmText(S, { mode, local, hostname });
+  $('share-confirm-title').textContent = text.title;
+  $('share-confirm-body').replaceChildren(...text.points.map((point) => h('li', '', point)));
   $('share-confirm-check').checked = false;
   $('share-confirm-ok').disabled = true;
+  $('share-confirm').returnValue = '';
   $('share-confirm').onclose = () => {
-    if ($('share-confirm').returnValue === 'ok' && $('share-confirm-check').checked) startShare(mode);
+    if ($('share-confirm').returnValue === 'ok' && $('share-confirm-check').checked) startShare(mode, local);
   };
   $('share-confirm').showModal();
 }
@@ -1312,7 +1325,7 @@ async function cloudflareLogin() {
   await loadShare(true);
 }
 
-async function startShare(mode) {
+async function startShare(mode, local) {
   const dir = current.id;
   const saved = share.projects?.[dir] || {};
   // 重试时表单不在页面上，用上次保存的设置。
@@ -1321,7 +1334,7 @@ async function startShare(mode) {
   renderShare(true);
   try {
     const res = await call('tunnelStart', {
-      dir, mode, port: Number(d.port), hostname: d.hostname?.trim() || undefined,
+      dir, mode, port: Number(d.port), hostname: d.hostname?.trim() || undefined, confirmed: true, local,
     });
     if (res.state === 'online') toast(S.share.started);
   } catch (err) {

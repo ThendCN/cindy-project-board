@@ -115,6 +115,11 @@ const OPS = {
   removeWorktree: (args) => node('project/remove-worktree', args),
   tunnelTools: () => tunnel('tunnel/tools'),
   tunnelList,
+  // 确认弹窗打开前看清要公开的本地服务（回环地址和协议），弹窗里原样写出来，开始时再核对。
+  tunnelProbe: async ({ dir, port }) => {
+    await requireProject(dir);
+    return tunnel('tunnel/probe', { port });
+  },
   tunnelStart,
   // 停止不核对项目：项目刚从 Cindy 移除时也要能关掉它的隧道。
   tunnelStop: ({ dir }) => tunnel('tunnel/stop', { dir }, 20000).then(async (r) => { await tunnelList(); return r; }),
