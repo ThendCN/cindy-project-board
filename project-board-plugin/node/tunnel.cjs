@@ -55,8 +55,9 @@ async function readJson(file, fallback) {
 }
 async function writePrivate(file, content) {
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, content, { mode: 0o600 });
+  // 临时文件名带随机数，wx 独占新建：名字上已有文件或软链接时失败，不会写到别处。
+  const tmp = `${file}.${randomBytes(8).toString('hex')}.tmp`;
+  await fs.writeFile(tmp, content, { mode: 0o600, flag: 'wx' });
   await fs.rename(tmp, file);
 }
 const readSettings = () => readJson(SETTINGS_FILE, {});
