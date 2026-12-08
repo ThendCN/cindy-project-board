@@ -30,6 +30,9 @@ setInterval(() => {
 }, 50);
 `;
 
+// 插件在 Windows 上只找 cloudflared.exe，测试没法用上面的 Node 脚本冒充，要启动隧道的测试在 Windows 上跳过。
+const NEEDS_FAKE_TOOL = { skip: process.platform === 'win32' && 'Windows 上插件只认 cloudflared.exe，无法用 Node 脚本冒充隧道程序' };
+
 let child;
 let tmp;
 let nextId = 1;
@@ -116,7 +119,7 @@ async function visit(urlPath, { cookie, method = 'GET', body, proto = 'https' } 
 const login = (code, next = '/') => visit('/__cindy_board/login', { method: 'POST', body: new URLSearchParams({ code, next }).toString() });
 const sessionOf = (res) => res.headers['set-cookie'][0].split(';')[0];
 
-test('口令只能在登录页 POST；登录后发的是会话而不是口令，会话不转给项目；停止后会话作废', async () => {
+test('口令只能在登录页 POST；登录后发的是会话而不是口令，会话不转给项目；停止后会话作废', NEEDS_FAKE_TOOL, async () => {
   const { local, tunnel } = await startTunnel();
   assert.equal(tunnel.state, 'online');
   assert.equal(tunnel.url, `https://${PUBLIC_HOST}`);
@@ -151,7 +154,7 @@ test('口令只能在登录页 POST；登录后发的是会话而不是口令，
   await stopTunnel(again.local);
 });
 
-test('一次性链接打开一次就作废，打开后去掉链接参数', async () => {
+test('一次性链接打开一次就作废，打开后去掉链接参数', NEEDS_FAKE_TOOL, async () => {
   const { local } = await startTunnel();
   const { url } = await call('tunnel/invite', { dir: DIR });
   const link = new URL(url);
@@ -168,7 +171,7 @@ test('一次性链接打开一次就作废，打开后去掉链接参数', async
   await stopTunnel(local);
 });
 
-test('明文 HTTP 跳到 HTTPS，登录页也不在明文上出现', async () => {
+test('明文 HTTP 跳到 HTTPS，登录页也不在明文上出现', NEEDS_FAKE_TOOL, async () => {
   const { local } = await startTunnel();
   const plain = await visit('/page?a=1', { proto: 'http' });
   assert.equal(plain.status, 308);
@@ -177,7 +180,7 @@ test('明文 HTTP 跳到 HTTPS，登录页也不在明文上出现', async () =>
   await stopTunnel(local);
 });
 
-test('一分钟内输错 10 次后暂停登录，口令对了也要等', async () => {
+test('一分钟内输错 10 次后暂停登录，口令对了也要等', NEEDS_FAKE_TOOL, async () => {
   const { local, tunnel } = await startTunnel();
   for (let i = 0; i < 10; i++) assert.equal((await login(`wrong-${i}`)).status, 401);
   const locked = await login(tunnel.code);
@@ -186,7 +189,7 @@ test('一分钟内输错 10 次后暂停登录，口令对了也要等', async (
   await stopTunnel(local);
 });
 
-test('WebSocket 升级请求同样要先登录', async () => {
+test('WebSocket 升级请求同样要先登录', NEEDS_FAKE_TOOL, async () => {
   const { local } = await startTunnel();
   const port = Number(await fs.readFile(path.join(tmp, 'port'), 'utf8'));
   const reply = await new Promise((resolve) => {
@@ -201,7 +204,7 @@ test('WebSocket 升级请求同样要先登录', async () => {
   await stopTunnel(local);
 });
 
-test('隧道程序退出时报告断开并通知看板；停止后列表清空', async () => {
+test('隧道程序退出时报告断开并通知看板；停止后列表清空', NEEDS_FAKE_TOOL, async () => {
   const { local } = await startTunnel();
   notifications.length = 0;
   await fs.writeFile(path.join(tmp, 'exit'), '1');
@@ -216,7 +219,7 @@ test('隧道程序退出时报告断开并通知看板；停止后列表清空',
   await fs.rm(path.join(tmp, 'exit'));
 });
 
-test('本地端口上没有服务时不公开，直接报 LOCAL_DOWN', async () => {
+test('本地端口上没有服务时不公开，直接报 LOCAL_DOWN', NEEDS_FAKE_TOOL, async () => {
   const local = await localServer();
   const { port } = local.address();
   await new Promise((resolve) => local.close(resolve));
@@ -255,7 +258,7 @@ test('端口分配：自动挑的端口避开其他项目已登记的和本机�
     assert.deepEqual([again.port, again.existing], [web.port, true]);
 
     // 指定端口：登记给别的项目的拒绝，并说出是哪个项目；正在监听的照给，但标出来
-    await assert.rejects(call('ports/allocate', { dir: P2, name: 'api', port: web.port }), new RegExp(`^Error: PORT_TAKEN: ${P1}$`));
+    await assert.rejects(call('ports/allocate', { dir: P2, name: 'api', port: web.port }), new RegExp(`^Error: PORT_TAKEN: ${P1.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}$`));
     const listening = await call('ports/allocate', { dir: P2, name: 'dev', port: web.port + 1 });
     assert.deepEqual([listening.port, listening.listening], [web.port + 1, true]);
   } finally {
@@ -265,8 +268,11 @@ test('端口分配：自动挑的端口避开其他项目已登记的和本机�
   const { ports } = await call('tunnel/list', {});
   assert.deepEqual(ports[P1].map((p) => p.name), ['web', 'api']);
   assert.deepEqual(ports[P2].map((p) => p.name), ['web', 'dev']);
-  const stat = await fs.stat(path.join(tmp, 'state', 'ports.json'));
-  assert.equal(stat.mode & 0o777, 0o600); // 只许本人读写
+  // 只许本人读写。Windows 不用这套权限位（文件总是报 0o666），只在其他系统上核对。
+  if (process.platform !== 'win32') {
+    const stat = await fs.stat(path.join(tmp, 'state', 'ports.json'));
+    assert.equal(stat.mode & 0o777, 0o600);
+  }
 
   // 释放后别的项目才能指定它
   assert.deepEqual((await call('ports/release', { dir: P1, name: 'web' })).ports.map((p) => p.name), ['api']);
