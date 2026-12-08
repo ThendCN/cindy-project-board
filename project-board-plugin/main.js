@@ -206,16 +206,16 @@ function publishTitle() {
 
 // 原生入口的标题不能写进 locales，按界面语言发布；没人看的入口宿主不会执行。
 const ENTRY_TITLES = {
-  'zh-CN': { 'panel-header': '本项目看板', 'panel-workdir': '本项目看板', 'save-reply': '记到项目看板', 'extract-knowledge': '提取知识到项目看板（会在这条任务里让 AI 整理）', reference: '项目看板' },
-  'zh-TW': { 'panel-header': '本專案看板', 'panel-workdir': '本專案看板', 'save-reply': '記到專案看板', 'extract-knowledge': '提取知識到專案看板（會在這個任務裡讓 AI 整理）', reference: '專案看板' },
-  en: { 'panel-header': 'This Project', 'panel-workdir': 'This Project (Project Board)', 'save-reply': 'Save to Project Board', 'extract-knowledge': 'Extract knowledge to Project Board (asks the AI in this task)', reference: 'Project Board' },
-  ja: { 'panel-header': 'このプロジェクト', 'panel-workdir': 'このプロジェクト（プロジェクトボード）', 'save-reply': 'プロジェクトボードに保存', 'extract-knowledge': 'ナレッジをプロジェクトボードに抽出（このタスクの AI が整理します）', reference: 'プロジェクトボード' },
-  ko: { 'panel-header': '이 프로젝트', 'panel-workdir': '이 프로젝트(프로젝트 보드)', 'save-reply': '프로젝트 보드에 저장', 'extract-knowledge': '프로젝트 보드로 지식 추출(이 작업의 AI가 정리)', reference: '프로젝트 보드' },
-  es: { 'panel-header': 'Este proyecto', 'panel-workdir': 'Este proyecto (Project Board)', 'save-reply': 'Guardar en Project Board', 'extract-knowledge': 'Extraer conocimiento a Project Board (lo hace la IA de esta sesión)', reference: 'Project Board' },
-  fr: { 'panel-header': 'Ce projet', 'panel-workdir': 'Ce projet (Project Board)', 'save-reply': 'Enregistrer dans Project Board', 'extract-knowledge': 'Extraire les connaissances vers Project Board (par l\'IA de cette session)', reference: 'Project Board' },
-  de: { 'panel-header': 'Dieses Projekt', 'panel-workdir': 'Dieses Projekt (Project Board)', 'save-reply': 'In Project Board speichern', 'extract-knowledge': 'Wissen in Project Board übernehmen (die KI dieser Sitzung fasst es zusammen)', reference: 'Project Board' },
-  'pt-BR': { 'panel-header': 'Este projeto', 'panel-workdir': 'Este projeto (Project Board)', 'save-reply': 'Salvar no Project Board', 'extract-knowledge': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)', reference: 'Project Board' },
-  'pt-PT': { 'panel-header': 'Este projeto', 'panel-workdir': 'Este projeto (Project Board)', 'save-reply': 'Guardar no Project Board', 'extract-knowledge': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)', reference: 'Project Board' },
+  'zh-CN': { 'panel-header': '本项目看板', 'panel-workdir': '本项目看板', 'extract-knowledge': '提取知识到项目看板（会在这条任务里让 AI 整理）', reference: '项目看板' },
+  'zh-TW': { 'panel-header': '本專案看板', 'panel-workdir': '本專案看板', 'extract-knowledge': '提取知識到專案看板（會在這個任務裡讓 AI 整理）', reference: '專案看板' },
+  en: { 'panel-header': 'This Project', 'panel-workdir': 'This Project (Project Board)', 'extract-knowledge': 'Extract knowledge to Project Board (asks the AI in this task)', reference: 'Project Board' },
+  ja: { 'panel-header': 'このプロジェクト', 'panel-workdir': 'このプロジェクト（プロジェクトボード）', 'extract-knowledge': 'ナレッジをプロジェクトボードに抽出（このタスクの AI が整理します）', reference: 'プロジェクトボード' },
+  ko: { 'panel-header': '이 프로젝트', 'panel-workdir': '이 프로젝트(프로젝트 보드)', 'extract-knowledge': '프로젝트 보드로 지식 추출(이 작업의 AI가 정리)', reference: '프로젝트 보드' },
+  es: { 'panel-header': 'Este proyecto', 'panel-workdir': 'Este proyecto (Project Board)', 'extract-knowledge': 'Extraer conocimiento a Project Board (lo hace la IA de esta sesión)', reference: 'Project Board' },
+  fr: { 'panel-header': 'Ce projet', 'panel-workdir': 'Ce projet (Project Board)', 'extract-knowledge': 'Extraire les connaissances vers Project Board (par l\'IA de cette session)', reference: 'Project Board' },
+  de: { 'panel-header': 'Dieses Projekt', 'panel-workdir': 'Dieses Projekt (Project Board)', 'extract-knowledge': 'Wissen in Project Board übernehmen (die KI dieser Sitzung fasst es zusammen)', reference: 'Project Board' },
+  'pt-BR': { 'panel-header': 'Este projeto', 'panel-workdir': 'Este projeto (Project Board)', 'extract-knowledge': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)', reference: 'Project Board' },
+  'pt-PT': { 'panel-header': 'Este projeto', 'panel-workdir': 'Este projeto (Project Board)', 'extract-knowledge': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)', reference: 'Project Board' },
 };
 
 function publishEntryTitles() {
@@ -328,10 +328,7 @@ const PAGE_TOOLS = {
     await cindy.observe.openTask({ taskId: args.taskId });
     sendResult(callId, { opened: true });
   },
-  // AI 回复下「记到项目看板」：先认项目（认不出给收集箱），用户选好待办或资料后写入，复用 add_todo / add_note。
-  async board_capture_target({ callId, args }) {
-    sendResult(callId, await projectForDir(callDir(args)));
-  },
+  // 工具栏弹出层「记一条」：写进本项目或收集箱，复用 add_todo / add_note。
   async board_capture({ callId, args }) {
     const tool = args.kind === 'todo' ? 'add_todo' : args.kind === 'note' ? 'add_note' : null;
     if (!tool) throw codeError('INVALID_KIND');
@@ -380,7 +377,7 @@ async function startSection() {
   scheduleSection();
 }
 
-// ---------- 按任务的工作目录认项目：回复下记录、@ 引用、提取知识、本项目看板共用 ----------
+// ---------- 按任务的工作目录认项目：@ 引用、提取知识、本项目看板共用 ----------
 let uiLocale = 'en';
 const INBOX_NAME = /^(收集箱|inbox)$/i;
 const baseName = (dir) => dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop();

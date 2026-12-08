@@ -6,7 +6,7 @@
   "description": "See each project's tasks by status, introduction, to-dos, AGENTS.md and other docs plus Git status in one page, plus an overview of all projects. Docs live in the project's .cindy folder, are committed with git, and can be edited directly or generated and updated by AI.",
   "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
   "version": "0.11.0",
-  "releaseNotes": "Compared with the listed 0.10.0: Under an AI reply, choose Save to Project Board in the display menu above the reply to save it as a to-do or a note, with an editable title. It goes to the project that contains the task's working folder, including worktrees of that project, and to the Inbox when no project matches. In the message box, type @ to insert a reference to one of the current project's knowledge docs or open to-dos, so the AI can read it. Right-click a task and choose Extract knowledge to Project Board: this sends a message into that task asking its AI to look back over the work and submit knowledge candidates, which you then accept or reject on the board. New This Project page beside the chat, opened from the button at the top of a task or from the working folder menu: it shows the project, branch and a worktree mark; Now lists the project's running tasks and tasks waiting for you; Next shows the top two to-dos with Send to message box and Done; below, tabs for To-dos, Notes (with how many knowledge candidates are waiting) and Ports, remembering the last tab; you can reserve a port there. New Board button in the message box toolbar opens a small panel: jot down a to-do or note for this project or the Inbox, save the text already in the message box as a to-do, and act on the top three to-dos (send to the message box, start as a new task the same way the full board does, or mark done); it can also open This Project in the sidebar. The button shows how many knowledge candidates are waiting in the task's project. Cindy 0.1.161 or later is required. Updating asks you to approve the new entries and pages, and two page abilities: reading the current task's working folder (context) and adding text to the message box (draft); the plugin also asks to receive the working folder of the task that calls it (sessionContext). No new data permissions are added.",
+  "releaseNotes": "Compared with the listed 0.10.0: In the message box, type @ to insert a reference to one of the current project's knowledge docs or open to-dos, so the AI can read it. Right-click a task and choose Extract knowledge to Project Board: this sends a message into that task asking its AI to look back over the work and submit knowledge candidates, which you then accept or reject on the board. New This Project page beside the chat, opened from the button at the top of a task or from the working folder menu: it shows the project, branch and a worktree mark; Now lists the project's running tasks and tasks waiting for you; Next shows the top two to-dos with Send to message box and Done; below, tabs for To-dos, Notes (with how many knowledge candidates are waiting) and Ports, remembering the last tab; you can reserve a port there. New Board button in the message box toolbar opens a small panel: jot down a to-do or note for this project or the Inbox, save the text already in the message box as a to-do, and act on the top three to-dos (send to the message box, start as a new task the same way the full board does, or mark done); it can also open This Project in the sidebar. The button shows how many knowledge candidates are waiting in the task's project. Cindy 0.1.161 or later is required. Updating asks you to approve the new entries and pages, and two page abilities: reading the current task's working folder (context) and adding text to the message box (draft); the plugin also asks to receive the working folder of the task that calls it (sessionContext). No new data permissions are added.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "locales": {
@@ -122,21 +122,12 @@
       }
     },
     {
-      "name": "board_capture_target",
-      "description": "Called by the Save to Project Board view under an AI reply only. Works out which project the task's working directory belongs to, with the Inbox project as the fallback; changes nothing.",
-      "parameters": {
-        "type": "object",
-        "properties": { "workingDir": { "type": "string", "description": "Working directory of the task the reply is in." } },
-        "additionalProperties": false
-      }
-    },
-    {
       "name": "board_capture",
-      "description": "Called by the Save to Project Board view under an AI reply only, after the user presses Save. Adds the text to the project as a to-do or a note, the same way add_todo and add_note do.",
+      "description": "Called by the composer toolbar popover only, when the user saves a line. Adds the text to the project as a to-do or a note, the same way add_todo and add_note do.",
       "parameters": {
         "type": "object",
         "properties": {
-          "project": { "type": "string", "description": "Project id from board_capture_target." },
+          "project": { "type": "string", "description": "Project id from board_panel_snapshot (the project or the Inbox)." },
           "kind": { "type": "string", "enum": ["todo", "note"] },
           "text": { "type": "string", "description": "The to-do line or the note text." }
         },
@@ -226,14 +217,12 @@
     "ui": {
       "resources": [
         { "uri": "ui://project-board/sidebar", "file": "ui/sidebar.html" },
-        { "uri": "ui://project-board/capture", "file": "ui/capture.html" },
         { "uri": "ui://project-board/panel", "file": "ui/panel.html" }
       ],
       "tools": {
         "board_sidebar_snapshot": { "visibility": ["app"] },
         "board_sidebar_wait": { "visibility": ["app"] },
         "board_sidebar_open_task": { "visibility": ["app"] },
-        "board_capture_target": { "visibility": ["app"] },
         "board_capture": { "visibility": ["app"] },
         "board_complete": { "visibility": ["app"] },
         "board_extract_knowledge": { "visibility": ["app"] },
@@ -247,12 +236,10 @@
     "host": {
       "views": [
         { "id": "sidebar", "title": "Tasks", "resourceUri": "ui://project-board/sidebar", "scope": "global" },
-        { "id": "capture", "title": "Save to Project Board", "resourceUri": "ui://project-board/capture", "scope": "task" },
-        { "id": "panel", "title": "This Project", "resourceUri": "ui://project-board/panel", "scope": "task" }
+        { "id": "panel", "title": "本项目看板", "resourceUri": "ui://project-board/panel", "scope": "task" }
       ],
       "contributions": [
         { "id": "sidebar-tasks", "title": "Tasks", "position": "sidebar.section", "view": "sidebar" },
-        { "id": "save-reply", "title": "Save to Project Board", "position": "message.body", "view": "capture", "match": { "roles": ["assistant"] } },
         { "id": "reference", "title": "Project Board", "position": "composer.completion", "tool": "board_complete", "trigger": "@" },
         { "id": "extract-knowledge", "title": "Extract knowledge to Project Board (asks the AI in this task)", "position": "session.menu", "tool": "board_extract_knowledge" },
         { "id": "panel-header", "title": "This Project", "position": "session.header", "view": "panel" },

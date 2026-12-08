@@ -204,8 +204,8 @@ test('旧的侧栏状态条代码和声明已清除', () => {
 test('其它原生入口的标题按界面语言发布，语言切换后跟着变', async () => {
   const h = run({ projects: {}, locale: 'zh-CN' });
   await wait(20);
-  assert.equal(h.entryTitles['save-reply'], '记到项目看板');
+  assert.equal(h.entryTitles['panel-header'], '本项目看板');
   assert.match(h.entryTitles['extract-knowledge'], /会在这条任务里让 AI 整理/);
   h.message({ type: 'host-context-changed', context: { locale: 'de-AT' } });
-  assert.equal(h.entryTitles['save-reply'], 'In Project Board speichern');
+  assert.equal(h.entryTitles['panel-header'], 'Dieses Projekt');
 });

@@ -269,7 +269,7 @@ test('allocate_port 给项目分配端口并交回全部端口；重复申请交
 test('ghost.json 声明的工具都有实现，手册目录存在', async () => {
   // 页面和原生入口专用的工具只对页面可见，AI 看不到；侧栏分区的在 sidebar-section.test.cjs 里测，其余在本文件后面。
   const pageOnly = Object.keys(manifest.mcpApps.ui.tools).filter((name) => manifest.mcpApps.ui.tools[name].visibility.join() === 'app');
-  assert.deepEqual(pageOnly.sort(), ['board_capture', 'board_capture_target', 'board_complete', 'board_extract_knowledge', 'board_panel_allocate_port', 'board_panel_dispatch_todo', 'board_panel_snapshot', 'board_panel_tab', 'board_panel_toggle_todo', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
+  assert.deepEqual(pageOnly.sort(), ['board_capture', 'board_complete', 'board_extract_knowledge', 'board_panel_allocate_port', 'board_panel_dispatch_todo', 'board_panel_snapshot', 'board_panel_tab', 'board_panel_toggle_todo', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
   const modelTools = manifest.tools.filter((t) => !pageOnly.includes(t.name));
   assert.deepEqual(modelTools.map((t) => t.name).sort(), ['add_note', 'add_todo', 'allocate_port', 'list_projects', 'propose_knowledge', 'remove_item']);
   for (const t of modelTools) {
@@ -303,6 +303,9 @@ const { execFileSync } = require('node:child_process');
 const page = async (name, args) => (await tool(name, args)).result.structuredContent;
 const pageError = async (name, args) => (await tool(name, args)).result;
 
+// 本项目页快照里认出的项目、收集箱和是否在 worktree 里
+const where = async (args) => { const r = await page('board_panel_snapshot', args); return { project: r.project, inbox: r.inbox, worktree: r.worktree }; };
+
 test('按工作目录认项目：项目里、项目下的 worktree、项目外的 git worktree；认不出给收集箱；远程工作区不算', async () => {
   registered = [];
   const board = await project('看板');
@@ -310,16 +313,16 @@ test('按工作目录认项目：项目里、项目下的 worktree、项目外�
   const nested = path.join(board, '.cindy-worktrees', 'feat-a');
   await fsp.mkdir(nested, { recursive: true });
 
-  assert.deepEqual(await page('board_capture_target', { workingDir: board }),
+  assert.deepEqual(await where({ workingDir: board }),
     { project: { id: board, label: '看板' }, inbox: { id: inbox, label: '收集箱' }, worktree: false });
-  assert.deepEqual((await page('board_capture_target', { workingDir: `${nested}/` })).project, { id: board, label: '看板' });
-  assert.equal((await page('board_capture_target', { workingDir: nested })).worktree, true);
+  assert.deepEqual((await where({ workingDir: `${nested}/` })).project, { id: board, label: '看板' });
+  assert.equal((await where({ workingDir: nested })).worktree, true);
   // 宿主注入的会话上下文优先于页面传来的目录
-  assert.equal((await page('board_capture_target', { workingDir: os.tmpdir(), session_context: { workdir: nested, workdir_is_local: true } })).project.id, board);
-  assert.equal((await page('board_capture_target', { session_context: { workdir: board, workdir_is_local: false } })).project, null);
+  assert.equal((await where({ workingDir: os.tmpdir(), session_context: { workdir: nested, workdir_is_local: true } })).project.id, board);
+  assert.equal((await where({ session_context: { workdir: board, workdir_is_local: false } })).project, null);
   // 名字相近的目录不算在项目里
   const sibling = await fsp.mkdtemp(`${board}-`);
-  assert.deepEqual(await page('board_capture_target', { workingDir: sibling }),
+  assert.deepEqual(await where({ workingDir: sibling }),
     { project: null, inbox: { id: inbox, label: '收集箱' }, worktree: false });
 
   const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'ignore' });
@@ -327,11 +330,11 @@ test('按工作目录认项目：项目里、项目下的 worktree、项目外�
   git(board, 'commit', '-q', '--allow-empty', '-m', 'init');
   const outside = path.join(await fsp.mkdtemp(path.join(os.tmpdir(), 'project-board-wt-')), 'wt');
   git(board, 'worktree', 'add', '-q', outside);
-  assert.deepEqual(await page('board_capture_target', { workingDir: outside }),
+  assert.deepEqual(await where({ workingDir: outside }),
     { project: { id: board, label: '看板' }, inbox: { id: inbox, label: '收集箱' }, worktree: true });
 
   registered = registered.filter((p) => p.id !== inbox);
-  assert.equal((await page('board_capture_target', { workingDir: sibling })).inbox, null);
+  assert.equal((await where({ workingDir: sibling })).inbox, null);
 });
 
 test('回复下记录：记成待办或资料，和 add_todo / add_note 写法一样；种类不对或项目未登记就不写', async () => {
@@ -513,7 +516,7 @@ test('工具栏按钮的标题按任务发布：所在项目有待确认知识�
   taskFixtures[dir] = [{ id: 's1', title: 'T', status: 'running', lastActivityAt: 1, archived: false }];
   await tool('propose_knowledge', { project: dir, kind: 'term', file: 'terms.md', text: '伙伴：常驻的 Agent', evidence: 'docs' });
   uiUpdates.length = 0;
-  hostMessage({ type: 'ui-consumers', consumers: [{ instanceId: 'x', id: 'composer-quick', sessionId: 's1' }, { instanceId: 'x', id: 'composer-quick', sessionId: 's2' }, { instanceId: 'x', id: 'save-reply' }] });
+  hostMessage({ type: 'ui-consumers', consumers: [{ instanceId: 'x', id: 'composer-quick', sessionId: 's1' }, { instanceId: 'x', id: 'composer-quick', sessionId: 's2' }, { instanceId: 'x', id: 'panel-header' }] });
   await new Promise((r) => setTimeout(r, 1200));
   const quick = uiUpdates.filter((u) => u.id === 'composer-quick');
   assert.deepEqual(quick.find((u) => u.target?.sessionId === 's1').title, 'Board · 1 to review');
