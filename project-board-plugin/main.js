@@ -20,7 +20,11 @@ async function requireProject(dir) {
 async function node(method, params) {
   await requireProject(params.dir);
   const response = await cindy.node.request({ method, params, timeoutMs: 30000 });
-  if (!response.ok) throw codeError('NODE_FAILED', response.message);
+  // 工作进程拒绝读写项目外的位置时，消息以「OUTSIDE_PROJECT:」开头，单独交出这个错误码。
+  if (!response.ok) {
+    const outside = /^OUTSIDE_PROJECT:\s*([\s\S]*)$/.exec(response.message || '');
+    throw outside ? codeError('OUTSIDE_PROJECT', outside[1]) : codeError('NODE_FAILED', response.message);
+  }
   return response.result;
 }
 
@@ -792,6 +796,7 @@ const TOOL_ERRORS = {
   ITEM_NOT_FOUND: 'The item was not found, or more than one item matches. Nothing was changed. Check the to-do list or notes before retrying.',
   INVALID_ITEM: 'Pass the item object returned by add_todo or add_note, or {kind:"todo", text}.',
   PORT_TAKEN: 'That port is already reserved by another project. Nothing was changed. Omit port to get a free one.',
+  OUTSIDE_PROJECT: 'The file or one of its folders is a symbolic link that points outside the project, so nothing was read or changed. Tell the user which link to fix; do not work around it.',
 };
 
 // 写入前重读项目列表：项目刚从 Cindy 移除时不能再写。

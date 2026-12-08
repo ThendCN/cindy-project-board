@@ -187,6 +187,22 @@ test('未登记的目录一律拒绝，不写文件', async () => {
   assert.deepEqual(await fsp.readdir(outside), []);
 });
 
+test('待办文件或 .cindy 目录是指向项目外的软链接时交 OUTSIDE_PROJECT，不写项目外；list_projects 不读外面的介绍', async () => {
+  registered = [];
+  const outside = await fsp.mkdtemp(path.join(os.tmpdir(), 'project-board-outside-'));
+  await fsp.writeFile(path.join(outside, 'project.md'), '外面的介绍');
+  const dir = await project('外链');
+  await fsp.symlink(outside, path.join(dir, '.cindy'));
+  for (const [name, args] of [['add_todo', { project: dir, text: '不该写入' }], ['add_note', { project: dir, text: '不该写入' }]]) {
+    const res = await tool(name, args);
+    assert.equal(res.ok, false);
+    assert.equal(res.errorCode, 'OUTSIDE_PROJECT');
+    assert.match(res.message, /outside the project/);
+  }
+  assert.deepEqual(await fsp.readdir(outside), ['project.md']);
+  assert.deepEqual((await tool('list_projects', {})).result, { projects: [{ id: dir, name: '外链', intro: null }] });
+});
+
 test('项目从 Cindy 移除后立即不能再写，不依赖之前的缓存', async () => {
   const dir = await project('临时');
   assert.equal((await tool('add_todo', { project: dir, text: '第一条' })).ok, true);
