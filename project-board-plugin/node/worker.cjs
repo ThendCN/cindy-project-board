@@ -10,6 +10,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { execFile } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
+const os = require('node:os');
 
 const KNOWLEDGE_DIR = '.cindy/project-knowledge';
 const DOCS = {
@@ -77,6 +78,7 @@ const CREATE_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
 const OUTSIDE_PROJECT = 'OUTSIDE_PROJECT';
 const HARD_LINKED = 'HARD_LINKED';
 const PLATFORM_UNSUPPORTED = 'PLATFORM_UNSUPPORTED';
+const ROOT_CHANGED = 'ROOT_CHANGED';
 const MAX_LINK_HOPS = 40;
 const START_DIR = process.cwd();
 
@@ -97,6 +99,104 @@ function hardLinked(rel) {
 function filesSupported() {
   return (process.platform === 'linux' || process.platform === 'darwin') && Boolean(constants.O_NOFOLLOW);
 }
+
+// ---------- 信任的项目根：第一次读写某个已登记项目时记下，之后每次操作都对照 ----------
+// 记录存在插件自己的本机配置目录（和公开访问的设置同一处），不进项目目录：
+// { [Cindy 登记的项目目录]: { real: 真实路径, dev, ino, trustedAt } }。
+// 记录只在两种时候写：这个登记目录还没有记录时（插件第一次读写这个项目，通常是看板第一次显示它），
+// 和用户在完整看板里亲手点「重新信任」时（project/retrust，只有主视图能调用，没有对应的 Agent 工具）。
+// 之后重新解析出来的真实路径或 dev/ino 和记录不一致就报 ROOT_CHANGED，不自动更新记录、不回退。
+function stateDir() {
+  if (process.env.PROJECT_BOARD_STATE_DIR) return process.env.PROJECT_BOARD_STATE_DIR; // 测试用
+  const home = os.homedir();
+  if (process.platform === 'win32') return path.join(process.env.APPDATA || home, 'cindy-project-board');
+  if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'cindy-project-board');
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'cindy-project-board');
+}
+const TRUST_FILE = path.join(stateDir(), 'trusted-roots.json');
+
+/** 读信任记录；文件不存在为 {}，读不懂为 null（这时所有项目都按「对不上」处理，等用户重新信任）。 */
+function readTrust() {
+  let text;
+  try {
+    text = fsSync.readFileSync(TRUST_FILE, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return {};
+    throw err;
+  }
+  try {
+    const store = JSON.parse(text);
+    return store && typeof store === 'object' && !Array.isArray(store) ? store : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 写信任记录：在插件自己的配置目录里先写临时文件再改名，只许本人读写。 */
+function writeTrust(store) {
+  fsSync.mkdirSync(path.dirname(TRUST_FILE), { recursive: true, mode: 0o700 });
+  const tmp = `${TRUST_FILE}.${process.pid}.tmp`;
+  fsSync.writeFileSync(tmp, JSON.stringify(store, null, 2) + '\n', { mode: 0o600 });
+  fsSync.renameSync(tmp, TRUST_FILE);
+}
+
+const identityOf = (real, stat) => ({ real, dev: String(stat.dev), ino: String(stat.ino) });
+const sameIdentity = (a, b) => a.real === b.real && a.dev === b.dev && a.ino === b.ino;
+
+function untrusted(dir, record, current) {
+  return Object.assign(new Error(`${ROOT_CHANGED}: ${dir} is no longer the folder trusted as this project; the user must re-trust it in Project Board`), {
+    code: ROOT_CHANGED, trusted: record?.real ?? null, current,
+  });
+}
+
+/**
+ * 登记目录 dir 此刻解析出的真实路径 real 和它的 stat 是否就是信任的那个项目根；返回记录。
+ * 没有记录时记下当前的身份（同步读改写，中间不会插进别的请求）；记录读不懂时不新建，按对不上处理。
+ */
+function trustedRoot(dir, real, stat) {
+  const store = readTrust();
+  const now = identityOf(real, stat);
+  if (store && !Object.hasOwn(store, dir)) {
+    store[dir] = { ...now, trustedAt: new Date().toISOString() };
+    writeTrust(store);
+    return store[dir];
+  }
+  const record = store?.[dir];
+  if (!record || !sameIdentity(record, now)) throw untrusted(dir, record, real);
+  return record;
+}
+
+/** 解析登记目录并对照信任记录；返回记录（real 是信任的真实路径）。 */
+async function trustedDir(dir) {
+  const real = await fs.realpath(dir);
+  const stat = await fs.lstat(real);
+  if (!stat.isDirectory()) throw Object.assign(new Error(`${dir} is not a folder`), { code: 'ENOTDIR' });
+  return trustedRoot(dir, real, stat);
+}
+
+/** 跑 Git 用的信任真实路径；项目目录不存在时为 null（看板照常显示空项目，和以前一样）。 */
+async function trustedReal(dir) {
+  try {
+    return (await trustedDir(dir)).real;
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+/** 用户在完整看板里点「重新信任」：把登记目录此刻的真实路径和 dev/ino 记为这个项目。 */
+async function retrust({ dir }) {
+  if (!filesSupported()) throw platformUnsupported();
+  const real = await fs.realpath(dir);
+  const stat = await fs.lstat(real);
+  if (!stat.isDirectory()) throw Object.assign(new Error(`${dir} is not a folder`), { code: 'ENOTDIR' });
+  const store = readTrust() ?? {};
+  store[dir] = { ...identityOf(real, stat), trustedAt: new Date().toISOString() };
+  writeTrust(store);
+  return { trusted: real };
+}
+
+const platformUnsupported = () => Object.assign(new Error(`${PLATFORM_UNSUPPORTED}: project files are not available on ${process.platform}`), { code: PLATFORM_UNSUPPORTED });
 
 /** 项目里的相对路径：不能为空、不能是绝对路径、不能含「..」。 */
 function checkRel(rel) {
@@ -164,19 +264,20 @@ function checkRoot(rel) {
 /**
  * 进入项目里的目录，在里面同步执行 fn(name, folder)。
  * leaf 为 true（默认）时进 rel 的上一级、name 是 rel 的最后一级；为 false 时进 rel 本身、name 为 null。
- * 开始时记下项目根目录的真实路径和 dev/ino；用 projectPath 算出目标的真实位置（项目内的软链接照常认）；
+ * 开始时解析项目根目录，真实路径和 dev/ino 必须和信任记录一致（见 trustedRoot），之后以它为准；用 projectPath 算出目标的真实位置（项目内的软链接照常认）；
  * 再从项目根逐级 chdir，每进一级都核对 cwd 正是预期的真实路径、项目根目录仍是记下的那个，进到最后一级也一样；
  * 读和列目录在 fn 做完后再核对一次，对不上就丢掉结果报错；写入的最后一次核对在动数据之前（见 writeProjectFile）。
  * create 为 true 时，缺的目录在已核对的当前目录里用单级名字 mkdir，建好再进去核对。
  */
-async function inProject(dir, rel, { create = false, leaf = true } = {}, fn) {
-  if (!filesSupported()) {
-    throw Object.assign(new Error(`${PLATFORM_UNSUPPORTED}: project files are not available on ${process.platform}`), { code: PLATFORM_UNSUPPORTED });
-  }
+async function inProject(dir, rel, { create = false, leaf = true, identity = null } = {}, fn) {
+  if (!filesSupported()) throw platformUnsupported();
   checkRel(rel);
   const root = await fs.realpath(dir);
   const rootStat = await fs.lstat(root);
   if (!rootStat.isDirectory()) throw Object.assign(new Error(`${dir} is not a folder`), { code: 'ENOTDIR' });
+  // 先对照信任记录：解析出的项目根不是用户信任的那个就失败。预览地址还要求记录仍是发地址时的那份。
+  const record = trustedRoot(dir, root, rootStat);
+  if (identity && !sameIdentity(record, identity)) throw untrusted(dir, record, root);
   const target = await projectPath(root, rel);
   const folder = leaf ? path.dirname(target) : target;
   const parts = path.relative(root, folder).split(path.sep).filter(Boolean);
@@ -416,9 +517,10 @@ async function gitStatus(dir) {
 
 /** 总览卡片用的轻量摘要：只读待办计数与分支、未提交改动数。 */
 async function summary({ dir }) {
+  const real = await trustedReal(dir);
   const todos = await readDoc(dir, DOCS.todos);
   const items = todos ? parseTodos(todos.content) : [];
-  return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, candidates: (await readCandidates(dir)).length, git: await repoSummary(dir) };
+  return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, candidates: (await readCandidates(dir)).length, git: real && await repoSummary(real) };
 }
 
 async function repoSummary(dir) {
@@ -547,7 +649,7 @@ const disabled = (what) => async () => {
 
 // ---------- 预览：本机地址给看板页面里的预览框用 ----------
 const LINK_TTL_MS = 30 * 60 * 1000;
-const links = new Map(); // 随机令牌 → { dir, type, name, expires }
+const links = new Map(); // 随机令牌 → { dir, identity, type, name, expires }
 let server = null;
 
 async function serve(req, res) {
@@ -578,7 +680,7 @@ async function serve(req, res) {
   try {
     const rel = `${KNOWLEDGE_DIR}/${link.name}`;
     if (!FILE_NAME.test(link.name) || link.name === NOTES_NAME) throw new Error('invalid name');
-    ({ fd } = await inProject(link.dir, KNOWLEDGE_DIR, { leaf: false }, (_, folder) => openForRead(folder, link.name, rel)));
+    ({ fd } = await inProject(link.dir, KNOWLEDGE_DIR, { leaf: false, identity: link.identity }, (_, folder) => openForRead(folder, link.name, rel)));
   } catch {
     res.writeHead(404).end();
     return;
@@ -606,11 +708,15 @@ async function fileUrl({ dir, name }) {
   const now = Date.now();
   for (const [token, link] of links) if (link.expires < now) links.delete(token);
   const token = randomBytes(16).toString('hex');
-  links.set(token, { dir, type, name, expires: now + LINK_TTL_MS });
+  // 地址绑定发出时信任的项目根；之后重新信任到别处，旧地址也取不到文件。
+  const { real, dev, ino } = await trustedDir(dir);
+  links.set(token, { dir, identity: { real, dev, ino }, type, name, expires: now + LINK_TTL_MS });
   return { url: `http://127.0.0.1:${server.address().port}/${token}/${kind === 'image' ? 'view' : encodeURIComponent(name)}`, kind };
 }
 
 async function snapshot({ dir }) {
+  // git 在信任的真实路径里跑；项目根对不上时整份快照换成 rootChanged（见 boardRead）。
+  const real = await trustedReal(dir);
   const entries = await Promise.all(Object.entries(DOCS).map(async ([id, rel]) => [id, await readDoc(dir, rel)]));
   const docs = Object.fromEntries(entries);
   return {
@@ -620,7 +726,7 @@ async function snapshot({ dir }) {
     notes: docs.notes ? parseNotes(docs.notes.content) : [],
     knowledge: await listKnowledge(dir),
     candidates: await readCandidates(dir),
-    git: await gitStatus(dir),
+    git: real && await gitStatus(real),
   };
 }
 
@@ -1008,31 +1114,56 @@ async function panel({ dir }) {
   };
 }
 
-// 不能读写项目文件的平台上（见 filesSupported），汇总类的读取不整个报错：项目文件部分为空并带 filesDisabled，
-// 任务、Git、端口和公开访问照常显示；单项的读、写、预览、导出、搜索由 inProject 报 PLATFORM_UNSUPPORTED。
-const filesOr = (fallback, fn) => (params) => (filesSupported() ? fn(params) : fallback(params));
+// 汇总类的读取（快照、摘要、简介、@ 引用、本项目页）遇到下面两种情况不整个报错，项目文件部分为空，任务、端口和公开访问照常显示：
+// - 不能读写项目文件的平台（见 filesSupported）：带 filesDisabled，Git 照常；
+// - 项目根和信任记录对不上：带 rootChanged {trusted, current}，也不跑 Git（不在对不上的目录里读任何东西）。
+// 单项的读、写、预览、导出、搜索直接报 PLATFORM_UNSUPPORTED / ROOT_CHANGED。
 const filesDisabled = PLATFORM_UNSUPPORTED;
 const NO_FILES = {
-  snapshot: async ({ dir }) => ({
+  snapshot: async (git) => ({
     docs: Object.fromEntries(Object.keys(DOCS).map((id) => [id, null])),
     paths: { ...DOCS, knowledge: KNOWLEDGE_DIR },
     todos: [], notes: [], knowledge: [], candidates: [],
-    git: await gitStatus(dir),
-    filesDisabled,
+    git: await git(gitStatus),
   }),
-  summary: async ({ dir }) => ({ openTodos: 0, doneTodos: 0, candidates: 0, git: await repoSummary(dir), filesDisabled }),
-  brief: async () => ({ intro: null, filesDisabled }),
-  references: async () => ({ knowledge: [], notes: false, todos: [], filesDisabled }),
-  panel: async () => ({ todos: [], doneCount: 0, knowledge: [], notes: [], noteCount: 0, candidates: 0, filesDisabled }),
+  summary: async (git) => ({ openTodos: 0, doneTodos: 0, candidates: 0, git: await git(repoSummary) }),
+  brief: async () => ({ intro: null }),
+  references: async () => ({ knowledge: [], notes: false, todos: [] }),
+  panel: async () => ({ todos: [], doneCount: 0, knowledge: [], notes: [], noteCount: 0, candidates: 0 }),
+};
+/**
+ * 会请 AI 改项目文件的入口（派任务、提取知识等）先问这里：这个平台能不能读写项目文件；
+ * 带 dir 时再看项目根是否仍是信任的那个（rootChanged），对不上就不该请 AI 去改那个位置。
+ */
+async function filesStatus({ dir }) {
+  if (!filesSupported()) return { filesDisabled, rootChanged: null };
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { filesDisabled: null, rootChanged: null };
+  try {
+    await trustedDir(dir);
+  } catch (err) {
+    if (err.code === ROOT_CHANGED) return { filesDisabled: null, rootChanged: { trusted: err.trusted, current: err.current } };
+    if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
+  }
+  return { filesDisabled: null, rootChanged: null };
+}
+
+const boardRead = (name, fn) => async (params) => {
+  if (!filesSupported()) return { ...(await NO_FILES[name]((run) => run(params.dir))), filesDisabled };
+  try {
+    return await fn(params);
+  } catch (err) {
+    if (err.code !== ROOT_CHANGED) throw err;
+    return { ...(await NO_FILES[name](async () => null)), rootChanged: { trusted: err.trusted, current: err.current } };
+  }
 };
 
 const METHODS = {
-  'project/snapshot': filesOr(NO_FILES.snapshot, snapshot),
-  'project/references': filesOr(NO_FILES.references, references),
+  'project/snapshot': boardRead('snapshot', snapshot),
+  'project/references': boardRead('references', references),
   'workdir/git-root': gitRoot,
-  'project/panel': filesOr(NO_FILES.panel, panel),
-  'project/summary': filesOr(NO_FILES.summary, summary),
-  'project/brief': filesOr(NO_FILES.brief, brief),
+  'project/panel': boardRead('panel', panel),
+  'project/summary': boardRead('summary', summary),
+  'project/brief': boardRead('brief', brief),
   'project/search': search,
   'project/read-knowledge': readKnowledge,
   'project/update-todo': serialized(updateTodo),
@@ -1052,7 +1183,11 @@ const METHODS = {
   'project/propose-knowledge': serialized(proposeKnowledge),
   'project/accept-candidate': serialized(acceptCandidate),
   'project/reject-candidate': serialized(rejectCandidate),
+  'project/retrust': serialized(retrust),
+  // 不带项目：主视图和 Agent 入口据此决定是否停用会请 AI 改项目文件的操作。
+  'files/status': filesStatus,
 };
+const NO_DIR = new Set(['files/status']);
 
 // 测试在同一进程里直接调用方法（好在操作途中替换目录），不接 stdin。
 if (process.env.PROJECT_BOARD_WORKER_LIBRARY === '1') module.exports = { METHODS };
@@ -1076,12 +1211,12 @@ function serveStdio() {
       return;
     }
     const dir = request.params?.dir;
-    if (typeof dir !== 'string' || !path.isAbsolute(dir)) {
+    if (!NO_DIR.has(request.method) && (typeof dir !== 'string' || !path.isAbsolute(dir))) {
       reply({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'dir must be an absolute path' } });
       return;
     }
     try {
-      reply({ jsonrpc: '2.0', id: request.id, result: await method(request.params) });
+      reply({ jsonrpc: '2.0', id: request.id, result: await method(request.params ?? {}) });
     } catch (err) {
       reply({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: err.message } });
     }

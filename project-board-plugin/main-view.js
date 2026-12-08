@@ -167,9 +167,29 @@ function toast(text) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { el.hidden = true; }, 5000);
 }
-function notice(text) {
-  $('notice').textContent = text;
-  $('notice').hidden = !text;
+// action：{ label, run }，在提示后面放一个按钮（例如「重新信任」）。
+function notice(text, action) {
+  const box = $('notice');
+  box.replaceChildren(text);
+  if (text && action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = action.label;
+    button.addEventListener('click', () => { button.disabled = true; action.run(); });
+    box.append(' ', button);
+  }
+  box.hidden = !text;
+}
+
+// 项目位置和信任记录对不上：只有用户在这里亲手点「重新信任」才重新记录。
+async function retrust(project) {
+  try {
+    const { trusted } = await call('retrust', { dir: project.id });
+    toast(fmt(S.retrusted, { p: trusted }));
+  } catch (err) {
+    toast(err.code === 'PLATFORM_UNSUPPORTED' ? S.platformUnsupported : fmt(S.failed, { m: err.message }));
+  }
+  if (current?.id === project.id) load();
 }
 
 function renderIntro() {
@@ -755,6 +775,9 @@ function render() {
     renderShare();
     renderGit();
   });
+  // 会请 AI 改项目文件的按钮（生成/更新介绍和文档、新建任务）：Windows 上或项目位置已变化时停用，电子脑也会拒绝。
+  const blocked = Boolean(snap.filesDisabled || snap.rootChanged);
+  for (const button of document.querySelectorAll('[data-ai], button.ai, #task-new')) button.disabled = blocked;
 }
 
 // ---------- 操作 ----------
@@ -774,8 +797,13 @@ async function load() {
     return;
   }
   snap = snapshot.value;
-  // 不能读写项目文件的平台（Windows）：资料部分为空，任务、端口、公开访问照常显示。
-  notice(snap.filesDisabled ? S.platformUnsupported : '');
+  // 不能读写项目文件的平台（Windows）、项目位置已变化：资料部分为空，任务、端口、公开访问照常显示。
+  if (snap.rootChanged) {
+    const project = current;
+    notice(fmt(S.rootChanged, { trusted: snap.rootChanged.trusted || '—', current: snap.rootChanged.current }), { label: S.retrust, run: () => retrust(project) });
+  } else {
+    notice(snap.filesDisabled ? S.platformUnsupported : '');
+  }
   render();
   loadShare(false).catch(() => {});
   // 当前项目的待办数和改动数直接用刚读到的资料，不再跑一遍 git
@@ -1013,7 +1041,7 @@ $('ask').addEventListener('close', async () => {
     sending.onSent?.();
     if (view === 'project' && current?.id === project.id) loadTasks();
   } catch (err) {
-    toast(S.sendErrors[err.code] || fmt(S.failed, { m: err.message }));
+    toast(S.sendErrors[err.code] || (err.code === 'PLATFORM_UNSUPPORTED' ? S.platformUnsupported : fmt(S.failed, { m: err.message })));
   }
 });
 
@@ -1441,8 +1469,9 @@ function projectCard(row) {
   if (row.done) badge(fmt(S.overview.done, { n: row.done }), 'done');
   if (row.tasks && !row.attention && !row.running && !row.done) badge(S.overview.quiet, 'muted');
   if (isPublic(row.project.id)) badge(S.share.badge, 'public');
-  if (row.summary?.candidates) badge(fmt(S.overview.candidates, { n: row.summary.candidates }), 'todos');
-  if (row.summary) badge(row.summary.openTodos ? fmt(S.overview.todos, { n: row.summary.openTodos }) : S.overview.noTodos, row.summary.openTodos ? 'todos' : 'muted');
+  if (row.summary?.rootChanged) badge(S.overview.rootChanged, 'attention');
+  else if (row.summary?.candidates) badge(fmt(S.overview.candidates, { n: row.summary.candidates }), 'todos');
+  if (row.summary && !row.summary.rootChanged) badge(row.summary.openTodos ? fmt(S.overview.todos, { n: row.summary.openTodos }) : S.overview.noTodos, row.summary.openTodos ? 'todos' : 'muted');
 
   const meta = document.createElement('small');
   meta.className = 'pc-meta';

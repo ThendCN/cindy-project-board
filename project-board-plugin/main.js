@@ -20,12 +20,23 @@ async function requireProject(dir) {
 async function node(method, params) {
   await requireProject(params.dir);
   const response = await cindy.node.request({ method, params, timeoutMs: 30000 });
-  // 工作进程拒绝读写项目外的位置、多链接文件、已停用的功能或不支持的平台时，消息以错误码加冒号开头，单独交出这个错误码。
+  // 工作进程拒绝读写项目外的位置、多链接文件、已停用的功能、不支持的平台或项目根和信任记录对不上时，
+  // 消息以错误码加冒号开头，单独交出这个错误码。
   if (!response.ok) {
-    const known = /^(OUTSIDE_PROJECT|HARD_LINKED|FEATURE_DISABLED|PLATFORM_UNSUPPORTED):\s*([\s\S]*)$/.exec(response.message || '');
+    const known = /^(OUTSIDE_PROJECT|HARD_LINKED|FEATURE_DISABLED|PLATFORM_UNSUPPORTED|ROOT_CHANGED):\s*([\s\S]*)$/.exec(response.message || '');
     throw known ? codeError(known[1], known[2]) : codeError('NODE_FAILED', response.message);
   }
   return response.result;
+}
+
+// 会请 AI 改项目文件的入口（派任务、发提示词、提取知识、把待办记为某任务在做）先过这里：
+// 不能读写项目文件的平台（Windows）报 PLATFORM_UNSUPPORTED；项目根和信任记录对不上报 ROOT_CHANGED。
+async function requireFiles(dir) {
+  if (dir) await requireProject(dir);
+  const response = await cindy.node.request({ method: 'files/status', params: dir ? { dir } : {}, timeoutMs: 30000 });
+  if (!response.ok) throw codeError('NODE_FAILED', response.message);
+  if (response.result.filesDisabled) throw codeError('PLATFORM_UNSUPPORTED');
+  if (response.result.rootChanged) throw codeError('ROOT_CHANGED');
 }
 
 // 公开访问：隧道在单独的 Node 进程里（node/tunnel.cjs）。它按需启动、空闲 120 秒被回收，
@@ -79,14 +90,20 @@ async function tasks({ dir }) {
 async function search({ query }) {
   const results = [];
   for (const { id, label } of await listProjects()) {
-    const { hits, more } = await node('project/search', { dir: id, query });
+    // 位置已变化、等用户重新信任的项目不搜，也不让它拖垮整次搜索。
+    const found = await node('project/search', { dir: id, query }).catch((err) => {
+      if (err.code === 'ROOT_CHANGED') return null;
+      throw err;
+    });
+    if (!found) continue;
+    const { hits, more } = found;
     if (hits.length) results.push({ project: { id, label }, hits, more });
   }
   return { results };
 }
 
 async function askAi({ dir, title, text, requestKey }) {
-  await requireProject(dir);
+  await requireFiles(dir);
   return cindy.targets.send({ target: { kind: 'project', id: dir }, requestKey, title, text });
 }
 
@@ -110,6 +127,12 @@ const OPS = {
   tasks,
   openTask: ({ taskId }) => cindy.observe.openTask({ taskId }),
   askAi,
+  // 「重新信任」：只有完整看板经这条页面内的通道调用，用户点了按钮才会发来；没有对应的 Agent 工具，AI 不能自己重新信任。
+  retrust: async ({ dir }) => {
+    const result = await node('project/retrust', { dir });
+    boardChanged();
+    return result;
+  },
   tunnelTools: () => tunnel('tunnel/tools'),
   tunnelList,
   tunnelStart,
@@ -405,7 +428,7 @@ const PAGE_TOOLS = {
   },
   // 待办发到输入框后：记为这条任务在做
   async board_panel_take_todo({ callId, args }) {
-    await requireProject(args.project);
+    await requireFiles(args.project);
     await linkTodos(args.project, [args.text], args.taskId);
     sendResult(callId, { linked: true });
   },
@@ -556,6 +579,7 @@ async function extractKnowledge(args) {
   if (typeof sessionId !== 'string' || !sessionId) throw codeError('NO_TASK');
   if (typeof cindy.targets?.send !== 'function') throw codeError('HOST_TOO_OLD');
   const { project } = await projectForDir(callDir(args)).catch(() => ({ project: null }));
+  await requireFiles(project?.id);
   const P = pickFrom(EXTRACT_PROMPTS, uiLocale);
   const text = P.text.replace('{project}', project ? P.known.replace('{dir}', project.id) : P.unknown);
   const receipt = await cindy.targets.send({ target: { kind: 'task', id: sessionId }, requestKey: `extract-${sessionId}-${Date.now()}`, text });
@@ -571,7 +595,8 @@ async function panelSnapshot(args) {
   const dir = where.project.id;
   // 逐个请求：单插件的在途 Node 请求有上限。
   const board = await node('project/panel', { dir });
-  const gitInfo = workdir ? await cindy.node.request({ method: 'workdir/git-root', params: { dir: workdir }, timeoutMs: 5000 }).catch(() => null) : null;
+  // 项目位置已变化、等用户重新信任时不在里面跑 git。
+  const gitInfo = workdir && !board.rootChanged ? await cindy.node.request({ method: 'workdir/git-root', params: { dir: workdir }, timeoutMs: 5000 }).catch(() => null) : null;
   const ports = await tunnelList().then((state) => state.ports[dir] || []).catch(() => []);
   let taskList = [];
   let tasksError = null;
@@ -674,6 +699,7 @@ function pruneTodoTasks(dir, openTexts) {
 
 async function panelToggleTodo({ project, line, text, done }) {
   await listProjects();
+  await requireFiles(project);
   const result = await node('project/update-todo', { dir: project, line, text, change: { done: done === true } });
   if (result.ok === false) throw codeError('CHANGED');
   boardChanged();
@@ -701,7 +727,7 @@ const DISPATCH_PROMPTS = {
 async function dispatchTodo({ project, text }) {
   if (typeof text !== 'string' || !text.trim()) throw codeError('INVALID_TODO');
   if (typeof cindy.targets?.send !== 'function') throw codeError('HOST_TOO_OLD');
-  await requireProject(project);
+  await requireFiles(project);
   const P = pickFrom(DISPATCH_PROMPTS, uiLocale);
   const { root } = await node('workdir/git-root', { dir: project });
   const prompt = P.todo.replace('{t}', text);
@@ -785,11 +811,13 @@ const TOOL_ERRORS = {
   OUTSIDE_PROJECT: 'The file or one of its folders is a symbolic link that points outside the project, so nothing was read or changed. Tell the user which link to fix; do not work around it.',
   HARD_LINKED: 'The file has more than one hard link, so it may also exist outside the project. Nothing was read or changed. Tell the user; do not work around it.',
   PLATFORM_UNSUPPORTED: 'Project Board cannot read or change project files on Windows, because it cannot keep file access inside the project folder there. Nothing was read or changed. Tell the user.',
+  ROOT_CHANGED: 'The project folder is no longer the one the user trusted (it was moved, replaced or redirected). Nothing was read or changed. Ask the user to open Project Board and click Re-trust on this project if the new location is right; you cannot re-trust it yourself.',
 };
 
-// 写入前重读项目列表：项目刚从 Cindy 移除时不能再写。
+// 写入前重读项目列表：项目刚从 Cindy 移除时不能再写。Windows 上、项目根对不上时先在这里拒绝（工作进程也会拒绝）。
 async function write(method, project, params) {
   await listProjects();
+  await requireFiles(project);
   const result = await node(method, { dir: project, ...params });
   if (result.ok === false) throw codeError('ITEM_NOT_FOUND');
   boardChanged();

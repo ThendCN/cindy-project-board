@@ -16,6 +16,8 @@ const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'ut
 
 let child;
 let tunnelChild; // node/tunnel.cjs：端口登记在它那里
+let winChild; // 模拟 Windows 的工作进程（process.platform 为 win32）
+let onWindows = false; // 设了就把工作进程的请求发给 winChild
 let stateDir;
 let nextId = 1;
 let registered = []; // 假宿主里已登记的项目
@@ -72,16 +74,19 @@ const cindy = {
     request: ({ entry, method, params }) => new Promise((resolve) => {
       const id = nextId++;
       waiting.set(id, (msg) => resolve(msg.error ? { ok: false, message: msg.error.message } : { ok: true, result: msg.result }));
-      (entry === 'node/tunnel.cjs' ? tunnelChild : child).stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      (entry === 'node/tunnel.cjs' ? tunnelChild : onWindows ? winChild : child).stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     }),
   },
 };
 
 before(() => {
-  child = spawn(process.execPath, [path.join(PLUGIN, manifest.node.entry)], { stdio: ['pipe', 'pipe', 'inherit'] });
   stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-board-tools-state-'));
+  child = spawn(process.execPath, [path.join(PLUGIN, manifest.node.entry)], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, PROJECT_BOARD_STATE_DIR: stateDir } });
   tunnelChild = spawn(process.execPath, [path.join(PLUGIN, 'node', 'tunnel.cjs')], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, PROJECT_BOARD_STATE_DIR: stateDir } });
-  for (const proc of [child, tunnelChild]) {
+  const preload = path.join(stateDir, 'as-win32.cjs');
+  fs.writeFileSync(preload, "Object.defineProperty(process, 'platform', { value: 'win32' });\n");
+  winChild = spawn(process.execPath, ['--require', preload, path.join(PLUGIN, manifest.node.entry)], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, PROJECT_BOARD_STATE_DIR: stateDir } });
+  for (const proc of [child, tunnelChild, winChild]) {
     readline.createInterface({ input: proc.stdout }).on('line', (line) => {
       const msg = JSON.parse(line);
       if (msg.id === undefined) return; // 工作进程的通知
@@ -94,6 +99,7 @@ before(() => {
 after(() => {
   child.kill();
   tunnelChild.kill();
+  winChild.kill();
 });
 
 /** 模拟一次 Agent 工具调用，返回 main.js 交的卷。 */
@@ -574,4 +580,103 @@ test('工具栏按钮的标题按任务发布：所在项目还没人在做的�
   quick = uiUpdates.filter((u) => u.id === 'composer-quick');
   assert.equal(quick.find((u) => u.target?.sessionId === 's1').title, 'To-dos 1');
   delete taskFixtures[dir];
+});
+
+// ---------- 项目根变了：Agent 工具和会请 AI 改文件的入口都拒绝；只有完整看板能重新信任 ----------
+
+test('项目根和信任记录对不上：Agent 工具交 ROOT_CHANGED，派任务、提取知识都拒绝，搜索跳过它；完整看板重新信任后恢复，AI 没有重新信任的工具', async () => {
+  registered = [];
+  const base = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'project-board-tools-trust-')));
+  const dir = path.join(base, 'proj');
+  await fsp.mkdir(path.join(dir, '.cindy'), { recursive: true });
+  await fsp.writeFile(path.join(dir, '.cindy/todos.md'), '- [ ] 甲\n');
+  registered.push({ id: dir, label: '看板' });
+  assert.equal((await tool('add_todo', { project: dir, text: '乙' })).ok, true); // 第一次读写：记下信任
+  await fsp.rename(dir, `${dir}.old`);
+  await fsp.mkdir(path.join(dir, '.cindy'), { recursive: true });
+  await fsp.writeFile(path.join(dir, '.cindy/todos.md'), '- [ ] 替身\n');
+  const sentBefore = sent.length;
+
+  for (const [name, args] of [
+    ['add_todo', { project: dir, text: '丙' }],
+    ['add_note', { project: dir, text: '丙' }],
+    ['remove_item', { project: dir, item: { kind: 'todo', text: '替身' } }],
+    ['propose_knowledge', { project: dir, kind: 'term', file: 'terms.md', text: '丙', evidence: 'x' }],
+  ]) {
+    const res = await tool(name, args);
+    assert.equal(res.errorCode, 'ROOT_CHANGED', name);
+    assert.match(res.message, /Re-trust/);
+  }
+  for (const [name, args] of [
+    ['board_panel_dispatch_todo', { project: dir, text: '替身' }],
+    ['board_panel_take_todo', { project: dir, text: '替身', taskId: 's1' }],
+    ['board_panel_toggle_todo', { project: dir, line: 0, text: '替身', done: true }],
+    ['board_extract_knowledge', { cindy_ui: { sessionId: 'task-1' }, session_context: { workdir: dir, workdir_is_local: true } }],
+  ]) {
+    assert.equal((await pageError(name, args)).content[0].text, 'ROOT_CHANGED', name);
+  }
+  assert.equal((await op('askAi', { dir, title: 't', text: 'x', requestKey: 'k1' })).code, 'ROOT_CHANGED');
+  assert.equal(sent.length, sentBefore, '没有给 AI 发出任何消息');
+  assert.deepEqual((await page('board_panel_snapshot', { workingDir: dir })).rootChanged, { trusted: dir, current: dir });
+  assert.deepEqual((await op('search', { query: '替身' })).data, { results: [] });
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 替身\n');
+  assert.equal(await read(`${dir}.old`, '.cindy/todos.md'), '- [ ] 甲\n- [ ] 乙\n');
+
+  // AI 没有重新信任的工具；只有完整看板经页面通道发 retrust
+  assert.equal(manifest.tools.some((t) => /trust/i.test(t.name)), false);
+  assert.equal((await tool('retrust', { project: dir })).ok, false);
+  assert.deepEqual((await op('retrust', { dir })).data, { trusted: dir });
+  assert.equal((await tool('add_todo', { project: dir, text: '丙' })).ok, true);
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 替身\n- [ ] 丙\n');
+});
+
+// ---------- Windows：会请 AI 改项目文件的入口全部拒绝，端口照常 ----------
+
+test('模拟 Windows：Agent 工具、记一条、派任务、发到输入框后的记录、勾选、提取知识、看板发提示词、重新信任都返回 PLATFORM_UNSUPPORTED，不发消息、不改文件；端口照常', async () => {
+  registered = [];
+  const dir = await project('看板', { '.cindy/todos.md': '- [ ] 甲\n', '.cindy/project.md': '介绍\n' });
+  const sentBefore = sent.length;
+  onWindows = true;
+  try {
+    for (const [name, args] of [
+      ['add_todo', { project: dir, text: '乙' }],
+      ['add_note', { project: dir, text: '乙' }],
+      ['remove_item', { project: dir, item: { kind: 'todo', text: '甲' } }],
+      ['propose_knowledge', { project: dir, kind: 'term', file: 'terms.md', text: '乙', evidence: 'x' }],
+    ]) {
+      const res = await tool(name, args);
+      assert.equal(res.errorCode, 'PLATFORM_UNSUPPORTED', name);
+    }
+    for (const [name, args] of [
+      ['board_capture', { project: dir, kind: 'todo', text: '乙' }],
+      ['board_capture', { project: dir, kind: 'note', text: '乙' }],
+      ['board_panel_dispatch_todo', { project: dir, text: '甲' }],
+      ['board_panel_take_todo', { project: dir, text: '甲', taskId: 's1' }],
+      ['board_panel_toggle_todo', { project: dir, line: 0, text: '甲', done: true }],
+      ['board_extract_knowledge', { cindy_ui: { sessionId: 'task-1' }, session_context: { workdir: dir, workdir_is_local: true } }],
+      ['board_extract_knowledge', { cindy_ui: { sessionId: 'task-1' } }],
+    ]) {
+      assert.equal((await pageError(name, args)).content[0].text, 'PLATFORM_UNSUPPORTED', name);
+    }
+    for (const [name, args] of [
+      ['askAi', { dir, title: 't', text: '生成介绍', requestKey: 'k2' }],
+      ['retrust', { dir }],
+      ['addTodo', { dir, text: '乙' }],
+      ['writeDoc', { dir, id: 'intro', content: 'x', expected: '介绍\n' }],
+    ]) {
+      assert.equal((await op(name, args)).code, 'PLATFORM_UNSUPPORTED', name);
+    }
+    assert.equal(sent.length, sentBefore, '没有给 AI 发出任何消息');
+    const panel = await page('board_panel_snapshot', { workingDir: dir });
+    assert.equal(panel.filesDisabled, 'PLATFORM_UNSUPPORTED');
+    assert.deepEqual(panel.todos, []);
+    assert.deepEqual(await page('board_complete', { query: '', session_context: { workdir: dir, workdir_is_local: true } }), { items: [] });
+    assert.deepEqual((await tool('list_projects', {})).result.projects, [{ id: dir, name: '看板', intro: null }]);
+    assert.equal((await tool('allocate_port', { project: dir, name: 'web' })).ok, true);
+  } finally {
+    onWindows = false;
+  }
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 甲\n');
+  assert.equal(await read(dir, '.cindy/project.md'), '介绍\n');
+  assert.deepEqual(await fsp.readdir(path.join(dir, '.cindy')), ['project.md', 'todos.md']);
 });
