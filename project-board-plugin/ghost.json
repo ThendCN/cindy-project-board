@@ -5,8 +5,8 @@
   "name": "Project Board",
   "description": "See each project's tasks by status, introduction, to-dos, AGENTS.md and other docs plus Git status in one page, plus an overview of all projects. Docs live in the project's .cindy folder, are committed with git, and can be edited directly or generated and updated by AI.",
   "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
-  "version": "0.10.0",
-  "releaseNotes": "Compared with the listed 0.9.0: New Tasks section in the left sidebar shows tasks across all projects that need you, failed, are running or just finished. Its header shows the counts even while collapsed, for example \"2 need you · 3 running\". Expand it to see the tasks and click one to open it; the list refreshes on its own while it is open. Pick one of three styles: Counts (a row of count chips, click one to list those tasks), By status (grouped by status, up to 5 per group, expandable) or By project (one row per project with its counts, click to see its tasks). Switch with the small menu at the top right of the section or with Sidebar style in Cindy's plugin settings; the default is By status. This replaces the experimental sidebar status strip, and Cindy 0.1.136 or later is required. Updating asks you to approve the new sidebar section, its page and the style setting; no new data permissions are added.",
+  "version": "0.11.5",
+  "releaseNotes": "Reading and writing project files now refuses symbolic links that point outside the project.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "locales": {
