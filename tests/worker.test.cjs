@@ -662,6 +662,27 @@ test('撤销 worktree：干净的连分支一起删；有改动的拒绝，不�
   await assert.rejects(call('project/remove-worktree', { dir, name: '../../a.txt' }), /invalid worktree name/);
 });
 
+test('.cindy-worktrees 是指向项目外的软链接时，建和撤 worktree 都报 OUTSIDE_PROJECT，不交给 git，项目外不变', async () => {
+  const outside = await project({ 'keep.txt': '外面的\n' });
+  const dir = await repo();
+  await fs.symlink(outside, path.join(dir, '.cindy-worktrees'));
+  assert.match((await rpc('project/create-worktree', { dir })).error.message, /^OUTSIDE_PROJECT: /);
+  assert.equal(gitIn(dir, 'branch', '--list', 'cindy/*'), '');
+  await fs.mkdir(path.join(outside, 'todo-0123abcd'));
+  assert.match((await rpc('project/remove-worktree', { dir, name: 'todo-0123abcd' })).error.message, /^OUTSIDE_PROJECT: /);
+  assert.deepEqual((await fs.readdir(outside)).sort(), ['keep.txt', 'todo-0123abcd']);
+});
+
+test('.cindy-worktrees 是指向项目内的软链接时照常建和撤 worktree', async () => {
+  const dir = await repo();
+  await fs.mkdir(path.join(dir, 'wt'));
+  await fs.symlink('wt', path.join(dir, '.cindy-worktrees'));
+  const made = await call('project/create-worktree', { dir });
+  assert.equal(path.dirname(made.path), path.join(await fs.realpath(dir), 'wt'));
+  await call('project/remove-worktree', { dir, name: made.name });
+  await assert.rejects(fs.stat(made.path));
+});
+
 test('全文搜索：不区分大小写、多个词都要出现，覆盖待办、资料和知识库 Markdown 文档', async () => {
   const dir = await project({
     '.cindy/todos.md': '# 待办\n\n## 工程\n- [ ] 支持 Search 搜索框\n- [x] search 结果跳转\n- [ ] 无关的待办\n',
