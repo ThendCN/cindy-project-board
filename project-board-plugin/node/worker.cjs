@@ -193,7 +193,7 @@ function gitOrThrow(dir, args) {
   });
 }
 
-// 和宿主一样写进 .git/info/exclude，不改项目的 .gitignore。写不进去只影响 git status 干不干净，不算失败。
+// 和宿主一样写进 .git/info/exclude，不改项目的 .gitignore。写不进去（包括它在仓库目录外，比如项目本身是 worktree）只影响 git status 干不干净，不算失败。
 async function excludeWorktreesDir(root) {
   if ((await git(root, ['check-ignore', '-q', `${WORKTREES_DIR}/`])) !== null) return;
   const file = await projectPath(root, await git(root, ['rev-parse', '--git-path', 'info/exclude']));
