@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 process.env.PROJECT_BOARD_WORKER_LIBRARY = '1';
+process.env.PROJECT_BOARD_STATE_DIR = fssync.mkdtempSync(path.join(os.tmpdir(), 'project-board-race-state-'));
 const { METHODS } = require(path.join(__dirname, '..', 'project-board-plugin', 'node', 'worker.cjs'));
 const call = (method, params) => METHODS[method](params);
 

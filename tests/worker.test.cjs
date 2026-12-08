@@ -13,11 +13,14 @@ const readline = require('node:readline');
 const WORKER = path.join(__dirname, '..', 'project-board-plugin', 'node', 'worker.cjs');
 
 let child;
+let stateDir; // 工作进程的本机配置目录（信任记录在这里）
 let nextId = 1;
 const waiting = new Map();
 
 before(() => {
-  child = spawn(process.execPath, [WORKER], { stdio: ['pipe', 'pipe', 'inherit'] });
+  // 信任记录写进临时目录，不碰本机真实的配置目录。
+  stateDir = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'project-board-worker-state-'));
+  child = spawn(process.execPath, [WORKER], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, PROJECT_BOARD_STATE_DIR: stateDir } });
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     const msg = JSON.parse(line);
     waiting.get(msg.id)?.(msg);
@@ -808,4 +811,113 @@ test('写：目标是目录或命名管道时拒绝，不等待、不改动', { 
   execFileSync('mkfifo', [path.join(fifo, '.cindy/todos.md')]);
   assert.ok((await rpc('project/add-todo', { dir: fifo, text: '乙' })).error);
   assert.ok((await fs.lstat(path.join(fifo, '.cindy/todos.md'))).isFIFO());
+});
+
+// ---------- 信任的项目根：第一次读写时记下真实路径和 dev/ino，之后对不上就失败，用户重新信任后恢复 ----------
+
+/** 在一个父目录里建登记目录 proj，返回 { base, dir }。 */
+async function trustedProject(files) {
+  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'project-board-trust-')));
+  const dir = path.join(base, 'proj');
+  for (const [rel, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
+    await fs.writeFile(path.join(dir, rel), content);
+  }
+  return { base, dir };
+}
+
+const TRUST_FILES = { '.cindy/todos.md': '- [ ] 甲\n', [`${KNOWLEDGE}/a.md`]: '# 甲\n', [`${KNOWLEDGE}/b.png`]: '里面的 png' };
+const SWAPS = {
+  // 登记路径被换成指向别处的软链接
+  async symlink({ base, dir }) {
+    await fs.rename(dir, `${dir}.old`);
+    await fs.mkdir(path.join(base, 'other/.cindy'), { recursive: true });
+    await fs.writeFile(path.join(base, 'other/.cindy/todos.md'), '- [ ] 外面\n');
+    await fs.symlink(path.join(base, 'other'), dir);
+    return path.join(base, 'other');
+  },
+  // 项目目录被换成另一个同名目录
+  async sameName({ dir }) {
+    await fs.rename(dir, `${dir}.old`);
+    await fs.mkdir(path.join(dir, '.cindy'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.cindy/todos.md'), '- [ ] 替身\n');
+    return dir;
+  },
+  // 项目被挪走后在原位重建（内容一样，是另一个目录）
+  async rebuilt({ base, dir }) {
+    await fs.rename(dir, path.join(base, 'moved'));
+    await fs.cp(path.join(base, 'moved'), dir, { recursive: true });
+    return dir;
+  },
+};
+
+for (const [name, swap] of Object.entries(SWAPS)) {
+  test(`信任：${name}——项目根和信任记录对不上时读、写、列目录、预览、搜索、导出都失败（ROOT_CHANGED），用户重新信任后恢复`, async () => {
+    const where = await trustedProject(TRUST_FILES);
+    const { dir } = where;
+    assert.deepEqual((await call('project/snapshot', { dir })).todos.map((t) => t.text), ['甲']); // 第一次读写：记下信任
+    const current = await swap(where);
+    const before = await fs.readFile(path.join(current, '.cindy/todos.md'), 'utf8');
+
+    const snap = await call('project/snapshot', { dir });
+    assert.deepEqual(snap.rootChanged, { trusted: dir, current });
+    assert.deepEqual([snap.todos, snap.knowledge, snap.docs.todos, snap.git], [[], [], null, null]);
+    assert.deepEqual(await call('project/brief', { dir }), { intro: null, rootChanged: { trusted: dir, current } });
+    assert.equal((await call('project/summary', { dir })).rootChanged.current, current);
+    assert.deepEqual((await call('project/panel', { dir })).todos, []);
+    for (const [method, params] of [
+      ['project/add-todo', { text: '乙' }],
+      ['project/update-todo', { line: 0, text: '甲', change: { done: true } }],
+      ['project/add-note', { text: '乙' }],
+      ['project/propose-knowledge', ARCH],
+      ['project/read-knowledge', { name: 'a.md' }],
+      ['project/file-url', { name: 'b.png' }],
+      ['project/search', { query: '甲' }],
+      ['project/export', { intro: true }],
+    ]) {
+      assert.match((await rpc(method, { dir, ...params })).error?.message ?? '', /^ROOT_CHANGED: /, method);
+    }
+    assert.equal(await fs.readFile(path.join(current, '.cindy/todos.md'), 'utf8'), before, '新位置的文件不动');
+
+    // 用户在看板里点「重新信任」：以后按新位置读写
+    assert.deepEqual(await call('project/retrust', { dir }), { trusted: current });
+    assert.equal((await call('project/snapshot', { dir })).rootChanged, undefined);
+    await call('project/add-todo', { dir, text: '乙' });
+    assert.equal(await fs.readFile(path.join(current, '.cindy/todos.md'), 'utf8'), `${before}- [ ] 乙\n`);
+  });
+}
+
+test('信任记录存在插件自己的配置目录，不写进项目；没有记录的登记目录第一次读写时记下', async () => {
+  const { dir } = await trustedProject({ '.cindy/todos.md': '- [ ] 甲\n' });
+  await call('project/summary', { dir });
+  const stat = await fs.stat(dir);
+  const record = JSON.parse(await fs.readFile(path.join(stateDir, 'trusted-roots.json'), 'utf8'))[dir];
+  assert.deepEqual({ ...record, trustedAt: undefined }, { real: dir, dev: String(stat.dev), ino: String(stat.ino), trustedAt: undefined });
+  assert.deepEqual(await fs.readdir(dir), ['.cindy']);
+  assert.deepEqual(await fs.readdir(path.join(dir, '.cindy')), ['todos.md']);
+});
+
+test('预览地址绑定发出时信任的项目根：项目被替换后取不到；重新信任之后旧地址仍取不到，新地址可以', async () => {
+  const where = await trustedProject(TRUST_FILES);
+  const { dir } = where;
+  const { url } = await call('project/file-url', { dir, name: 'b.png' });
+  assert.equal((await fetchLocal(url.replace(/view$/, 'raw'))).body, '里面的 png');
+  await fs.rename(dir, `${dir}.old`);
+  await fs.mkdir(path.join(dir, KNOWLEDGE), { recursive: true });
+  await fs.writeFile(path.join(dir, KNOWLEDGE, 'b.png'), '替身的 png');
+  assert.equal((await fetchLocal(url.replace(/view$/, 'raw'))).status, 404);
+  await call('project/retrust', { dir });
+  assert.equal((await fetchLocal(url.replace(/view$/, 'raw'))).status, 404);
+  const fresh = await call('project/file-url', { dir, name: 'b.png' });
+  assert.equal((await fetchLocal(fresh.url.replace(/view$/, 'raw'))).body, '替身的 png');
+});
+
+// 放在最后：会把信任记录文件换成读不懂的内容。
+test('信任记录读不懂时不自动重建：所有项目按对不上处理，用户重新信任后恢复', async () => {
+  const { dir } = await trustedProject({ '.cindy/todos.md': '- [ ] 甲\n' });
+  await fs.writeFile(path.join(stateDir, 'trusted-roots.json'), '{ 坏掉');
+  assert.deepEqual((await call('project/snapshot', { dir })).rootChanged, { trusted: null, current: dir });
+  assert.match((await rpc('project/add-todo', { dir, text: '乙' })).error.message, /^ROOT_CHANGED: /);
+  await call('project/retrust', { dir });
+  assert.deepEqual((await call('project/snapshot', { dir })).todos.map((t) => t.text), ['甲']);
 });
