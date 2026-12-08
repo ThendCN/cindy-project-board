@@ -149,12 +149,115 @@ test('读：逐级进目录的途中把 .cindy 换成外链，读不到项目外
   assert.equal(process.cwd(), START);
 });
 
-test('列资料库：进目录之后、读目录之前把资料库目录换成外链，清单只有核对过的目录里的文件', async () => {
+test('列资料库：进目录之后、读目录之前把资料库目录换成外链，读完发现目录已不在原位，整份清单丢掉，不列出任何文件', async () => {
   const outside = await outsideDir();
   const dir = await project({ [`${KNOWLEDGE}/keep.md`]: '# 留着\n' });
   const done = hookOnce(fssync, 'readdirSync', () => true, () => swapToOutside(dir, KNOWLEDGE, outside));
   const snap = await call('project/snapshot', { dir });
   assert.ok(done(), 'hook should fire');
-  assert.deepEqual(snap.knowledge.map((f) => f.name), ['keep.md']);
+  assert.deepEqual(snap.knowledge, []);
   assert.equal(process.cwd(), START);
+});
+
+// ---------- 项目目录本身在操作途中被替换或挪走 ----------
+// 每次操作开头记下项目目录的真实路径和 dev/ino，之后每一步都对照；对不上就失败，不重新解析、不回退。
+
+test('项目目录在核对之后、进入之前被换成同名的新目录：拒绝，新旧两份都不改', async () => {
+  const dir = await fs.realpath(await project({ '.cindy/todos.md': '- [ ] 甲\n' }));
+  const done = hookOnce(process, 'chdir', (to) => to === dir, () => {
+    fssync.renameSync(dir, `${dir}.moved`);
+    fssync.mkdirSync(path.join(dir, '.cindy'), { recursive: true });
+    fssync.writeFileSync(path.join(dir, '.cindy/todos.md'), '- [ ] 替身\n');
+  });
+  await rejectsOutside(call('project/add-todo', { dir, text: '乙' }));
+  assert.ok(done(), 'hook should fire');
+  assert.equal(await fs.readFile(path.join(dir, '.cindy/todos.md'), 'utf8'), '- [ ] 替身\n');
+  assert.equal(await fs.readFile(path.join(`${dir}.moved`, '.cindy/todos.md'), 'utf8'), '- [ ] 甲\n');
+});
+
+test('项目目录在逐级进入的途中被挪走：读和写都拒绝，原文件不改', async () => {
+  // 写：第二次进 .cindy 是写入阶段
+  const dir = await fs.realpath(await project({ '.cindy/todos.md': '- [ ] 甲\n' }));
+  let entered = 0;
+  let done = hookOnce(process, 'chdir', (to) => to === '.cindy' && ++entered === 2, () => fssync.renameSync(dir, `${dir}.moved`));
+  await rejectsOutside(call('project/add-todo', { dir, text: '乙' }));
+  assert.ok(done(), 'write hook should fire');
+  assert.equal(await fs.readFile(path.join(`${dir}.moved`, '.cindy/todos.md'), 'utf8'), '- [ ] 甲\n');
+
+  // 读：挪走后读不到，按不存在处理
+  const dir2 = await fs.realpath(await project({ '.cindy/project.md': '里面的介绍\n' }));
+  done = hookOnce(process, 'chdir', (to) => to === '.cindy', () => fssync.renameSync(dir2, `${dir2}.moved`));
+  assert.deepEqual(await call('project/brief', { dir: dir2 }), { intro: null });
+  assert.ok(done(), 'read hook should fire');
+  assert.equal(process.cwd(), START);
+});
+
+test('项目目录在读完文件之后被挪走：这次读到的内容丢掉', async () => {
+  const dir = await fs.realpath(await project({ '.cindy/project.md': '里面的介绍\n' }));
+  const done = hookOnce(fssync, 'readSync', () => true, () => fssync.renameSync(dir, `${dir}.moved`));
+  assert.deepEqual(await call('project/brief', { dir }), { intro: null });
+  assert.ok(done(), 'hook should fire');
+  assert.equal(process.cwd(), START);
+});
+
+// ---------- 平台：只在 Linux 和 macOS 上读写项目文件 ----------
+
+async function asPlatform(platform, fn) {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...original, value: platform });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(process, 'platform', original);
+  }
+}
+
+test('Windows：项目文件的读、写、预览、导出、搜索一律返回 PLATFORM_UNSUPPORTED，不建任何文件；看板照常显示空资料', async () => {
+  const dir = await project({ '.cindy/todos.md': '- [ ] 甲\n', '.cindy/project.md': '介绍\n', [`${KNOWLEDGE}/a.md`]: '# 甲\n', [`${KNOWLEDGE}/b.png`]: 'png' });
+  const before = await tree(dir);
+  await asPlatform('win32', async () => {
+    const snap = await call('project/snapshot', { dir });
+    assert.equal(snap.filesDisabled, 'PLATFORM_UNSUPPORTED');
+    assert.deepEqual([snap.docs.todos, snap.docs.intro, snap.todos, snap.knowledge, snap.notes], [null, null, [], [], []]);
+    assert.equal((await call('project/summary', { dir })).filesDisabled, 'PLATFORM_UNSUPPORTED');
+    assert.deepEqual(await call('project/brief', { dir }), { intro: null, filesDisabled: 'PLATFORM_UNSUPPORTED' });
+    assert.equal((await call('project/panel', { dir })).filesDisabled, 'PLATFORM_UNSUPPORTED');
+    assert.equal((await call('project/references', { dir })).filesDisabled, 'PLATFORM_UNSUPPORTED');
+    for (const [method, params] of [
+      ['project/add-todo', { text: '乙' }],
+      ['project/update-todo', { line: 0, text: '甲', change: { done: true } }],
+      ['project/add-note', { text: '乙' }],
+      ['project/write-doc', { id: 'intro', content: 'x', expected: '介绍\n' }],
+      ['project/read-knowledge', { name: 'a.md' }],
+      ['project/file-url', { name: 'b.png' }],
+      ['project/export', { intro: true }],
+      ['project/search', { query: '甲' }],
+    ]) {
+      await assert.rejects(call(method, { dir, ...params }), (err) => /^PLATFORM_UNSUPPORTED: /.test(err.message), method);
+    }
+  });
+  assert.deepEqual(await tree(dir), before);
+  assert.equal(process.cwd(), START);
+});
+
+test('macOS（没有 /proc）：照常读写，靠打开后重查当前目录和 dev/ino', async () => {
+  const dir = await project({ '.cindy/todos.md': '- [ ] 甲\n' });
+  await asPlatform('darwin', async () => {
+    await call('project/add-todo', { dir, text: '乙' });
+    assert.deepEqual((await call('project/snapshot', { dir })).todos.map((t) => t.text), ['甲', '乙']);
+  });
+  assert.equal(await fs.readFile(path.join(dir, '.cindy/todos.md'), 'utf8'), '- [ ] 甲\n- [ ] 乙\n');
+});
+
+test('macOS（没有 /proc）：核对过目录之后、打开文件之前把 .cindy 换成外链，同样拒绝写入', async () => {
+  const outside = await outsideDir();
+  const before = await tree(outside);
+  const dir = await project({ '.cindy/todos.md': '- [ ] 甲\n' });
+  await asPlatform('darwin', async () => {
+    const done = hookOnce(fssync, 'openSync', (name, flags) => name === 'todos.md' && (flags & fssync.constants.O_WRONLY), () => swapToOutside(dir, '.cindy', outside));
+    await rejectsOutside(call('project/add-todo', { dir, text: '乙' }));
+    assert.ok(done(), 'hook should fire');
+  });
+  assert.deepEqual(await tree(outside), before);
+  assert.equal(await fs.readFile(path.join(dir, '.cindy.moved/todos.md'), 'utf8'), '- [ ] 甲\n');
 });

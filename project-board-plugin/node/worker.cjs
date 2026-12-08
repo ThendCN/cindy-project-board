@@ -62,18 +62,47 @@ function reply(message) {
 // 然后只用单级文件名打开、建目录、读目录。cwd 指向目录本身（inode）而不是路径：核对之后路径上的目录被改名、被换成软链接，
 // 后面的操作仍落在核对过的那个目录里，效果等同 openat 一类按目录句柄的调用。
 // 整段是同步的，中间不会插进别的 JS 改 cwd；做完切回启动时的目录。fn 必须是同步函数。
-// 打开时不跟随软链接；不等命名管道（Windows 没有这两个选项，为 0）。
+// 每次操作开始时记下项目根目录的身份（真实路径和 dev/ino），每一步都和它比对，对不上就失败，不重新解析、不回退。
+// 打开时不跟随软链接（O_NOFOLLOW），不等命名管道（O_NONBLOCK）。
+//
+// 只在 Linux 和 macOS 上读写项目文件：两者都有 O_NOFOLLOW，chdir 进去后 getcwd 返回内核按目录本身给出的真实路径，
+// 逐级核对才有意义。Linux 另外用 /proc/self/fd 核对打开的文件在哪；macOS 没有 /proc，靠打开后再核对一次 cwd
+// 和名字的 dev/ino 发现同样的替换（见测试里模拟 macOS 的几条）。
+// Windows 没有 O_NOFOLLOW，当前目录按路径字符串记录，做不到上面的隔离，项目文件的读、写、预览一律停用。
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const NONBLOCK = constants.O_NONBLOCK ?? 0;
 const READ_FLAGS = constants.O_RDONLY | NONBLOCK | NOFOLLOW;
 const WRITE_FLAGS = constants.O_WRONLY | NONBLOCK | NOFOLLOW;
 const CREATE_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW;
 const OUTSIDE_PROJECT = 'OUTSIDE_PROJECT';
+const HARD_LINKED = 'HARD_LINKED';
+const PLATFORM_UNSUPPORTED = 'PLATFORM_UNSUPPORTED';
 const MAX_LINK_HOPS = 40;
 const START_DIR = process.cwd();
 
 function outsideProject(rel) {
   return Object.assign(new Error(`${OUTSIDE_PROJECT}: ${rel} points outside the project`), { code: OUTSIDE_PROJECT });
+}
+
+function rootChanged(rel) {
+  return Object.assign(new Error(`${OUTSIDE_PROJECT}: the project folder changed while ${rel} was being accessed`), { code: OUTSIDE_PROJECT });
+}
+
+// 有别的硬链接时，同一份内容可能也在项目外的某个名字下：读和写都拒绝，看板里当作不存在。
+function hardLinked(rel) {
+  return Object.assign(new Error(`${HARD_LINKED}: ${rel} has more than one hard link`), { code: HARD_LINKED });
+}
+
+/** 读写项目文件的前提见上：只在 Linux 和 macOS 上，并且有 O_NOFOLLOW。每次调用时判断（测试会模拟别的平台）。 */
+function filesSupported() {
+  return (process.platform === 'linux' || process.platform === 'darwin') && Boolean(constants.O_NOFOLLOW);
+}
+
+/** 项目里的相对路径：不能为空、不能是绝对路径、不能含「..」。 */
+function checkRel(rel) {
+  if (typeof rel !== 'string' || !rel || path.isAbsolute(rel) || path.win32.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) {
+    throw Object.assign(new Error(`invalid project path: ${rel}`), { code: 'INVALID_PATH' });
+  }
 }
 
 function notRegular(rel) {
@@ -82,12 +111,11 @@ function notRegular(rel) {
 
 /**
  * 项目里 rel 预期的真实绝对路径，只用来算出该进哪个目录、核对 cwd 时和谁比，不直接拿它读写：
- * 项目目录取 realpath；目标已存在就对目标取 realpath，还不存在就对最近一级已存在的上级目录取 realpath 再接上其余部分；
- * 悬空的软链接按它指向的位置算。结果用 path.relative 判断，落在项目目录外就报 OUTSIDE_PROJECT。
+ * root 是本次操作记下的项目根目录真实路径；目标已存在就对目标取 realpath，还不存在就对最近一级已存在的上级目录取 realpath
+ * 再接上其余部分；悬空的软链接按它指向的位置算。结果用 path.relative 判断，落在 root 外就报 OUTSIDE_PROJECT。
  * 指向项目内的软链接照常放行，返回它指向的真实路径。
  */
-async function projectPath(dir, rel) {
-  const root = await fs.realpath(dir);
+async function projectPath(root, rel) {
   let target = path.resolve(root, rel);
   const rest = [];
   for (let hops = 0; ;) {
@@ -124,20 +152,40 @@ function checkCwd(expected, rel) {
   if (process.cwd() !== expected) throw outsideProject(rel);
 }
 
+// 本次操作记下的项目根目录 {path, stat}；只在 inProject 的同步段里有值。
+let bound = null;
+
+/** 项目根目录仍在记下的真实路径上、仍是同一个目录（dev/ino 一致）：被替换、挪走或换成软链接都失败。 */
+function checkRoot(rel) {
+  const now = fsSync.lstatSync(bound.path, { throwIfNoEntry: false });
+  if (!now?.isDirectory() || !sameFile(now, bound.stat)) throw rootChanged(rel);
+}
+
 /**
  * 进入项目里的目录，在里面同步执行 fn(name, folder)。
  * leaf 为 true（默认）时进 rel 的上一级、name 是 rel 的最后一级；为 false 时进 rel 本身、name 为 null。
- * 先用 projectPath 算出真实位置（项目内的软链接照常认），再从项目根逐级 chdir，每进一级都核对 cwd；
+ * 开始时记下项目根目录的真实路径和 dev/ino；用 projectPath 算出目标的真实位置（项目内的软链接照常认）；
+ * 再从项目根逐级 chdir，每进一级都核对 cwd 正是预期的真实路径、项目根目录仍是记下的那个，进到最后一级也一样；
+ * 读和列目录在 fn 做完后再核对一次，对不上就丢掉结果报错；写入的最后一次核对在动数据之前（见 writeProjectFile）。
  * create 为 true 时，缺的目录在已核对的当前目录里用单级名字 mkdir，建好再进去核对。
  */
 async function inProject(dir, rel, { create = false, leaf = true } = {}, fn) {
+  if (!filesSupported()) {
+    throw Object.assign(new Error(`${PLATFORM_UNSUPPORTED}: project files are not available on ${process.platform}`), { code: PLATFORM_UNSUPPORTED });
+  }
+  checkRel(rel);
   const root = await fs.realpath(dir);
-  const target = await projectPath(dir, rel);
+  const rootStat = await fs.lstat(root);
+  if (!rootStat.isDirectory()) throw Object.assign(new Error(`${dir} is not a folder`), { code: 'ENOTDIR' });
+  const target = await projectPath(root, rel);
   const folder = leaf ? path.dirname(target) : target;
   const parts = path.relative(root, folder).split(path.sep).filter(Boolean);
   try {
+    bound = { path: root, stat: rootStat };
     process.chdir(root);
     checkCwd(root, rel);
+    if (!sameFile(fsSync.statSync('.'), rootStat)) throw rootChanged(rel);
+    checkRoot(rel);
     let current = root;
     for (const part of parts) {
       if (create) {
@@ -150,9 +198,16 @@ async function inProject(dir, rel, { create = false, leaf = true } = {}, fn) {
       process.chdir(part);
       current = path.join(current, part);
       checkCwd(current, rel);
+      checkRoot(rel);
     }
-    return fn(leaf ? path.basename(target) : null, current);
+    const result = fn(leaf ? path.basename(target) : null, current);
+    if (!create) {
+      checkCwd(current, rel);
+      checkRoot(rel);
+    }
+    return result;
   } finally {
+    bound = null;
     try {
       process.chdir(START_DIR);
     } catch {
@@ -170,9 +225,14 @@ function openName(name, flags, rel) {
   }
 }
 
-/** 打开后核对：cwd 没被挪走；Linux 上句柄的真实位置就是 folder/name；name 仍指向这个句柄打开的文件（dev/ino 一致）。 */
+/**
+ * 打开后核对：只有一个硬链接；cwd 没被挪走；项目根目录没变；Linux 上句柄的真实位置就是 folder/name；
+ * name 仍指向这个句柄打开的文件（dev/ino 一致）。
+ */
 function checkOpened(folder, name, fd, stat, rel) {
+  if (stat.nlink !== 1) throw hardLinked(rel);
   checkCwd(folder, rel);
+  checkRoot(rel);
   if (process.platform === 'linux') {
     let opened = null;
     try {
@@ -257,8 +317,6 @@ async function writeProjectFile(dir, rel, content) {
     try {
       const stat = fsSync.fstatSync(fd);
       if (!stat.isFile()) throw notRegular(rel);
-      // 有别的硬链接时，同一份内容可能也在项目外的某个名字下，不写。
-      if (stat.nlink !== 1) throw outsideProject(rel);
       checkOpened(folder, name, fd, stat, rel);
       fsSync.ftruncateSync(fd, 0);
       for (let at = 0; at < data.length;) at += fsSync.writeSync(fd, data, at, data.length - at, at);
@@ -283,7 +341,8 @@ async function readDoc(dir, rel) {
     file = await readProjectFile(dir, rel, MAX_BYTES);
   } catch (err) {
     // 指向项目外的文档按不存在处理：快照、项目简介、搜索里都不出现项目外的内容。
-    if (['ENOTDIR', 'EISDIR', 'NOT_FILE', OUTSIDE_PROJECT].includes(err.code)) return null;
+    // 有多个硬链接的文件同样当作不存在。
+    if (['ENOTDIR', 'EISDIR', 'NOT_FILE', OUTSIDE_PROJECT, HARD_LINKED].includes(err.code)) return null;
     throw err;
   }
   if (!file) return null;
@@ -359,15 +418,16 @@ async function gitStatus(dir) {
 async function summary({ dir }) {
   const todos = await readDoc(dir, DOCS.todos);
   const items = todos ? parseTodos(todos.content) : [];
-  let repo = null;
-  if ((await git(dir, ['rev-parse', '--is-inside-work-tree'])) === 'true') {
-    const [branch, porcelain] = await Promise.all([
-      git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']),
-      git(dir, ['--no-optional-locks', 'status', '--porcelain=v1']),
-    ]);
-    repo = { branch, changedFiles: porcelain ? porcelain.split('\n').length : 0 };
-  }
-  return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, candidates: (await readCandidates(dir)).length, git: repo };
+  return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, candidates: (await readCandidates(dir)).length, git: await repoSummary(dir) };
+}
+
+async function repoSummary(dir) {
+  if ((await git(dir, ['rev-parse', '--is-inside-work-tree'])) !== 'true') return null;
+  const [branch, porcelain] = await Promise.all([
+    git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']),
+    git(dir, ['--no-optional-locks', 'status', '--porcelain=v1']),
+  ]);
+  return { branch, changedFiles: porcelain ? porcelain.split('\n').length : 0 };
 }
 
 /** 判断消息归属用的项目简介：只读 project.md 开头一段，不跑 git，项目多时也快。 */
@@ -442,6 +502,8 @@ async function knowledgeFile(dir, name) {
       throw err;
     });
   if (!stat?.isFile()) throw new Error(`${name} not found`);
+  // 有多个硬链接的文件：清单里不列，按名字读或预览时明确拒绝。
+  if (stat.nlink !== 1) throw hardLinked(`${KNOWLEDGE_DIR}/${name}`);
 }
 
 const firstHeading = (markdown) => markdown.split(/\r?\n/).map((line) => /^#\s+(.*\S)\s*$/.exec(line)?.[1]).find(Boolean);
@@ -454,7 +516,7 @@ async function listKnowledge(dir) {
     entries = await inProject(dir, KNOWLEDGE_DIR, { leaf: false }, () => fsSync.readdirSync('.', { withFileTypes: true })
       .filter((e) => e.isFile() && FILE_NAME.test(e.name) && e.name !== NOTES_NAME)
       .map((e) => [e.name, fsSync.lstatSync(e.name, { throwIfNoEntry: false })])
-      .filter(([, stat]) => stat?.isFile()));
+      .filter(([, stat]) => stat?.isFile() && stat.nlink === 1));
   } catch (err) {
     if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === OUTSIDE_PROJECT) return [];
     throw err;
@@ -784,7 +846,7 @@ async function readCandidates(dir) {
     return Array.isArray(list) ? list : [];
   } catch (err) {
     // 候选只是待确认的草稿，损坏了不该挡住整个看板；下一次提交会重写。指向项目外时不读，写的时候会报 OUTSIDE_PROJECT。
-    if (err instanceof SyntaxError || err.code === OUTSIDE_PROJECT || err.code === 'ENOENT') return [];
+    if (err instanceof SyntaxError || [OUTSIDE_PROJECT, HARD_LINKED, 'ENOENT'].includes(err.code)) return [];
     throw err;
   }
 }
@@ -946,13 +1008,31 @@ async function panel({ dir }) {
   };
 }
 
+// 不能读写项目文件的平台上（见 filesSupported），汇总类的读取不整个报错：项目文件部分为空并带 filesDisabled，
+// 任务、Git、端口和公开访问照常显示；单项的读、写、预览、导出、搜索由 inProject 报 PLATFORM_UNSUPPORTED。
+const filesOr = (fallback, fn) => (params) => (filesSupported() ? fn(params) : fallback(params));
+const filesDisabled = PLATFORM_UNSUPPORTED;
+const NO_FILES = {
+  snapshot: async ({ dir }) => ({
+    docs: Object.fromEntries(Object.keys(DOCS).map((id) => [id, null])),
+    paths: { ...DOCS, knowledge: KNOWLEDGE_DIR },
+    todos: [], notes: [], knowledge: [], candidates: [],
+    git: await gitStatus(dir),
+    filesDisabled,
+  }),
+  summary: async ({ dir }) => ({ openTodos: 0, doneTodos: 0, candidates: 0, git: await repoSummary(dir), filesDisabled }),
+  brief: async () => ({ intro: null, filesDisabled }),
+  references: async () => ({ knowledge: [], notes: false, todos: [], filesDisabled }),
+  panel: async () => ({ todos: [], doneCount: 0, knowledge: [], notes: [], noteCount: 0, candidates: 0, filesDisabled }),
+};
+
 const METHODS = {
-  'project/snapshot': snapshot,
-  'project/references': references,
+  'project/snapshot': filesOr(NO_FILES.snapshot, snapshot),
+  'project/references': filesOr(NO_FILES.references, references),
   'workdir/git-root': gitRoot,
-  'project/panel': panel,
-  'project/summary': summary,
-  'project/brief': brief,
+  'project/panel': filesOr(NO_FILES.panel, panel),
+  'project/summary': filesOr(NO_FILES.summary, summary),
+  'project/brief': filesOr(NO_FILES.brief, brief),
   'project/search': search,
   'project/read-knowledge': readKnowledge,
   'project/update-todo': serialized(updateTodo),

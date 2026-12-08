@@ -774,7 +774,8 @@ async function load() {
     return;
   }
   snap = snapshot.value;
-  notice('');
+  // 不能读写项目文件的平台（Windows）：资料部分为空，任务、端口、公开访问照常显示。
+  notice(snap.filesDisabled ? S.platformUnsupported : '');
   render();
   loadShare(false).catch(() => {});
   // 当前项目的待办数和改动数直接用刚读到的资料，不再跑一遍 git
@@ -1334,7 +1335,7 @@ async function loadOverview() {
   $('path').hidden = true;
   await Promise.all([loadStats(true), loadShare(false).catch(() => {})]);
   if (view !== 'all') return;
-  notice('');
+  notice([...stats.values()].some((s) => s.summary?.filesDisabled) ? S.platformUnsupported : '');
   redrawOverview();
 }
 const redrawOverview = () => withKept(() => renderOverview(projects.map((p) => ({ project: p, ...stats.get(p.id) }))));
