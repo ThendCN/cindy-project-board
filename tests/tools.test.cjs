@@ -296,8 +296,8 @@ test('@ 引用：列出当前项目的资料文档和未完成待办，按输入
   await fsp.mkdir(wt, { recursive: true });
   const all = (await at(wt)).items;
   assert.deepEqual(all.map((i) => i.label), ['架构说明', 'Collected notes', '加搜索框', '实测隧道']);
-  assert.equal(all[0].insertText, `\`${dir}/.cindy/project-knowledge/architecture.md\``);
-  assert.equal(all[2].insertText, `To-do (${dir}/.cindy/todos.md): 加搜索框`);
+  assert.equal(all[0].insertText, `\`${path.join(dir, '.cindy', 'project-knowledge', 'architecture.md')}\``);
+  assert.equal(all[2].insertText, `To-do (${path.join(dir, '.cindy', 'todos.md')}): 加搜索框`);
   assert.equal(all[3].description, 'To-do · 公开访问');
   assert.ok(all.every((i) => i.id.length <= 64));
   assert.deepEqual((await at(dir, '隧道')).items.map((i) => i.label), ['实测隧道']);
@@ -352,9 +352,9 @@ test('本项目页：按任务工作目录认出项目，读齐待办、资料�
   assert.equal(snap.worktree, false);
   assert.equal(snap.branch, null); // 不是 git 仓库
   assert.deepEqual(snap.todos.map((t) => [t.text, t.group]), [['加搜索框', ''], ['实测隧道', '公开访问']]);
-  assert.equal(snap.todos[0].insertText, `To-do (${dir}/.cindy/todos.md): 加搜索框`);
+  assert.equal(snap.todos[0].insertText, `To-do (${path.join(dir, '.cindy', 'todos.md')}): 加搜索框`);
   assert.equal(snap.doneCount, 1);
-  assert.deepEqual(snap.knowledge.map((k) => [k.name, k.title, k.insertText]), [['architecture.md', '架构说明', `\`${dir}/.cindy/project-knowledge/architecture.md\``]]);
+  assert.deepEqual(snap.knowledge.map((k) => [k.name, k.title, k.insertText]), [['architecture.md', '架构说明', `\`${path.join(dir, '.cindy', 'project-knowledge', 'architecture.md')}\``]]);
   assert.deepEqual(snap.notes.map((n) => [n.at, n.text]), [['2026-12-01 10:00', '灵感']]);
   assert.equal(snap.noteCount, 1);
   assert.equal(snap.candidates, 0);
