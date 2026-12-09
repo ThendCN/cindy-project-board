@@ -1001,3 +1001,14 @@ test('删除父待办连同它的子待办一起删，后面的待办不动', as
   await call('project/update-todo', { dir, line: 1, text: '父', change: { remove: true } });
   assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 留着\n- [ ] 也留着\n');
 });
+
+test('移到别的项目：目标的 .cindy 指向项目外时拒绝写入，原条目留在原处，外面的文件不变', async (t) => {
+  const outside = await project({ 'todos.md': '外面的\n' });
+  const target = await project();
+  if (!(await symlink(t, outside, path.join(target, '.cindy'), 'dir'))) return;
+  const inbox = await project({ '.cindy/todos.md': '- [ ] 换舵机\n' });
+  const res = await rpc('project/move-todo', { dir: inbox, to: target, line: 0, text: '换舵机' });
+  assert.ok(res.error);
+  assert.equal(await read(inbox, '.cindy/todos.md'), '- [ ] 换舵机\n');
+  assert.equal(await read(outside, 'todos.md'), '外面的\n');
+});

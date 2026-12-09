@@ -429,3 +429,61 @@ test('本项目页文案：10 种语言的键一致，页面用到的键都有',
   for (const key of used) assert.ok(keys.includes(key), key);
   for (const key of keys) assert.ok(used.has(key) || ['awaiting', 'error', 'running'].includes(key), `unused ${key}`);
 });
+
+// ---------- 0.12 功能 1：收集箱分拣 ----------
+test('分拣建议：按项目名称、介绍和资料标题在本机比对；收集箱自己不算；对不上的说不确定', async () => {
+  registered = [];
+  const arm = await project('桌面机械臂', { '.cindy/project.md': '# 机械臂\n六轴舵机机械臂，上位机控制', '.cindy/project-knowledge/servo.md': '# 舵机选型\n' });
+  const site = await project('个人网站', { '.cindy/project.md': '# 个人主页\n博客和作品展示' });
+  await project('收集箱');
+  const res = await op('inboxSuggest', { items: [
+    { key: 't:1', text: '机械臂舵机换成 MG996R，扭矩不够' },
+    { key: 't:2', text: '首页博客列表分页' },
+    { key: 'n:3', text: '买一卷黑色 PETG' },
+  ] });
+  assert.equal(res.ok, true);
+  const by = Object.fromEntries(res.data.suggestions.map((s) => [s.key, s]));
+  assert.equal(by['t:1'].project.id, arm);
+  assert.ok(by['t:1'].why.includes('机械'));
+  assert.equal(by['t:2'].project.id, site);
+  assert.equal(by['n:3'].project, null);
+  assert.deepEqual(by['n:3'].why, []);
+});
+
+test('移待办：连同子项写进目标项目（第一个分组之前），再从收集箱删掉', async () => {
+  registered = [];
+  const target = await project('机械臂', { '.cindy/todos.md': '- [ ] 已有\n\n## 分组\n- [ ] 组里\n' });
+  const inbox = await project('收集箱', { '.cindy/todos.md': '- [ ] 留下\n- [ ] 换舵机 📅 2026-12-12\n    - [x] 查扭矩 ✅ 2026-12-01\n- [ ] 也留下\n' });
+  const res = await op('moveItem', { dir: inbox, to: target, item: { kind: 'todo', line: 1, text: '换舵机 📅 2026-12-12' } });
+  assert.deepEqual(res.data, { ok: true, moved: 2, removed: true });
+  assert.equal(await read(target, '.cindy/todos.md'), '- [ ] 已有\n- [ ] 换舵机 📅 2026-12-12\n    - [x] 查扭矩 ✅ 2026-12-01\n\n## 分组\n- [ ] 组里\n');
+  assert.equal(await read(inbox, '.cindy/todos.md'), '- [ ] 留下\n- [ ] 也留下\n');
+});
+
+test('移资料：沿用原标题追加到目标项目，再从收集箱删；目标里已有同一条不重复写', async () => {
+  registered = [];
+  const note = '## 2026-12-09 09:30 #a1b2c3\n\nROS2 MoveIt\n多行\n';
+  const target = await project('机械臂', { '.cindy/project-knowledge/notes.md': '## 2026-12-01 08:00 #000001\n\n旧的\n' });
+  const inbox = await project('收集箱', { '.cindy/project-knowledge/notes.md': note });
+  const res = await op('moveItem', { dir: inbox, to: target, item: { kind: 'note', id: '2026-12-09 09:30 #a1b2c3' } });
+  assert.deepEqual(res.data, { ok: true, removed: true });
+  assert.equal(await read(target, '.cindy/project-knowledge/notes.md'), `## 2026-12-01 08:00 #000001\n\n旧的\n\n${note}`);
+  assert.equal(await read(inbox, '.cindy/project-knowledge/notes.md'), '');
+});
+
+test('移动不丢条目：原条目对不上返回 CHANGED 且两边都不动；目标不是登记的项目被拒绝；不能移到自己', async () => {
+  registered = [];
+  const target = await project('机械臂', { '.cindy/todos.md': '- [ ] 已有\n' });
+  const inbox = await project('收集箱', { '.cindy/todos.md': '- [ ] 换舵机\n' });
+  const stale = await op('moveItem', { dir: inbox, to: target, item: { kind: 'todo', line: 0, text: '已经被改名' } });
+  assert.deepEqual(stale.data, { ok: false, code: 'CHANGED' });
+  const outside = await fsp.mkdtemp(path.join(os.tmpdir(), 'project-board-outside-'));
+  const denied = await op('moveItem', { dir: inbox, to: outside, item: { kind: 'todo', line: 0, text: '换舵机' } });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.code, 'UNKNOWN_PROJECT');
+  const self = await op('moveItem', { dir: inbox, to: inbox, item: { kind: 'todo', line: 0, text: '换舵机' } });
+  assert.equal(self.ok, false);
+  assert.equal(await read(inbox, '.cindy/todos.md'), '- [ ] 换舵机\n');
+  assert.equal(await read(target, '.cindy/todos.md'), '- [ ] 已有\n');
+  await assert.rejects(fsp.access(path.join(outside, '.cindy')));
+});
