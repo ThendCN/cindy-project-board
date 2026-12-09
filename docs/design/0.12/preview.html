@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<title>项目看板 0.12 关键界面预览（示意数据）</title>
+<style>
+:root{--bg:#f7f7f5;--card:#fff;--fg:#262626;--muted:#7a7a76;--line:#d7d7d4;--hover:#ececea;--accent:#262626;--accent-fg:#fff;--danger:#d14343;--warn:#b7791f;--ok:#2f855a;--run:#2b6cb0}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#9a9a96;font:13px/1.55 system-ui,"Noto Sans CJK SC",sans-serif;color:var(--fg)}
+.frame{background:var(--bg);margin:20px;border-radius:12px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.15)}
+.cap{background:#2d2d2b;color:#eee;padding:8px 16px;font-size:12.5px}
+.cap b{font-size:14px;margin-right:8px}
+.shell{display:grid;grid-template-columns:220px 1fr}
+.rail{border-right:1px solid var(--line);padding:14px 8px;display:flex;flex-direction:column;gap:2px;min-height:560px}
+.ri{border-radius:8px;padding:6px 10px}
+.ri.on{background:var(--hover)}
+.ri .n{display:block;font-weight:500}
+.ri .b{font-size:11.5px;color:var(--muted)}
+.grp{font-size:11.5px;color:var(--muted);font-weight:600;margin:12px 10px 4px;display:flex;justify-content:space-between}
+.arch{margin-top:auto;border-top:1px solid var(--line);padding:8px 10px 0;color:var(--muted);font-size:12px}
+.top{padding:14px 22px 10px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
+.top h1{font-size:16px;margin:0 auto 0 0}
+button,.btn{font:inherit;border-radius:999px;border:1px solid var(--line);background:var(--card);padding:3px 12px;color:var(--fg);white-space:nowrap}
+.btn.ghost{background:transparent}
+.btn.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.btn.ai::before{content:"✦ "}
+.btn.sm{font-size:12px;padding:1px 10px}
+.main{padding:16px 22px 26px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.card h2{font-size:14px;margin:0 0 8px;display:flex;align-items:center;gap:6px}
+.card h2 .acts{margin-left:auto;display:flex;gap:6px;font-weight:400}
+.count{color:var(--muted);font-weight:400}
+.grid2{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.pc strong{display:block}
+.pc small{color:var(--muted)}
+.badges{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
+.bd{font-size:11.5px;border-radius:999px;padding:0 8px;background:var(--hover)}
+.bd.att{background:#fdecc8;color:#8a5a00}.bd.run{background:#dbe9fb;color:#1f4f8a}.bd.err{background:#fbe0e0;color:#a12d2d}.bd.done{background:#dcefe2;color:#256a43}
+.health{margin-top:8px;border-top:1px dashed var(--line);padding-top:6px;font-size:12px;color:var(--warn)}
+.health div::before{content:"⚠ "}
+.health div.info{color:var(--muted)}
+.health div.info::before{content:"ⓘ "}
+.strip{margin-bottom:12px}
+.due{display:flex;align-items:center;gap:8px;padding:5px 4px;border-bottom:1px solid var(--hover)}
+.due:last-child{border:0}
+.due .p{font-size:11.5px;color:var(--muted);min-width:70px}
+.due .t{flex:1}
+.dl{font-size:11.5px;border-radius:6px;padding:0 6px;border:1px solid var(--line);color:var(--muted)}
+.dl.over{border-color:#e9a5a5;color:var(--danger);background:#fdf0f0}
+.dl.today{border-color:#e7c37a;color:#8a5a00;background:#fff7e6}
+.pri{font-size:11.5px;color:var(--danger);font-weight:600}
+.pri.mid{color:var(--warn)}
+.todo{display:flex;align-items:flex-start;gap:8px;padding:5px 2px}
+.todo.sub{padding-left:26px}
+.todo input{margin-top:3px}
+.todo .t{flex:1}
+.todo .t small{color:var(--muted)}
+.prog{font-size:11.5px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:0 7px}
+.bar{height:4px;background:var(--hover);border-radius:4px;width:60px;display:inline-block;vertical-align:middle;margin-left:4px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--ok)}
+.sug{display:inline-flex;align-items:center;gap:4px;font-size:12px;border:1px solid var(--line);border-radius:999px;padding:0 4px 0 9px;background:var(--bg)}
+.sug .why{color:var(--muted);font-size:11px}
+.sug select{font:inherit;border:0;background:transparent}
+.selbar{display:flex;align-items:center;gap:8px;margin-top:10px;padding:8px 10px;border-radius:10px;background:var(--hover);font-size:12.5px}
+.dlg{width:640px;margin:24px auto;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+.dlg h3{margin:0 0 4px;font-size:15px}
+.seg{display:inline-flex;gap:2px;padding:2px;background:var(--hover);border-radius:9px}
+.seg span{padding:2px 10px;border-radius:7px;font-size:12.5px}
+.seg .on{background:var(--card);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.1)}
+.md{border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-top:10px;background:var(--bg);font-size:12.5px;max-height:330px;overflow:hidden}
+.md h4{margin:6px 0 2px;font-size:13px}
+.md ul{margin:2px 0 6px;padding-left:18px}
+.md code{font-size:11.5px;color:var(--muted)}
+.foot{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;align-items:center}
+.foot .note{margin-right:auto;font-size:12px;color:var(--muted)}
+.tl-day{display:grid;grid-template-columns:90px 1fr;gap:10px;padding:8px 0;border-bottom:1px solid var(--hover)}
+.tl-day .d{font-weight:600;font-size:12.5px}
+.tl-day .d small{display:block;color:var(--muted);font-weight:400}
+.ev{display:flex;gap:8px;align-items:baseline;padding:1px 0}
+.ev .k{font-size:11px;border-radius:5px;padding:0 6px;min-width:44px;text-align:center}
+.k.c{background:#ececf8;color:#4a4a8a}.k.t{background:#dbe9fb;color:#1f4f8a}.k.x{background:#dcefe2;color:#256a43}
+.ev code{color:var(--muted);font-size:11.5px}
+textarea{width:100%;font:inherit;font-size:12.5px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--bg);resize:none;color:var(--fg)}
+.hint{font-size:12px;color:var(--muted);margin:2px 0 8px}
+.row{display:flex;gap:16px;align-items:flex-start}
+.menu{position:absolute;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.15);padding:4px;font-size:12.5px;width:170px}
+.menu div{padding:5px 10px;border-radius:6px}.menu div.h{background:var(--hover)}
+.menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin-top:6px}
+</style>
+
+<!-- 1 总览：分组左栏 + 到期待办 + 体检 -->
+<section class="frame" id="f-overview">
+  <div class="cap"><b>① 总览</b>左栏按组显示、归档收起（功能 5）；顶部「到期」汇总今天到期和已过期的待办（功能 3）；项目卡片下方是体检提示（功能 4）</div>
+  <div class="shell">
+    <nav class="rail" style="position:relative">
+      <div class="ri on"><span class="n">全部项目</span></div>
+      <div class="grp"><span>软件</span><span>3</span></div>
+      <div class="ri"><span class="n">项目看板</span><span class="b">● 1 运行中</span></div>
+      <div class="ri"><span class="n">冒险者公会</span><span class="b">● 1 等你确认</span></div>
+      <div class="ri"><span class="n">个人网站</span><span class="b">4 条待办</span></div>
+      <div class="grp"><span>硬件</span><span>2</span></div>
+      <div class="ri"><span class="n">桌面机械臂</span><span class="b">7 条待办</span></div>
+      <div class="ri"><span class="n">3D 打印收纳盒</span><span class="b">2 条待办</span></div>
+      <div class="grp"><span>未分组</span><span>1</span></div>
+      <div class="ri"><span class="n">收集箱</span><span class="b">9 条待分拣</span></div>
+      <div class="arch">▸ 已归档（4）</div>
+      <div class="menu" style="left:70px;top:150px;width:150px">
+        <div>移到分组 ▸</div><div class="h">新建分组…</div><hr><div>归档这个项目</div>
+      </div>
+    </nav>
+    <div>
+      <div class="top"><h1>全部项目</h1><span class="btn ghost">日报 / 周报</span><span class="btn ghost">刷新</span></div>
+      <div class="main">
+        <div class="card strip">
+          <h2>到期 <span class="count">今天 2 · 已过期 1</span></h2>
+          <div class="due"><span class="dl over">已过期 12-07</span><span class="pri">⏫</span><span class="t">给机械臂底座换 M4 螺丝孔</span><span class="p">桌面机械臂</span></div>
+          <div class="due"><span class="dl today">今天</span><span class="pri mid">🔼</span><span class="t">0.12 设计稿给闹总确认</span><span class="p">项目看板</span></div>
+          <div class="due"><span class="dl today">今天</span><span class="t">公会第三章任务文案</span><span class="p">冒险者公会</span></div>
+        </div>
+        <div class="grid2">
+          <div class="card pc"><strong>项目看板</strong><small>~/project/cindy-project</small>
+            <div class="badges"><span class="bd run">1 运行中</span><span class="bd done">2 刚完成</span><span class="bd">12 条待办</span></div>
+            <small>main · 3 处改动 · 5 分钟前</small>
+            <div class="health"><div>残留 worktree 2 个（分支已合入 main）</div></div></div>
+          <div class="card pc"><strong>冒险者公会</strong><small>~/project/guild-hall</small>
+            <div class="badges"><span class="bd att">1 等你确认</span><span class="bd">6 条待办</span></div>
+            <small>main · 1 小时前</small>
+            <div class="health"><div class="info">登记了端口 web 4100，现在没在跑</div></div></div>
+          <div class="card pc"><strong>桌面机械臂</strong><small>~/hw/arm</small>
+            <div class="badges"><span class="bd">7 条待办</span></div>
+            <small>main · 11 处改动 · 9 天前</small>
+            <div class="health"><div>11 处改动 9 天没提交</div></div></div>
+          <div class="card pc"><strong>个人网站</strong><small>~/project/site</small>
+            <div class="badges"><span class="bd">没有进行中的任务</span><span class="bd">4 条待办</span></div>
+            <small>main · 47 天前</small>
+            <div class="health"><div class="info">47 天没动过，要不要归档？</div></div></div>
+          <div class="card pc"><strong>3D 打印收纳盒</strong><small>~/hw/box</small>
+            <div class="badges"><span class="bd done">1 刚完成</span><span class="bd">2 条待办</span></div>
+            <small>main · 昨天</small></div>
+          <div class="card pc"><strong>收集箱</strong><small>~/收集箱</small>
+            <div class="badges"><span class="bd att">9 条待分拣</span></div>
+            <small>今天</small></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 2 收集箱分拣 -->
+<section class="frame" id="f-inbox">
+  <div class="cap"><b>② 收集箱分拣</b>选中收集箱时，每条待办/资料旁给出建议项目和理由，可改；单条「移过去」或勾选多条一起移（功能 1）</div>
+  <div class="top"><h1>收集箱</h1><span class="btn ghost">刷新</span></div>
+  <div class="main">
+    <div class="card">
+      <h2>待办 <span class="count">6 条待分拣</span><span class="acts"><span class="btn sm ghost">全选建议明确的</span></span></h2>
+      <div class="todo"><input type="checkbox" checked><span class="t">机械臂舵机换成 MG996R，扭矩不够<br><span class="sug">桌面机械臂 <span class="why">· 舵机、机械臂</span> <select><option>▾</option></select></span></span><span class="btn sm">移过去</span></div>
+      <div class="todo"><input type="checkbox" checked><span class="t">看板侧栏加一个「今天到期」分区<br><span class="sug">项目看板 <span class="why">· 看板、侧栏</span> <select><option>▾</option></select></span></span><span class="btn sm">移过去</span></div>
+      <div class="todo"><input type="checkbox" checked><span class="t">公会 NPC 对话改成三段式<br><span class="sug">冒险者公会 <span class="why">· 公会、NPC</span> <select><option>▾</option></select></span></span><span class="btn sm">移过去</span></div>
+      <div class="todo"><input type="checkbox"><span class="t">买一卷黑色 PETG<br><span class="sug" style="color:var(--muted)">不确定 · 选一个项目 <select><option>▾</option></select></span></span><span class="btn sm" style="opacity:.5">移过去</span></div>
+      <div class="selbar">已选 3 条 · 各自移到建议的项目 <span style="margin-left:auto" class="btn sm primary">移过去（3）</span><span class="btn sm ghost">取消</span></div>
+    </div>
+    <p class="hint" style="margin-top:8px">建议只在本机比对：每条的文字 vs 各项目的名称、项目介绍和资料标题，不联网、不问 AI。移动 = 先写进目标项目，再从收集箱删掉；中途文件被改过就停下提示，不会丢条目。</p>
+  </div>
+</section>
+
+<!-- 3 待办：截止、重要程度、子待办 -->
+<section class="frame" id="f-todos">
+  <div class="cap"><b>③ 项目页的待办卡</b>截止日期和重要程度标在行尾（功能 3）；缩进的子项收在父项下，父项显示 x/y（功能 6）</div>
+  <div class="main row">
+    <div class="card" style="flex:1">
+      <h2>待办 <span class="count">12</span><span class="acts"><span class="btn sm ghost">选择</span><span class="btn sm ai">让 AI 整理</span></span></h2>
+      <div class="todo"><input type="checkbox"><span class="t">0.12 八个新功能 <span class="prog">3/8</span><span class="bar"><i style="width:37%"></i></span> <span class="dl today">今天</span> <span class="pri mid">🔼</span></span></div>
+      <div class="todo sub"><input type="checkbox" checked><span class="t" style="color:var(--muted);text-decoration:line-through">收集箱分拣</span></div>
+      <div class="todo sub"><input type="checkbox" checked><span class="t" style="color:var(--muted);text-decoration:line-through">待办截止日期</span></div>
+      <div class="todo sub"><input type="checkbox" checked><span class="t" style="color:var(--muted);text-decoration:line-through">子待办和进度</span></div>
+      <div class="todo sub"><input type="checkbox"><span class="t">日报 / 周报 <span class="dl">12-12</span></span></div>
+      <div class="todo sub"><input type="checkbox"><span class="t">项目时间线</span></div>
+      <div class="todo sub" style="color:var(--muted)">＋ 子项</div>
+      <div class="todo"><input type="checkbox"><span class="t">修 Windows 上路径显示 <span class="dl over">已过期 12-07</span> <span class="pri">⏫</span></span></div>
+      <div class="todo"><input type="checkbox"><span class="t">README 补截图 <span class="pri" style="color:var(--muted)">🔽</span></span></div>
+    </div>
+    <div style="flex:1">
+      <div class="card">
+        <h2>todos.md 里的样子</h2>
+<pre style="margin:0;font-size:12px;line-height:1.6;white-space:pre-wrap">- [ ] 0.12 八个新功能 📅 2026-12-09 🔼
+  - [x] 收集箱分拣 ✅ 2026-12-08
+  - [x] 待办截止日期 ✅ 2026-12-09
+  - [x] 子待办和进度 ✅ 2026-12-09
+  - [ ] 日报 / 周报 📅 2026-12-12
+  - [ ] 项目时间线
+- [ ] 修 Windows 上路径显示 📅 2026-12-07 ⏫
+- [ ] README 补截图 🔽</pre>
+        <p class="hint" style="margin-top:8px">📅 截止 · ⏫ 高 🔼 中 🔽 低 · ✅ 完成日期（在看板里勾掉时自动写上）。是普通文字，AI 和 Obsidian 都能读写；没有标记的待办照旧。</p>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h2>点一条待办 → 小编辑框</h2>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px">截止 <span class="btn sm">2026-12-12 ▾</span> 重要 <span class="seg"><span>高</span><span class="on">中</span><span>低</span><span>无</span></span> <span class="btn sm primary">保存</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 4 日报 / 周报 -->
+<section class="frame" id="f-report">
+  <div class="cap"><b>④ 日报 / 周报</b>选时间段，按项目汇总勾掉的待办、做完的任务、git 提交，生成 Markdown，复制或下载（功能 2）</div>
+  <div class="dlg">
+    <h3>日报 / 周报</h3>
+    <div style="display:flex;gap:10px;align-items:center;margin-top:8px"><span class="seg"><span>今天</span><span>昨天</span><span class="on">本周</span><span>上周</span><span>自定义</span></span><span style="font-size:12px;color:var(--muted)">2026-12-07 ~ 12-09</span></div>
+    <div class="chk"><input type="checkbox" checked> 含 git 提交 <input type="checkbox" checked style="margin-left:12px"> 含任务 <input type="checkbox" style="margin-left:12px"> 含已归档项目</div>
+    <div class="md">
+      <b style="font-size:14px">周报 2026-12-07 ~ 12-09</b>
+      <h4>项目看板</h4>
+      <ul><li>完成待办：收集箱分拣；待办截止日期；子待办和进度</li>
+      <li>完成任务：上架 0.11.12（伙伴和独立对话）；合并上架线到 main</li>
+      <li>提交 14 个：<code>ac3ca15</code> 合并上架线到 main … </li></ul>
+      <h4>桌面机械臂</h4>
+      <ul><li>完成待办：底座打印第二版</li><li>提交 3 个：<code>9f1e2d0</code> 底座加强筋 …</li></ul>
+      <h4>冒险者公会</h4>
+      <ul><li>完成任务：0.2《拓境》安装试玩</li></ul>
+    </div>
+    <div class="foot"><span class="note">只在本机汇总，不存盘、不外发；「完成任务」= 这段时间有活动且现在已完成的任务。</span><span class="btn">下载 .md</span><span class="btn primary">复制</span></div>
+  </div>
+</section>
+
+<!-- 5 时间线 -->
+<section class="frame" id="f-timeline">
+  <div class="cap"><b>⑤ 项目时间线</b>项目页新增「时间线」卡：任务、提交、勾掉的待办按天倒序排开（功能 7）</div>
+  <div class="main">
+    <div class="card">
+      <h2>时间线 <span class="count">最近 90 天</span><span class="acts"><span class="seg"><span class="on">全部</span><span>提交</span><span>任务</span><span>待办</span></span></span></h2>
+      <div class="tl-day"><div class="d">今天<small>12-09 周三</small></div><div>
+        <div class="ev"><span class="k t">任务</span>合并上架线到 main <small style="color:var(--muted)">· 已完成</small></div>
+        <div class="ev"><span class="k c">提交</span><code>ac3ca15</code> Merge pull request #27</div>
+        <div class="ev"><span class="k c">提交</span><code>132bd49</code> 侧栏加上独立对话</div>
+        <div class="ev"><span class="k x">待办</span>待办截止日期</div></div></div>
+      <div class="tl-day"><div class="d">昨天<small>12-08 周二</small></div><div>
+        <div class="ev"><span class="k t">任务</span>公开访问被退回后的修改 <small style="color:var(--muted)">· 已完成</small></div>
+        <div class="ev"><span class="k c">提交</span><code>7142ac7</code> 侧栏任务分区加上伙伴</div>
+        <div class="ev"><span class="k x">待办</span>收集箱分拣</div></div></div>
+      <div class="tl-day" style="border:0"><div class="d">12-05<small>周五</small></div><div>
+        <div class="ev"><span class="k c">提交</span><code>dd50636</code> 0.11.5 trusted root</div></div></div>
+      <div style="text-align:center;margin-top:6px"><span class="btn sm ghost">更早</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 6 作品集案例稿 -->
+<section class="frame" id="f-portfolio">
+  <div class="cap"><b>⑥ 作品集案例稿</b>项目页资料库卡上的按钮；确认后在这个项目里新开一个任务，让 AI 起草案例稿存进资料库（功能 8）</div>
+  <div class="dlg">
+    <h3>✦ 起草作品集案例稿</h3>
+    <p class="hint">会在「桌面机械臂」里新开一个任务，由那里的 AI 读项目介绍、资料库和下面的时间线摘要，写成 <code>.cindy/project-knowledge/portfolio-case.md</code>。发送前可以改。</p>
+    <textarea rows="11">为这个项目起草一篇作品集案例稿，定位是「软件、硬件、AI，一个人打通」：按能力组织，这个项目是其中的一个案例。
+读 .cindy/project.md、.cindy/project-knowledge/ 下的资料和下面的时间线摘要，只写有依据的内容，没依据的地方标「待补」。
+结构：一句话概述 / 要解决的问题 / 我负责什么 / 用到的能力（软件、硬件、AI 各写具体做了什么）/ 过程中的关键决定 / 结果和数据 / 可展示的材料（截图、视频、仓库链接，没有就标待补）。
+写到 .cindy/project-knowledge/portfolio-case.md（已有就在原稿上更新），写完回复一句改了哪些部分。
+
+时间线摘要（最近 90 天）：
+- 12-08 提交 9f1e2d0 底座加强筋
+- 12-03 完成待办「底座打印第二版」…</textarea>
+    <div class="foot"><span class="btn">取消</span><span class="btn primary">发送</span></div>
+  </div>
+</section>
+<script>
+// 带 #f-xxx 打开时只显示这一张，方便逐张截图
+if (location.hash) for (const f of document.querySelectorAll(".frame")) f.hidden = "#" + f.id !== location.hash;
+</script>
+</html>
