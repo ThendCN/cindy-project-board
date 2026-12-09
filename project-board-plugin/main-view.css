@@ -199,3 +199,23 @@ body.searching #board, body.searching #overview { display: none !important; }
 .hit .hit-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .hit small { color: var(--muted); }
 .hit mark, .flash { background: color-mix(in srgb, var(--warning-fg, #c27c0e) 28%, transparent); color: inherit; border-radius: 3px; }
+
+/* 0.12：截止日期、重要程度、子待办进度、总览「到期」卡 */
+.due { display: inline-block; font-size: 11px; line-height: 18px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); text-decoration: none; vertical-align: 1px; }
+.due.today { color: var(--warn, #b7791f); border-color: currentColor; }
+.due.over { color: var(--danger); border-color: currentColor; }
+.prio { font-size: 12px; }
+.todo .text .prog, .todo .text .due, .todo .text .prio { margin-left: 4px; }
+.prog { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; line-height: 18px; padding: 0 7px; border: 1px solid var(--line); border-radius: 9999px; color: var(--muted); position: relative; overflow: hidden; vertical-align: 1px; }
+.prog i { position: absolute; left: 0; bottom: 0; height: 2px; background: currentColor; opacity: .6; }
+.todo.sub { padding-left: calc(var(--depth, 1) * 24px); }
+.todo-add.sub { margin: 2px 0 4px 24px; }
+.todo-edit { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 3px 0; }
+.todo-edit input[type="date"], .todo-edit select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px 6px; }
+.todo-edit button { padding: 1px 10px; }
+.due-strip { grid-column: 1 / -1; display: flex; flex-direction: column; }
+.due-strip h2 { font-size: 14px; margin: 0 0 6px; }
+.due-strip .count { color: var(--muted); font-weight: 400; }
+.due-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 0; border-radius: 8px; background: transparent; padding: 4px 6px; }
+.due-row .dt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.due-row .dp { color: var(--muted); }

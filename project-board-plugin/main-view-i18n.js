@@ -2,6 +2,7 @@
 // 项目看板界面文案。文言文界面回退到简体 / 繁体中文，其余没有的语言回退到英文（见 main-view.js 的 pickLang）。
 const STRINGS = {
   'zh-CN': {
+    due: { label: '截止日期', today: '今天', overdue: '已过期 {d}', strip: '到期', stripCount: '今天 {today} · 已过期 {over}' }, prio: { label: '重要程度', high: '高', medium: '中', low: '低', none: '不标' }, progress: '子项完成 {n}/{total}', addSub: '＋ 子项', subNew: '加一条子项，回车添加',
     refresh: '刷新', intro: '项目介绍', todos: '待办', files: '配置文件', tasks: '任务',
     columns: { attention: '待处理', running: '运行中', done: '刚完成', idle: '其他' },
     columnEmpty: '暂无', errored: '出错', archivedN: '已归档 {n} 个', tasksEmpty: '这个项目里还没有任务。',
@@ -152,6 +153,7 @@ const STRINGS = {
     },
   },
   en: {
+    due: { label: 'Due date', today: 'Today', overdue: 'Overdue {d}', strip: 'Due', stripCount: 'Today {today} · Overdue {over}' }, prio: { label: 'Priority', high: 'High', medium: 'Medium', low: 'Low', none: 'None' }, progress: 'Sub-items done {n}/{total}', addSub: '+ Sub-item', subNew: 'Add a sub-item, press Enter',
     refresh: 'Refresh', intro: 'About This Project', todos: 'To-dos', files: 'Config Files', tasks: 'Tasks',
     columns: { attention: 'Needs you', running: 'Running', done: 'Just finished', idle: 'Other' },
     columnEmpty: 'None', errored: 'Error', archivedN: '{n} archived', tasksEmpty: 'No tasks in this project yet.',
@@ -302,6 +304,7 @@ const STRINGS = {
     },
   },
   'zh-TW': {
+    due: { label: '截止日期', today: '今天', overdue: '已逾期 {d}', strip: '到期', stripCount: '今天 {today} · 已逾期 {over}' }, prio: { label: '重要程度', high: '高', medium: '中', low: '低', none: '不標' }, progress: '子項完成 {n}/{total}', addSub: '＋ 子項', subNew: '加一條子項，Enter 新增',
     refresh: '重新整理', intro: '專案介紹', todos: '待辦', files: '設定檔', tasks: '任務',
     columns: { attention: '待處理', running: '執行中', done: '剛完成', idle: '其他' },
     columnEmpty: '暫無', errored: '出錯', archivedN: '已封存 {n} 個', tasksEmpty: '這個專案裡還沒有任務。',
@@ -452,6 +455,7 @@ const STRINGS = {
     },
   },
   ja: {
+    due: { label: '期限', today: '今日', overdue: '期限切れ {d}', strip: '期限', stripCount: '今日 {today} · 期限切れ {over}' }, prio: { label: '重要度', high: '高', medium: '中', low: '低', none: 'なし' }, progress: 'サブ項目 {n}/{total} 完了', addSub: '+ サブ項目', subNew: 'サブ項目を追加（Enter）',
     refresh: '更新', intro: 'プロジェクト紹介', todos: 'ToDo', files: '設定ファイル', tasks: 'セッション',
     columns: { attention: '要対応', running: '実行中', done: '完了したばかり', idle: 'その他' },
     columnEmpty: 'なし', errored: 'エラー', archivedN: 'アーカイブ済み {n} 件', tasksEmpty: 'このプロジェクトにはまだセッションがありません。',
@@ -602,6 +606,7 @@ const STRINGS = {
     },
   },
   ko: {
+    due: { label: '마감일', today: '오늘', overdue: '마감 지남 {d}', strip: '마감', stripCount: '오늘 {today} · 지남 {over}' }, prio: { label: '중요도', high: '높음', medium: '보통', low: '낮음', none: '없음' }, progress: '하위 항목 {n}/{total} 완료', addSub: '+ 하위 항목', subNew: '하위 항목 추가, Enter',
     refresh: '새로 고침', intro: '프로젝트 소개', todos: '할 일', files: '설정 파일', tasks: '세션',
     columns: { attention: '확인 필요', running: '실행 중', done: '방금 완료', idle: '기타' },
     columnEmpty: '없음', errored: '오류', archivedN: '보관됨 {n}개', tasksEmpty: '이 프로젝트에는 아직 세션이 없습니다.',
@@ -752,6 +757,7 @@ const STRINGS = {
     },
   },
   es: {
+    due: { label: 'Fecha límite', today: 'Hoy', overdue: 'Vencido {d}', strip: 'Vencimientos', stripCount: 'Hoy {today} · Vencidos {over}' }, prio: { label: 'Prioridad', high: 'Alta', medium: 'Media', low: 'Baja', none: 'Ninguna' }, progress: 'Subtareas hechas {n}/{total}', addSub: '+ Subtarea', subNew: 'Añade una subtarea y pulsa Intro',
     refresh: 'Actualizar', intro: 'Sobre el proyecto', todos: 'Pendientes', files: 'Archivos de configuración', tasks: 'Sesiones',
     columns: { attention: 'Requiere tu atención', running: 'En ejecución', done: 'Recién terminadas', idle: 'Otras' },
     columnEmpty: 'Ninguna', errored: 'Error', archivedN: '{n} archivadas', tasksEmpty: 'Este proyecto aún no tiene sesiones.',
@@ -902,6 +908,7 @@ const STRINGS = {
     },
   },
   fr: {
+    due: { label: 'Échéance', today: 'Aujourd’hui', overdue: 'En retard {d}', strip: 'Échéances', stripCount: 'Aujourd’hui {today} · En retard {over}' }, prio: { label: 'Priorité', high: 'Haute', medium: 'Moyenne', low: 'Basse', none: 'Aucune' }, progress: 'Sous-tâches faites {n}/{total}', addSub: '+ Sous-tâche', subNew: 'Ajouter une sous-tâche, Entrée',
     refresh: 'Actualiser', intro: 'À propos du projet', todos: 'À faire', files: 'Fichiers de configuration', tasks: 'Sessions',
     columns: { attention: 'Action requise', running: 'En cours', done: 'Tout juste terminées', idle: 'Autres' },
     columnEmpty: 'Aucune', errored: 'Erreur', archivedN: '{n} archivées', tasksEmpty: 'Ce projet n\'a pas encore de session.',
@@ -1052,6 +1059,7 @@ const STRINGS = {
     },
   },
   de: {
+    due: { label: 'Fällig am', today: 'Heute', overdue: 'Überfällig {d}', strip: 'Fällig', stripCount: 'Heute {today} · Überfällig {over}' }, prio: { label: 'Priorität', high: 'Hoch', medium: 'Mittel', low: 'Niedrig', none: 'Keine' }, progress: 'Unterpunkte erledigt {n}/{total}', addSub: '+ Unterpunkt', subNew: 'Unterpunkt hinzufügen, Enter',
     refresh: 'Aktualisieren', intro: 'Über das Projekt', todos: 'To-dos', files: 'Konfigurationsdateien', tasks: 'Sitzungen',
     columns: { attention: 'Handlung nötig', running: 'Läuft', done: 'Gerade fertig', idle: 'Sonstige' },
     columnEmpty: 'Keine', errored: 'Fehler', archivedN: '{n} archiviert', tasksEmpty: 'Dieses Projekt hat noch keine Sitzungen.',
@@ -1202,6 +1210,7 @@ const STRINGS = {
     },
   },
   'pt-BR': {
+    due: { label: 'Prazo', today: 'Hoje', overdue: 'Atrasada {d}', strip: 'Prazos', stripCount: 'Hoje {today} · Atrasadas {over}' }, prio: { label: 'Prioridade', high: 'Alta', medium: 'Média', low: 'Baixa', none: 'Nenhuma' }, progress: 'Subitens concluídos {n}/{total}', addSub: '+ Subitem', subNew: 'Adicione um subitem e pressione Enter',
     refresh: 'Atualizar', intro: 'Sobre o projeto', todos: 'Pendências', files: 'Arquivos de configuração', tasks: 'Sessões',
     columns: { attention: 'Precisa de você', running: 'Em execução', done: 'Recém-concluídas', idle: 'Outras' },
     columnEmpty: 'Nenhuma', errored: 'Erro', archivedN: '{n} arquivadas', tasksEmpty: 'Este projeto ainda não tem sessões.',
@@ -1352,6 +1361,7 @@ const STRINGS = {
     },
   },
   'pt-PT': {
+    due: { label: 'Prazo', today: 'Hoje', overdue: 'Em atraso {d}', strip: 'Prazos', stripCount: 'Hoje {today} · Em atraso {over}' }, prio: { label: 'Prioridade', high: 'Alta', medium: 'Média', low: 'Baixa', none: 'Nenhuma' }, progress: 'Subitens concluídos {n}/{total}', addSub: '+ Subitem', subNew: 'Adicione um subitem e prima Enter',
     refresh: 'Atualizar', intro: 'Sobre o projeto', todos: 'Tarefas pendentes', files: 'Ficheiros de configuração', tasks: 'Sessões',
     columns: { attention: 'Requer a sua atenção', running: 'Em execução', done: 'Acabadas de concluir', idle: 'Outras' },
     columnEmpty: 'Nenhuma', errored: 'Erro', archivedN: '{n} arquivadas', tasksEmpty: 'Este projeto ainda não tem sessões.',

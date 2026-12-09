@@ -50,8 +50,19 @@ const typeOf = (name) => TYPES[path.extname(name).slice(1).toLowerCase()] ?? ['o
 const EDITABLE = new Set(['intro', 'readme', 'agents', 'claude']);
 const MAX_BYTES = 100 * 1024;
 const BRIEF_CHARS = 240;
+const MAX_DUE = 50; // 总览摘要里每个项目最多带回的有截止日期的待办
 const TODO_LINE = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.*\S)\s*$/;
 const HEADING = /^#{1,6}\s+(.*\S)\s*$/;
+// 待办行尾的标记，沿用 Obsidian Tasks 的写法：📅 截止日期、⏫/🔼/🔽 重要程度（🔺 和 ⏬ 也认作高和低）、✅ 完成日期。
+// 只有这几种由看板读写，其余文字（包括别的 Obsidian 标记）原样保留。
+const DUE_MARK = /\s*📅\s*(\d{4}-\d{2}-\d{2})/u;
+const DONE_MARK = /\s*✅\s*(\d{4}-\d{2}-\d{2})/u;
+const PRIORITY_MARK = /\s*(🔺|⏫|🔼|🔽|⏬)\uFE0F?/u;
+const PRIORITY_OF = { '🔺': 'high', '⏫': 'high', '🔼': 'medium', '🔽': 'low', '⏬': 'low' };
+const PRIORITY_SIGN = { high: '⏫', medium: '🔼', low: '🔽' };
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+// 子待办：比上一条待办多缩进。制表符按 2 个空格算；新写的子项用 2 个空格。
+const SUB_INDENT = '  ';
 // 每条资料的标题：时间加随机后缀，后缀让同一分钟内的两条也能分开撤销。
 const NOTE_HEADING = /^## \d{4}-\d{2}-\d{2} \d{2}:\d{2} #[0-9a-f]{6}$/;
 
@@ -135,20 +146,72 @@ function isDocTitle(lines, index) {
   return /^#\s/.test(lines[index]) && lines.slice(0, index).every((line) => !line.trim());
 }
 
-/** 勾选清单条目带行号；行号用于勾选时定位，改写前会重新核对。 */
+const indentOf = (prefix) => /^\s*/.exec(prefix)[0].replace(/\t/g, '  ').length;
+const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** 从待办文字里拆出看板认识的标记；title 是去掉这些标记后的文字。 */
+function todoMarks(text) {
+  const due = DUE_MARK.exec(text)?.[1] ?? null;
+  const doneDate = DONE_MARK.exec(text)?.[1] ?? null;
+  const sign = PRIORITY_MARK.exec(text)?.[1];
+  const title = text.replace(DUE_MARK, '').replace(DONE_MARK, '').replace(PRIORITY_MARK, '').replace(/\s+/g, ' ').trim();
+  return { title: title || text, due, doneDate, priority: sign ? PRIORITY_OF[sign] : null };
+}
+
+/** 按给定的截止日期、重要程度和完成日期重写标记，其余文字不动。值为 undefined 的保持原样。 */
+function withMarks(text, { due, priority, doneDate }) {
+  let rest = text;
+  if (due !== undefined) rest = rest.replace(DUE_MARK, '');
+  if (priority !== undefined) rest = rest.replace(PRIORITY_MARK, '');
+  if (doneDate !== undefined) rest = rest.replace(DONE_MARK, '');
+  rest = rest.trim();
+  const add = [];
+  if (due !== undefined && due) add.push(`📅 ${due}`);
+  if (priority !== undefined && priority) add.push(PRIORITY_SIGN[priority]);
+  if (doneDate !== undefined && doneDate) add.push(`✅ ${doneDate}`);
+  return [rest, ...add].join(' ');
+}
+
+/**
+ * 勾选清单条目带行号；行号用于勾选时定位，改写前会重新核对。
+ * parent 是上一条缩进更少的待办的行号（子待办）；分组标题和非待办的文字行会切断层级，空行不切断。
+ */
 function parseTodos(markdown) {
   const items = [];
   let group = '';
+  let stack = []; // 当前层级链上的待办 { indent, line }
   markdown.split(/\r?\n/).forEach((line, index, lines) => {
     const heading = HEADING.exec(line);
     if (heading) {
       group = isDocTitle(lines, index) ? '' : heading[1];
+      stack = [];
       return;
     }
     const todo = TODO_LINE.exec(line);
-    if (todo) items.push({ line: index, text: todo[4], done: todo[2] !== ' ', group });
+    if (!todo) {
+      if (line.trim()) stack = [];
+      return;
+    }
+    const indent = indentOf(todo[1]);
+    while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+    const parent = stack.length ? stack[stack.length - 1].line : null;
+    stack.push({ indent, line: index });
+    items.push({ line: index, text: todo[4], done: todo[2] !== ' ', group, indent, parent, ...todoMarks(todo[4]) });
   });
   return items;
+}
+
+/** 某条待办和它下面所有子待办所占的行（含中间的空行，不含末尾空行）：[开始, 结束)。 */
+function subtreeEnd(lines, start) {
+  const base = indentOf(TODO_LINE.exec(lines[start])[1]);
+  let end = start + 1;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    const todo = TODO_LINE.exec(lines[i]);
+    if (!todo || indentOf(todo[1]) <= base) break;
+    end = i + 1;
+  }
+  return end;
 }
 
 function git(dir, args) {
@@ -246,7 +309,9 @@ async function summary({ dir }) {
     ]);
     repo = { branch, changedFiles: porcelain ? porcelain.split('\n').length : 0 };
   }
-  return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, candidates: (await readCandidates(dir)).length, git: repo };
+  // 总览「到期」卡用：未完成且有截止日期的待办（今天到期、过期由页面按本机日期判断）。
+  const due = items.filter((t) => !t.done && t.due).slice(0, MAX_DUE).map(({ line, text, title, due: date, priority }) => ({ line, text, title, due: date, priority }));
+  return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, due, candidates: (await readCandidates(dir)).length, git: repo };
 }
 
 /** 判断消息归属用的项目简介：只读 project.md 开头一段，不跑 git，项目多时也快。 */
@@ -597,7 +662,6 @@ function demote(markdown, by) {
   }).join('\n');
 }
 
-const localDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /** 导出：标题、可选的项目介绍、待办按完成状态分组（保留原来的分组）、收集的资料（最新在前）。 */
 async function exportProject({ dir, title, lang, intro }) {
@@ -674,31 +738,67 @@ function todoText(value) {
  * AI 可能同时改写这个文件，所以重新读取并核对：
  * 原行号上仍是同一条待办才改；否则在全文里找唯一一条同文本待办；找不到或不唯一就报 CHANGED。
  */
+/** 在 lines 里找到这条待办：原行号上仍是同一条就用它，否则在全文里找唯一一条同文本待办；找不到或不唯一返回 -1。 */
+function findTodo(lines, line, text) {
+  const sameTodo = (index) => {
+    const match = TODO_LINE.exec(lines[index] ?? '');
+    return match && match[4] === text;
+  };
+  if (sameTodo(line)) return line;
+  const candidates = lines.map((_, i) => i).filter(sameTodo);
+  return candidates.length === 1 ? candidates[0] : -1;
+}
+
+/** 删掉 [start, end) 这些行（parts 是带换行符拆开的数组）；两边都是空行时只留一个。 */
+function removeLines(parts, start, end) {
+  const lines = parts.filter((_, i) => i % 2 === 0);
+  // 连同换行符一起删；删到最后一行（没有换行符）时删掉前一个换行符。
+  if (end < lines.length) parts.splice(start * 2, (end - start) * 2);
+  else parts.splice(Math.max(start * 2 - 1, 0), (end - start) * 2);
+  if (start > 0 && lines[start - 1].trim() === '' && lines[end]?.trim() === '') parts.splice(start * 2, 2);
+}
+
+function checkedChange(change) {
+  const out = {};
+  if (change?.due !== undefined) {
+    if (change.due !== null && !(typeof change.due === 'string' && DATE.test(change.due))) throw new Error('due must be YYYY-MM-DD or null');
+    out.due = change.due;
+  }
+  if (change?.priority !== undefined) {
+    if (change.priority !== null && !PRIORITY_SIGN[change.priority]) throw new Error('priority must be high, medium, low or null');
+    out.priority = change.priority;
+  }
+  return out;
+}
+
+/**
+ * 修改一条待办：change 为 {done} 勾选、{text} 改整行文字、{title} 只改文字保留标记、{due}/{priority} 改截止日期和重要程度，
+ * 或 {remove:true} 删除（连同它的子待办）。在看板里勾掉时行尾写上 ✅ 完成日期，取消勾选时去掉。
+ * AI 可能同时改写这个文件，所以重新读取并核对；找不到或不唯一就报 CHANGED。
+ */
 async function updateTodo({ dir, line, text, change }) {
   const file = await projectPath(dir, DOCS.todos);
   // 保留每行原有的换行符，避免改一行就让整份文件在 git 里出现 diff。
   const parts = (await fs.readFile(file, 'utf8')).split(/(\r?\n)/);
   const lines = parts.filter((_, i) => i % 2 === 0);
-  const sameTodo = (index) => {
-    const match = TODO_LINE.exec(lines[index] ?? '');
-    return match && match[4] === text;
-  };
-  let target = sameTodo(line) ? line : -1;
-  if (target < 0) {
-    const candidates = lines.map((_, i) => i).filter(sameTodo);
-    if (candidates.length !== 1) return { ok: false, code: 'CHANGED' };
-    target = candidates[0];
-  }
+  const target = findTodo(lines, line, text);
+  if (target < 0) return { ok: false, code: 'CHANGED' };
   if (change?.remove === true) {
-    // 连同这一行的换行符一起删；最后一行没有换行符时删掉前一个换行符。
-    if (target * 2 + 1 < parts.length) parts.splice(target * 2, 2);
-    else parts.splice(Math.max(target * 2 - 1, 0), 2);
-    // 两边都是空行时只留一个。
-    if (target > 0 && lines[target - 1].trim() === '' && lines[target + 1]?.trim() === '') parts.splice(target * 2, 2);
+    removeLines(parts, target, subtreeEnd(lines, target));
   } else {
-    const nextText = change?.text === undefined ? null : todoText(change.text);
-    parts[target * 2] = lines[target].replace(TODO_LINE, (_, a, mark, b, rest) =>
-      `${a}${typeof change?.done === 'boolean' ? (change.done ? 'x' : ' ') : mark}${b}${nextText ?? rest}`);
+    const marks = checkedChange(change);
+    parts[target * 2] = lines[target].replace(TODO_LINE, (_, a, mark, b, rest) => {
+      let next = change?.text === undefined ? rest : todoText(change.text);
+      if (change?.title !== undefined) {
+        const old = todoMarks(rest);
+        next = withMarks(todoText(change.title), { due: old.due, priority: old.priority, doneDate: old.doneDate });
+      }
+      if (typeof change?.done === 'boolean') {
+        const had = todoMarks(next).doneDate;
+        marks.doneDate = change.done ? had || localDate() : null;
+      }
+      return `${a}${typeof change?.done === 'boolean' ? (change.done ? 'x' : ' ') : mark}${b}${todoText(withMarks(next, marks))}`;
+    });
   }
   const content = parts.join('');
   await writeAtomic(file, content);
@@ -709,7 +809,7 @@ async function updateTodo({ dir, line, text, change }) {
  * 新增一条未完成待办；文件不存在时创建。
  * 有分组时放在第一个分组之前：不知道它属于哪组，就不落进任何一组。没有分组时追加到末尾。
  */
-async function addTodo({ dir, text }) {
+async function addTodo({ dir, text, parent }) {
   const file = await projectPath(dir, DOCS.todos);
   const content = await readOrEmpty(file);
   const eol = /\r\n/.test(content) ? '\r\n' : '\n';
@@ -718,6 +818,20 @@ async function addTodo({ dir, text }) {
   // 同 updateTodo：保留每行原有的换行符。
   const parts = content.split(/(\r?\n)/);
   const lines = parts.filter((_, i) => i % 2 === 0);
+  if (parent) {
+    // 子待办：接在父项和它已有的子项后面，比父项多缩进一级，沿用父项的列表符号。
+    const at = findTodo(lines, parent.line, parent.text);
+    if (at < 0) return { ok: false, code: 'CHANGED' };
+    const end = subtreeEnd(lines, at);
+    const [, lead] = TODO_LINE.exec(lines[at]);
+    const sub = `${/^\s*/.exec(lead)[0]}${SUB_INDENT}${lead.trimStart().replace(/\[$/, '')}[ ] ${saved}`;
+    // 后面还有行就插在它前面；父项（或最后一个子项）是没有换行符的最后一行时，接在末尾。
+    if (end < lines.length) parts.splice(end * 2, 0, sub, eol);
+    else parts.splice(end * 2 - 1, 0, eol, sub);
+    const next = parts.join('');
+    await writeAtomic(file, next);
+    return { ok: true, todos: parseTodos(next), item: { line: end, text: saved } };
+  }
   const firstGroup = lines.findIndex((line, i) => HEADING.test(line) && !isDocTitle(lines, i));
   let next;
   let line;
@@ -954,7 +1068,7 @@ async function panel({ dir }) {
   const todos = todosDoc ? parseTodos(todosDoc.content) : [];
   const notes = notesDoc ? parseNotes(notesDoc.content) : [];
   return {
-    todos: todos.filter((t) => !t.done).map(({ line, text, group }) => ({ line, text, group })),
+    todos: todos.filter((t) => !t.done).map(({ line, text, group, title, due, priority }) => ({ line, text, group, title, due, priority })),
     doneCount: todos.filter((t) => t.done).length,
     knowledge: knowledge.map(({ name, title, mtimeMs }) => ({ name, title, mtimeMs })),
     notes: notes.slice(0, 3).map(({ id, at, text }) => ({ id, at, text: text.slice(0, 300) })),
