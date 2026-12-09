@@ -487,3 +487,46 @@ test('移动不丢条目：原条目对不上返回 CHANGED 且两边都不动�
   assert.equal(await read(target, '.cindy/todos.md'), '- [ ] 已有\n');
   await assert.rejects(fsp.access(path.join(outside, '.cindy')));
 });
+
+// ---------- 分组和归档（存在插件 /kv 里） ----------
+test('分组和归档：存进 /kv 的 layout，保留其他键；空分组自动去掉；未登记的项目被拒绝', async () => {
+  registered = [];
+  const a = await project('机械臂');
+  const b = await project('网站');
+  let kv = { style: 'keep' };
+  const puts = [];
+  globalThis.fetch = async (url, init = {}) => {
+    assert.equal(url, '/kv');
+    if (init.method === 'PUT') { kv = JSON.parse(init.body); puts.push(kv); return { ok: true, status: 204 }; }
+    return { ok: true, json: async () => structuredClone(kv) };
+  };
+  try {
+    assert.deepEqual((await op('layout', {})).data, { groups: [], of: {}, archived: {} });
+    await Promise.all([op('setProjectGroup', { dir: a, group: ' 硬件 ' }), op('setProjectGroup', { dir: b, group: '客户' })]);
+    assert.deepEqual(kv.layout.of, { [a]: '硬件', [b]: '客户' });
+    assert.deepEqual(kv.layout.groups, ['硬件', '客户']);
+    assert.equal(kv.style, 'keep');
+    const res = await op('setArchived', { dir: b, archived: true });
+    assert.deepEqual(res.data.archived, { [b]: true });
+    await op('setProjectGroup', { dir: b, group: null });
+    assert.deepEqual(kv.layout.groups, ['硬件']);
+    await op('setArchived', { dir: b, archived: false });
+    assert.deepEqual(kv.layout.archived, {});
+    assert.equal((await op('setProjectGroup', { dir: '/not-registered', group: '硬件' })).code, 'UNKNOWN_PROJECT');
+    assert.equal((await op('setProjectGroup', { dir: a, group: 'x'.repeat(41) })).code, 'INVALID_GROUP');
+    assert.equal((await op('setArchived', { dir: '/not-registered', archived: true })).code, 'UNKNOWN_PROJECT');
+  } finally {
+    delete globalThis.fetch;
+  }
+});
+
+test('体检：页面只能查登记的项目，登记的端口一起探测', async () => {
+  registered = [];
+  const dir = await project('看板');
+  await tool('allocate_port', { project: dir, name: 'web' });
+  const res = await op('health', { dir });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.git, null);
+  assert.deepEqual(res.data.ports.map((p) => p.name), ['web']);
+  assert.equal((await op('health', { dir: '/not-registered' })).code, 'UNKNOWN_PROJECT');
+});

@@ -1012,3 +1012,50 @@ test('移到别的项目：目标的 .cindy 指向项目外时拒绝写入，原
   assert.equal(await read(inbox, '.cindy/todos.md'), '- [ ] 换舵机\n');
   assert.equal(await read(outside, 'todos.md'), '外面的\n');
 });
+
+// ---------- 项目体检 ----------
+test('体检：给出最近提交时间、未提交改动数和待办修改时间；不是仓库时 git 为 null', async () => {
+  const dir = await repo({ 'a.txt': '原文\n', '.cindy/todos.md': '- [ ] 一\n' });
+  await fs.writeFile(path.join(dir, 'a.txt'), '改了\n');
+  await fs.writeFile(path.join(dir, 'b.txt'), '新文件\n');
+  const res = await call('project/health', { dir, ports: [] });
+  assert.equal(res.git.changedFiles, 2);
+  assert.ok(Math.abs(res.git.lastCommitAt - Date.now()) < 60000);
+  assert.ok(res.todosMtime > 0);
+  assert.equal(res.notesMtime, null);
+  assert.deepEqual(res.git.staleWorktrees, []);
+  const plain = await project();
+  assert.equal((await call('project/health', { dir: plain })).git, null);
+});
+
+test('体检：建了超过一天、分支已合入且没改动的 worktree，以及目录已不在的 worktree 算可清理；刚建的和有改动的不算', async () => {
+  const dir = await repo();
+  const old = new Date(Date.now() - 2 * 86400000);
+  const merged = await call('project/create-worktree', { dir });
+  const dirty = await call('project/create-worktree', { dir });
+  const fresh = await call('project/create-worktree', { dir });
+  const gone = await call('project/create-worktree', { dir });
+  for (const wt of [merged, dirty, gone]) await fs.utimes(path.join(wt.path, '.git'), old, old);
+  await fs.writeFile(path.join(dirty.path, 'a.txt'), '没提交\n');
+  await fs.rm(gone.path, { recursive: true, force: true });
+  const res = await call('project/health', { dir });
+  const stale = res.git.staleWorktrees.map((w) => [w.branch, w.reason]).sort();
+  assert.deepEqual(stale, [[gone.branch, 'missing'], [merged.branch, 'merged']].sort());
+  assert.ok(!stale.some(([b]) => b === fresh.branch || b === dirty.branch));
+  // 只读：什么都没删
+  assert.equal(gitIn(dir, 'worktree', 'list').split('\n').length, 5);
+});
+
+test('体检：登记的端口在 127.0.0.1 上有没有程序监听；不合法的端口被忽略', async () => {
+  const dir = await project();
+  const server = require('node:net').createServer().listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const up = server.address().port;
+  const down = require('node:net').createServer().listen(0, '127.0.0.1');
+  await new Promise((r) => down.once('listening', r));
+  const free = down.address().port;
+  await new Promise((r) => down.close(r));
+  const res = await call('project/health', { dir, ports: [{ name: 'web', port: up }, { name: 'api', port: free }, { name: 'bad', port: 70000 }, { name: 'x', port: 'a' }] });
+  server.close();
+  assert.deepEqual(res.ports, [{ name: 'web', port: up, listening: true }, { name: 'api', port: free, listening: false }]);
+});

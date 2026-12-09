@@ -2,6 +2,7 @@
 // 项目看板界面文案。文言文界面回退到简体 / 繁体中文，其余没有的语言回退到英文（见 main-view.js 的 pickLang）。
 const STRINGS = {
   'zh-CN': {
+    groups: { more: '分组和归档', move: '移到「{g}」', create: '新建分组…', createFor: '把「{p}」放进新分组', namePh: '分组名，例如 硬件', ungroup: '移出分组', ungrouped: '未分组', archive: '归档这个项目', unarchive: '取消归档', archived: '已归档（{n}）' }, health: { changes: '{n} 处改动 {d} 天没提交', worktrees: '可清理的 worktree {n} 个（分支已合入 {b} 或目录已不在）', idle: '{d} 天没动过，要不要归档？', port: '登记了端口 {name} {port}，现在没在跑' },
     inbox: { pick: '勾上后一起移', choose: '选一个项目', why: '· {w}', unsure: '不确定，选一个项目', move: '移过去', moveN: '移过去（{n}）', picked: '已选 {n} 条，各自移到选定的项目', moved: '已移走 {n} 条', partial: '已写进 {p}，但收集箱里的原条目刚被改过，没有删除，请手动处理', toSort: '{n} 条待分拣' },
     due: { label: '截止日期', today: '今天', overdue: '已过期 {d}', strip: '到期', stripCount: '今天 {today} · 已过期 {over}' }, prio: { label: '重要程度', high: '高', medium: '中', low: '低', none: '不标' }, progress: '子项完成 {n}/{total}', addSub: '＋ 子项', subNew: '加一条子项，回车添加',
     refresh: '刷新', intro: '项目介绍', todos: '待办', files: '配置文件', tasks: '任务',
@@ -154,6 +155,7 @@ const STRINGS = {
     },
   },
   en: {
+    groups: { more: 'Groups and archive', move: 'Move to “{g}”', create: 'New group…', createFor: 'Put “{p}” in a new group', namePh: 'Group name, e.g. Hardware', ungroup: 'Remove from group', ungrouped: 'Ungrouped', archive: 'Archive this project', unarchive: 'Unarchive', archived: 'Archived ({n})' }, health: { changes: '{n} changes not committed for {d} days', worktrees: '{n} worktrees can be cleaned up (branch merged into {b} or folder gone)', idle: 'Untouched for {d} days. Archive it?', port: 'Port {name} {port} is reserved but nothing is running' },
     inbox: { pick: 'Tick to move together', choose: 'Pick a project', why: '· {w}', unsure: 'Not sure, pick a project', move: 'Move', moveN: 'Move ({n})', picked: '{n} selected, each goes to its chosen project', moved: 'Moved {n}', partial: 'Added to {p}, but the original in the Inbox just changed, so it was not removed. Please tidy it up yourself', toSort: '{n} to sort' },
     due: { label: 'Due date', today: 'Today', overdue: 'Overdue {d}', strip: 'Due', stripCount: 'Today {today} · Overdue {over}' }, prio: { label: 'Priority', high: 'High', medium: 'Medium', low: 'Low', none: 'None' }, progress: 'Sub-items done {n}/{total}', addSub: '+ Sub-item', subNew: 'Add a sub-item, press Enter',
     refresh: 'Refresh', intro: 'About This Project', todos: 'To-dos', files: 'Config Files', tasks: 'Tasks',
@@ -306,6 +308,7 @@ const STRINGS = {
     },
   },
   'zh-TW': {
+    groups: { more: '分組和封存', move: '移到「{g}」', create: '新增分組…', createFor: '把「{p}」放進新分組', namePh: '分組名稱，例如 硬體', ungroup: '移出分組', ungrouped: '未分組', archive: '封存這個專案', unarchive: '取消封存', archived: '已封存（{n}）' }, health: { changes: '{n} 處變更 {d} 天沒提交', worktrees: '可清理的 worktree {n} 個（分支已合入 {b} 或目錄已不在）', idle: '{d} 天沒動過，要不要封存？', port: '登記了連接埠 {name} {port}，現在沒在執行' },
     inbox: { pick: '勾選後一起移', choose: '選一個專案', why: '· {w}', unsure: '不確定，選一個專案', move: '移過去', moveN: '移過去（{n}）', picked: '已選 {n} 條，各自移到選定的專案', moved: '已移走 {n} 條', partial: '已寫進 {p}，但收集箱裡的原條目剛被改過，沒有刪除，請手動處理', toSort: '{n} 條待分揀' },
     due: { label: '截止日期', today: '今天', overdue: '已逾期 {d}', strip: '到期', stripCount: '今天 {today} · 已逾期 {over}' }, prio: { label: '重要程度', high: '高', medium: '中', low: '低', none: '不標' }, progress: '子項完成 {n}/{total}', addSub: '＋ 子項', subNew: '加一條子項，Enter 新增',
     refresh: '重新整理', intro: '專案介紹', todos: '待辦', files: '設定檔', tasks: '任務',
@@ -458,6 +461,7 @@ const STRINGS = {
     },
   },
   ja: {
+    groups: { more: 'グループとアーカイブ', move: '「{g}」へ移動', create: '新しいグループ…', createFor: '「{p}」を新しいグループに入れる', namePh: 'グループ名（例：ハードウェア）', ungroup: 'グループから外す', ungrouped: '未分類', archive: 'このプロジェクトをアーカイブ', unarchive: 'アーカイブを解除', archived: 'アーカイブ済み（{n}）' }, health: { changes: '変更 {n} 件が {d} 日間コミットされていません', worktrees: '片付けられる worktree {n} 個（ブランチが {b} にマージ済み、またはフォルダがない）', idle: '{d} 日間動きがありません。アーカイブしますか？', port: 'ポート {name} {port} を登録していますが、何も動いていません' },
     inbox: { pick: 'チェックしてまとめて移動', choose: 'プロジェクトを選ぶ', why: '· {w}', unsure: '判断できません。プロジェクトを選んでください', move: '移動', moveN: '移動（{n}）', picked: '{n} 件選択中。それぞれ選んだプロジェクトへ移動します', moved: '{n} 件移動しました', partial: '{p} に追加しましたが、収集箱の元の項目が直前に変更されたため削除していません。手動で整理してください', toSort: '仕分け待ち {n} 件' },
     due: { label: '期限', today: '今日', overdue: '期限切れ {d}', strip: '期限', stripCount: '今日 {today} · 期限切れ {over}' }, prio: { label: '重要度', high: '高', medium: '中', low: '低', none: 'なし' }, progress: 'サブ項目 {n}/{total} 完了', addSub: '+ サブ項目', subNew: 'サブ項目を追加（Enter）',
     refresh: '更新', intro: 'プロジェクト紹介', todos: 'ToDo', files: '設定ファイル', tasks: 'セッション',
@@ -610,6 +614,7 @@ const STRINGS = {
     },
   },
   ko: {
+    groups: { more: '그룹과 보관', move: '「{g}」(으)로 이동', create: '새 그룹…', createFor: '「{p}」을(를) 새 그룹에 넣기', namePh: '그룹 이름, 예: 하드웨어', ungroup: '그룹에서 빼기', ungrouped: '그룹 없음', archive: '이 프로젝트 보관', unarchive: '보관 해제', archived: '보관됨({n})' }, health: { changes: '변경 {n}개가 {d}일째 커밋되지 않음', worktrees: '정리할 수 있는 worktree {n}개(브랜치가 {b}에 병합됨 또는 폴더 없음)', idle: '{d}일째 움직임 없음. 보관할까요?', port: '포트 {name} {port}를 등록했지만 지금 실행 중인 것이 없음' },
     inbox: { pick: '체크해서 함께 옮기기', choose: '프로젝트 선택', why: '· {w}', unsure: '확실하지 않음, 프로젝트를 선택하세요', move: '옮기기', moveN: '옮기기({n})', picked: '{n}개 선택됨, 각각 선택한 프로젝트로 옮깁니다', moved: '{n}개 옮김', partial: '{p}에 추가했지만 수집함의 원래 항목이 방금 바뀌어 삭제하지 않았습니다. 직접 정리해 주세요', toSort: '분류할 항목 {n}개' },
     due: { label: '마감일', today: '오늘', overdue: '마감 지남 {d}', strip: '마감', stripCount: '오늘 {today} · 지남 {over}' }, prio: { label: '중요도', high: '높음', medium: '보통', low: '낮음', none: '없음' }, progress: '하위 항목 {n}/{total} 완료', addSub: '+ 하위 항목', subNew: '하위 항목 추가, Enter',
     refresh: '새로 고침', intro: '프로젝트 소개', todos: '할 일', files: '설정 파일', tasks: '세션',
@@ -762,6 +767,7 @@ const STRINGS = {
     },
   },
   es: {
+    groups: { more: 'Grupos y archivo', move: 'Mover a «{g}»', create: 'Nuevo grupo…', createFor: 'Poner «{p}» en un grupo nuevo', namePh: 'Nombre del grupo, p. ej. Hardware', ungroup: 'Quitar del grupo', ungrouped: 'Sin grupo', archive: 'Archivar este proyecto', unarchive: 'Desarchivar', archived: 'Archivados ({n})' }, health: { changes: '{n} cambios sin confirmar desde hace {d} días', worktrees: '{n} worktrees se pueden limpiar (rama fusionada en {b} o carpeta inexistente)', idle: 'Sin movimiento desde hace {d} días. ¿Archivarlo?', port: 'El puerto {name} {port} está reservado pero no hay nada en marcha' },
     inbox: { pick: 'Marca para mover juntos', choose: 'Elige un proyecto', why: '· {w}', unsure: 'No está claro, elige un proyecto', move: 'Mover', moveN: 'Mover ({n})', picked: '{n} seleccionados, cada uno va a su proyecto elegido', moved: 'Movidos {n}', partial: 'Añadido a {p}, pero el original de la bandeja acaba de cambiar y no se ha quitado. Ordénalo tú', toSort: '{n} por clasificar' },
     due: { label: 'Fecha límite', today: 'Hoy', overdue: 'Vencido {d}', strip: 'Vencimientos', stripCount: 'Hoy {today} · Vencidos {over}' }, prio: { label: 'Prioridad', high: 'Alta', medium: 'Media', low: 'Baja', none: 'Ninguna' }, progress: 'Subtareas hechas {n}/{total}', addSub: '+ Subtarea', subNew: 'Añade una subtarea y pulsa Intro',
     refresh: 'Actualizar', intro: 'Sobre el proyecto', todos: 'Pendientes', files: 'Archivos de configuración', tasks: 'Sesiones',
@@ -914,6 +920,7 @@ const STRINGS = {
     },
   },
   fr: {
+    groups: { more: 'Groupes et archives', move: 'Déplacer vers « {g} »', create: 'Nouveau groupe…', createFor: 'Mettre « {p} » dans un nouveau groupe', namePh: 'Nom du groupe, ex. Matériel', ungroup: 'Retirer du groupe', ungrouped: 'Sans groupe', archive: 'Archiver ce projet', unarchive: 'Désarchiver', archived: 'Archivés ({n})' }, health: { changes: '{n} modifications non validées depuis {d} jours', worktrees: '{n} worktrees peuvent être nettoyés (branche fusionnée dans {b} ou dossier absent)', idle: 'Inactif depuis {d} jours. L’archiver ?', port: 'Le port {name} {port} est réservé mais rien ne tourne' },
     inbox: { pick: 'Cocher pour déplacer ensemble', choose: 'Choisir un projet', why: '· {w}', unsure: 'Pas sûr, choisissez un projet', move: 'Déplacer', moveN: 'Déplacer ({n})', picked: '{n} sélectionnés, chacun vers le projet choisi', moved: '{n} déplacés', partial: 'Ajouté à {p}, mais l’original de la boîte de réception vient de changer et n’a pas été retiré. Rangez-le vous-même', toSort: '{n} à trier' },
     due: { label: 'Échéance', today: 'Aujourd’hui', overdue: 'En retard {d}', strip: 'Échéances', stripCount: 'Aujourd’hui {today} · En retard {over}' }, prio: { label: 'Priorité', high: 'Haute', medium: 'Moyenne', low: 'Basse', none: 'Aucune' }, progress: 'Sous-tâches faites {n}/{total}', addSub: '+ Sous-tâche', subNew: 'Ajouter une sous-tâche, Entrée',
     refresh: 'Actualiser', intro: 'À propos du projet', todos: 'À faire', files: 'Fichiers de configuration', tasks: 'Sessions',
@@ -1066,6 +1073,7 @@ const STRINGS = {
     },
   },
   de: {
+    groups: { more: 'Gruppen und Archiv', move: 'Nach „{g}“ verschieben', create: 'Neue Gruppe…', createFor: '„{p}“ in eine neue Gruppe legen', namePh: 'Gruppenname, z. B. Hardware', ungroup: 'Aus Gruppe entfernen', ungrouped: 'Ohne Gruppe', archive: 'Projekt archivieren', unarchive: 'Nicht mehr archivieren', archived: 'Archiviert ({n})' }, health: { changes: '{n} Änderungen seit {d} Tagen nicht committet', worktrees: '{n} Worktrees können aufgeräumt werden (Branch in {b} gemergt oder Ordner fehlt)', idle: 'Seit {d} Tagen unberührt. Archivieren?', port: 'Port {name} {port} ist reserviert, aber nichts läuft' },
     inbox: { pick: 'Anhaken, um gemeinsam zu verschieben', choose: 'Projekt wählen', why: '· {w}', unsure: 'Unsicher, Projekt wählen', move: 'Verschieben', moveN: 'Verschieben ({n})', picked: '{n} ausgewählt, jeweils ins gewählte Projekt', moved: '{n} verschoben', partial: 'Zu {p} hinzugefügt, aber das Original im Eingang wurde gerade geändert und nicht entfernt. Bitte selbst aufräumen', toSort: '{n} zu sortieren' },
     due: { label: 'Fällig am', today: 'Heute', overdue: 'Überfällig {d}', strip: 'Fällig', stripCount: 'Heute {today} · Überfällig {over}' }, prio: { label: 'Priorität', high: 'Hoch', medium: 'Mittel', low: 'Niedrig', none: 'Keine' }, progress: 'Unterpunkte erledigt {n}/{total}', addSub: '+ Unterpunkt', subNew: 'Unterpunkt hinzufügen, Enter',
     refresh: 'Aktualisieren', intro: 'Über das Projekt', todos: 'To-dos', files: 'Konfigurationsdateien', tasks: 'Sitzungen',
@@ -1218,6 +1226,7 @@ const STRINGS = {
     },
   },
   'pt-BR': {
+    groups: { more: 'Grupos e arquivo', move: 'Mover para “{g}”', create: 'Novo grupo…', createFor: 'Colocar “{p}” em um grupo novo', namePh: 'Nome do grupo, ex.: Hardware', ungroup: 'Tirar do grupo', ungrouped: 'Sem grupo', archive: 'Arquivar este projeto', unarchive: 'Desarquivar', archived: 'Arquivados ({n})' }, health: { changes: '{n} alterações sem commit há {d} dias', worktrees: '{n} worktrees podem ser limpos (branch mesclado em {b} ou pasta inexistente)', idle: 'Parado há {d} dias. Arquivar?', port: 'A porta {name} {port} está reservada, mas nada está rodando' },
     inbox: { pick: 'Marque para mover juntos', choose: 'Escolha um projeto', why: '· {w}', unsure: 'Não está claro, escolha um projeto', move: 'Mover', moveN: 'Mover ({n})', picked: '{n} selecionados, cada um vai para o projeto escolhido', moved: '{n} movidos', partial: 'Adicionado a {p}, mas o original na caixa de entrada acabou de mudar e não foi removido. Organize você mesmo', toSort: '{n} para triar' },
     due: { label: 'Prazo', today: 'Hoje', overdue: 'Atrasada {d}', strip: 'Prazos', stripCount: 'Hoje {today} · Atrasadas {over}' }, prio: { label: 'Prioridade', high: 'Alta', medium: 'Média', low: 'Baixa', none: 'Nenhuma' }, progress: 'Subitens concluídos {n}/{total}', addSub: '+ Subitem', subNew: 'Adicione um subitem e pressione Enter',
     refresh: 'Atualizar', intro: 'Sobre o projeto', todos: 'Pendências', files: 'Arquivos de configuração', tasks: 'Sessões',
@@ -1370,6 +1379,7 @@ const STRINGS = {
     },
   },
   'pt-PT': {
+    groups: { more: 'Grupos e arquivo', move: 'Mover para “{g}”', create: 'Novo grupo…', createFor: 'Pôr “{p}” num grupo novo', namePh: 'Nome do grupo, ex.: Hardware', ungroup: 'Tirar do grupo', ungrouped: 'Sem grupo', archive: 'Arquivar este projeto', unarchive: 'Desarquivar', archived: 'Arquivados ({n})' }, health: { changes: '{n} alterações sem commit há {d} dias', worktrees: '{n} worktrees podem ser limpos (ramo integrado em {b} ou pasta inexistente)', idle: 'Parado há {d} dias. Arquivar?', port: 'A porta {name} {port} está reservada, mas nada está a correr' },
     inbox: { pick: 'Marque para mover em conjunto', choose: 'Escolha um projeto', why: '· {w}', unsure: 'Não é claro, escolha um projeto', move: 'Mover', moveN: 'Mover ({n})', picked: '{n} selecionados, cada um vai para o projeto escolhido', moved: '{n} movidos', partial: 'Adicionado a {p}, mas o original na caixa de entrada acabou de mudar e não foi removido. Arrume-o manualmente', toSort: '{n} por triar' },
     due: { label: 'Prazo', today: 'Hoje', overdue: 'Em atraso {d}', strip: 'Prazos', stripCount: 'Hoje {today} · Em atraso {over}' }, prio: { label: 'Prioridade', high: 'Alta', medium: 'Média', low: 'Baixa', none: 'Nenhuma' }, progress: 'Subitens concluídos {n}/{total}', addSub: '+ Subitem', subNew: 'Adicione um subitem e prima Enter',
     refresh: 'Atualizar', intro: 'Sobre o projeto', todos: 'Tarefas pendentes', files: 'Ficheiros de configuração', tasks: 'Sessões',

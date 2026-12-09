@@ -121,9 +121,10 @@ function suggestProjects(profiles, items) {
 
 async function inboxSuggest({ items }) {
   if (!Array.isArray(items) || items.length > 500) throw codeError('INVALID_ITEMS');
-  const all = await listProjects();
+  const [all, layout] = await Promise.all([listProjects(), readLayout().catch(() => ({ archived: {} }))]);
   const profiles = [];
-  for (const p of all.filter((x) => !isInbox(x))) {
+  // 归档的项目不推荐
+  for (const p of all.filter((x) => !isInbox(x) && !layout.archived[x.id])) {
     // 单插件在途 Node 请求有上限，逐个读。读不到的项目只按名称比对。
     const [brief, refs] = await Promise.all([
       node('project/brief', { dir: p.id }).catch(() => ({ intro: null })),
@@ -142,8 +143,79 @@ async function moveItem({ dir, to, item }) {
   throw codeError('INVALID_ITEMS');
 }
 
+// ---------- 项目分组和归档：只存在这台电脑上（插件 /kv 的 layout 键），不写进项目文件 ----------
+// /kv 是整体覆盖写，所以先读出全部再改 layout，保留 style 等其他键；几次修改排队依次写。
+let layoutQueue = Promise.resolve();
+const GROUP_MAX = 40;
+
+function normalLayout(raw) {
+  const groups = Array.isArray(raw?.groups) ? raw.groups.filter((g) => typeof g === 'string' && g.trim()).map((g) => g.trim().slice(0, GROUP_MAX)) : [];
+  const of = {};
+  for (const [dir, g] of Object.entries(raw?.of || {})) if (typeof g === 'string' && groups.includes(g)) of[dir] = g;
+  const archived = {};
+  for (const [dir, v] of Object.entries(raw?.archived || {})) if (v === true) archived[dir] = true;
+  return { groups: [...new Set(groups)], of, archived };
+}
+
+async function readKv() {
+  const res = await fetch('/kv');
+  return res.ok ? res.json() : {};
+}
+
+async function readLayout() {
+  return normalLayout((await readKv()).layout);
+}
+
+function changeLayout(change) {
+  const run = layoutQueue.then(async () => {
+    const kv = await readKv();
+    const layout = normalLayout(kv.layout);
+    change(layout);
+    // 没有项目的分组自动去掉
+    layout.groups = layout.groups.filter((g) => Object.values(layout.of).includes(g));
+    const res = await fetch('/kv', { method: 'PUT', body: JSON.stringify({ ...kv, layout }) });
+    if (!res.ok) throw codeError('SAVE_FAILED', `HTTP ${res.status}`);
+    return layout;
+  });
+  layoutQueue = run.catch(() => {});
+  return run;
+}
+
+async function setProjectGroup({ dir, group }) {
+  await requireProject(dir);
+  const name = group === null || group === undefined ? null : String(group).trim();
+  if (name !== null && (!name || name.length > GROUP_MAX)) throw codeError('INVALID_GROUP');
+  return changeLayout((layout) => {
+    if (name === null) delete layout.of[dir];
+    else {
+      if (!layout.groups.includes(name)) layout.groups.push(name);
+      layout.of[dir] = name;
+    }
+  });
+}
+
+async function setArchived({ dir, archived }) {
+  // 取消归档不核对项目：项目刚从 Cindy 移除时也能清掉记录。
+  if (archived) await requireProject(dir);
+  return changeLayout((layout) => {
+    if (archived) layout.archived[dir] = true;
+    else delete layout.archived[dir];
+  });
+}
+
+// 体检：登记的端口从隧道进程读，交给工作进程一起检查有没有在监听。
+async function health({ dir }) {
+  await requireProject(dir);
+  const ports = await tunnelList().then((state) => state.ports?.[dir] || []).catch(() => []);
+  return node('project/health', { dir, ports: ports.map(({ name, port }) => ({ name, port })) });
+}
+
 const OPS = {
   projects: () => listProjects(),
+  layout: () => readLayout(),
+  setProjectGroup,
+  setArchived,
+  health,
   inboxSuggest,
   moveItem,
   snapshot: ({ dir }) => node('project/snapshot', { dir }),

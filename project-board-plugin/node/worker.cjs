@@ -4,6 +4,7 @@
 const fs = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
 const path = require('node:path');
 const readline = require('node:readline');
 const { execFile, spawn } = require('node:child_process');
@@ -312,6 +313,85 @@ async function summary({ dir }) {
   // 总览「到期」卡用：未完成且有截止日期的待办（今天到期、过期由页面按本机日期判断）。
   const due = items.filter((t) => !t.done && t.due).slice(0, MAX_DUE).map(({ line, text, title, due: date, priority }) => ({ line, text, title, due: date, priority }));
   return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, due, candidates: (await readCandidates(dir)).length, git: repo };
+}
+
+// ---------- 项目体检：只读，只给事实，提示规则在页面里 ----------
+/** 127.0.0.1 上这个端口有没有程序在监听（连得上就算）。 */
+function listening(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: '127.0.0.1', port });
+    const done = (ok) => { socket.destroy(); resolve(ok); };
+    socket.setTimeout(400, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+const WORKTREE_GRACE = 24 * 3600 * 1000;
+
+const mtimeOf = async (dir, rel) => {
+  try {
+    return (await fs.stat(await projectPath(dir, rel))).mtimeMs;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * 体检用的事实：最近一次提交时间（当前分支和所有分支）、未提交改动数、待办和资料文件的修改时间、
+ * .cindy-worktrees/ 下可以清理的 worktree（建了超过一天、分支已合入主工作区所在的分支且没有改动，或目录已经不在），以及登记的端口有没有在监听。
+ * 只跑只读的 git 命令，不删任何东西。
+ */
+async function health({ dir, ports }) {
+  const portList = Array.isArray(ports) ? ports.filter((p) => Number.isInteger(p?.port) && p.port > 0 && p.port < 65536).slice(0, 20) : [];
+  const [todosMtime, notesMtime, portStates] = await Promise.all([
+    mtimeOf(dir, DOCS.todos), mtimeOf(dir, DOCS.notes),
+    Promise.all(portList.map(async (p) => ({ name: String(p.name || ''), port: p.port, listening: await listening(p.port) }))),
+  ]);
+  const out = { git: null, todosMtime, notesMtime, ports: portStates };
+  if ((await git(dir, ['rev-parse', '--is-inside-work-tree'])) !== 'true') return out;
+  const root = await git(dir, ['rev-parse', '--show-toplevel']);
+  const [head, any, porcelain, list] = await Promise.all([
+    git(dir, ['log', '-1', '--format=%ct']),
+    git(dir, ['log', '-1', '--all', '--format=%ct']),
+    git(dir, ['status', '--porcelain=v1']),
+    git(dir, ['worktree', 'list', '--porcelain']),
+  ]);
+  const blocks = (list ?? '').split('\n\n').filter(Boolean).map((block) => {
+    const lines = block.split('\n');
+    return {
+      path: lines[0].replace(/^worktree /, ''),
+      branch: lines.find((l) => l.startsWith('branch '))?.replace(/^branch refs\/heads\//, '') ?? null,
+      prunable: lines.some((l) => l.startsWith('prunable')),
+    };
+  });
+  // 第一个是主工作区；它所在的分支当作「主分支」。
+  const mainBranch = blocks[0]?.branch ?? null;
+  const merged = mainBranch ? new Set(((await git(dir, ['branch', '--merged', mainBranch, '--format=%(refname:short)'])) ?? '').split('\n').filter(Boolean)) : new Set();
+  const wtRoot = root ? path.join(root, WORKTREES_DIR) + path.sep : null;
+  const staleWorktrees = [];
+  for (const wt of blocks.slice(1)) {
+    if (!wtRoot || !path.resolve(wt.path).startsWith(wtRoot)) continue; // 只看看板和 Cindy 建在 .cindy-worktrees/ 下的
+    if (wt.prunable) { staleWorktrees.push({ path: wt.path, branch: wt.branch, reason: 'missing' }); continue; }
+    // 真实路径也要在仓库里（.cindy-worktrees 是指向外面的软链接时不进去跑 git）。
+    const real = await fs.realpath(wt.path).catch(() => null);
+    const realRoot = await fs.realpath(root).catch(() => null);
+    if (!real || !realRoot || !real.startsWith(realRoot + path.sep)) continue;
+    // 刚开的任务分支和主分支在同一个提交上，也算「已合入」；建好不到一天的不提示。
+    const createdAt = (await fs.stat(path.join(real, '.git')).catch(() => null))?.mtimeMs ?? Date.now();
+    if (Date.now() - createdAt < WORKTREE_GRACE) continue;
+    if (wt.branch && wt.branch !== mainBranch && merged.has(wt.branch) && (await git(real, ['status', '--porcelain=v1'])) === '') {
+      staleWorktrees.push({ path: wt.path, branch: wt.branch, reason: 'merged' });
+    }
+  }
+  out.git = {
+    lastCommitAt: head ? Number(head) * 1000 : null,
+    lastAnyCommitAt: any ? Number(any) * 1000 : null,
+    changedFiles: porcelain ? porcelain.split('\n').length : 0,
+    mainBranch,
+    staleWorktrees,
+  };
+  return out;
 }
 
 /** 判断消息归属用的项目简介：只读 project.md 开头一段，不跑 git，项目多时也快。 */
@@ -1153,6 +1233,7 @@ const METHODS = {
   'project/branch': branch,
   'project/snapshot': snapshot,
   'project/summary': summary,
+  'project/health': health,
   'project/brief': brief,
   'project/search': search,
   'project/read-knowledge': readKnowledge,

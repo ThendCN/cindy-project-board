@@ -17,6 +17,8 @@ let current = null; // { id, label }：正在看的项目（总览时保留上�
 let view = 'project'; // 'project' 单个项目 / 'all' 全部项目总览
 let snap = null;
 let taskList = null; // null = 尚未读到；{ error } = 读取失败
+let layout = { groups: [], of: {}, archived: {} }; // 分组和归档（存在这台电脑上）
+const isArchived = (p) => Boolean(layout.archived[p.id]);
 const stats = new Map(); // 项目 id → { tasks, summary }：项目栏和总览用；读不到为 null（旧版 Cindy 没有任务接口）
 let ask = null; // { heading, title, text }
 let selected = null; // 多选模式下为选中待办的文字集合（按文字记，AI 改动文件导致行号变化时不丢），不在多选模式时为 null
@@ -418,7 +420,7 @@ function sortChip(key, item) {
   pick.title = S.inbox.pick;
   const select = document.createElement('select');
   select.append(new Option(S.inbox.choose, ''));
-  for (const p of projects) if (!isInbox(p)) select.append(new Option(p.label, p.id));
+  for (const p of projects) if (!isInbox(p) && !isArchived(p)) select.append(new Option(p.label, p.id));
   select.value = targetOf(key);
   const sug = suggestions.get(key);
   const why = h('span', 'why', sug?.project ? fmt(S.inbox.why, { w: sug.why.join('、') }) : suggestions.has(key) ? S.inbox.unsure : '');
@@ -1044,7 +1046,7 @@ async function load() {
   loadShare(false).catch(() => {});
   // 当前项目的待办数和改动数直接用刚读到的资料，不再跑一遍 git
   const open = snap.todos.filter((t) => !t.done).length;
-  stats.set(dir, { tasks: Array.isArray(taskList) ? taskList : null, summary: { openTodos: open, due: snap.todos.filter((t) => !t.done && t.due), candidates: snap.candidates.length, git: snap.git && { branch: snap.git.branch, changedFiles: snap.git.changedFiles } } });
+  stats.set(dir, { tasks: Array.isArray(taskList) ? taskList : null, health: stats.get(dir)?.health ?? null, summary: { openTodos: open, due: snap.todos.filter((t) => !t.done && t.due), candidates: snap.candidates.length, git: snap.git && { branch: snap.git.branch, changedFiles: snap.git.changedFiles } } });
   loadStats(false).catch(() => {});
 }
 
@@ -1578,17 +1580,23 @@ async function loadOverview() {
   notice('');
   redrawOverview();
 }
-const redrawOverview = () => withKept(() => renderOverview(projects.map((p) => ({ project: p, ...stats.get(p.id) }))));
+const redrawOverview = () => withKept(() => renderOverview(projects.filter((p) => !isArchived(p)).map((p) => ({ project: p, ...stats.get(p.id) }))));
 
 // 读各项目的任务；full 时再读待办数和 Git 摘要（每个项目都要跑 git，只在整体刷新时读），否则沿用上次的。
 async function loadStats(full) {
   await Promise.all(projects.map(async (p) => {
     const prev = stats.get(p.id);
-    const [tasks, summary] = await Promise.allSettled([
+    const [tasks, summary, health] = await Promise.allSettled([
       call('tasks', { dir: p.id }),
       full || !prev?.summary ? call('summary', { dir: p.id }) : prev.summary,
+      // 体检只在整体刷新时做（要跑几条 git 和探测端口），归档的项目不查
+      full && !isArchived(p) ? call('health', { dir: p.id }) : prev?.health ?? null,
     ]);
-    stats.set(p.id, { tasks: tasks.status === 'fulfilled' ? tasks.value : null, summary: summary.status === 'fulfilled' ? summary.value : null });
+    stats.set(p.id, {
+      tasks: tasks.status === 'fulfilled' ? tasks.value : null,
+      summary: summary.status === 'fulfilled' ? summary.value : null,
+      health: health.status === 'fulfilled' ? health.value : null,
+    });
   }));
   renderRail();
 }
@@ -1606,7 +1614,7 @@ function taskCounts(tasks) {
 function renderRail() {
   document.body.classList.toggle('has-rail', projects.length > 1);
   if (projects.length < 2) return;
-  const item = (id, label, badges) => {
+  const item = (id, label, badges, project) => {
     const b = document.createElement('button');
     b.type = 'button';
     const active = id === ALL ? view === 'all' : view === 'project' && current?.id === id;
@@ -1621,6 +1629,14 @@ function renderRail() {
     b.title = label;
     b.append(name, line);
     b.addEventListener('click', () => switchTo(id));
+    if (project) {
+      // 右键或悬停时的「⋯」：移到分组、新建分组、归档
+      const more = h('span', 'rail-more', '⋯');
+      more.title = S.groups.more;
+      more.addEventListener('click', (e) => { e.stopPropagation(); openProjectMenu(project, e.clientX, e.clientY); });
+      b.append(more);
+      b.addEventListener('contextmenu', (e) => { e.preventDefault(); openProjectMenu(project, e.clientX, e.clientY); });
+    }
     return b;
   };
   const badge = (cls, text) => {
@@ -1629,7 +1645,7 @@ function renderRail() {
     span.textContent = text;
     return span;
   };
-  $('rail').replaceChildren(item(ALL, S.allProjects, []), ...projects.map((p) => {
+  const projectItem = (p) => {
     const { tasks, summary } = stats.get(p.id) || {};
     const c = tasks ? taskCounts(tasks) : null;
     const badges = [];
@@ -1642,8 +1658,91 @@ function renderRail() {
       badges.push(badge('', fmt(S.overview.todos, { n: summary.openTodos })));
     }
     if (isPublic(p.id)) badges.push(badge('dot public', S.share.badge));
-    return item(p.id, p.label, badges);
-  }));
+    return item(p.id, p.label, badges, p);
+  };
+  const nodes = [item(ALL, S.allProjects, [])];
+  const live = projects.filter((p) => !isArchived(p));
+  // 有分组时按分组顺序排，最后是未分组；没有分组时照旧一列。
+  const groups = layout.groups.filter((g) => live.some((p) => layout.of[p.id] === g));
+  if (groups.length) {
+    for (const g of [...groups, null]) {
+      const list = live.filter((p) => (g === null ? !groups.includes(layout.of[p.id]) : layout.of[p.id] === g));
+      if (!list.length) continue;
+      const head = h('div', 'rail-group');
+      head.append(h('span', '', g ?? S.groups.ungrouped), h('span', '', String(list.length)));
+      nodes.push(head, ...list.map(projectItem));
+    }
+  } else {
+    nodes.push(...live.map(projectItem));
+  }
+  const archived = projects.filter(isArchived);
+  if (archived.length) {
+    const details = document.createElement('details');
+    details.className = 'rail-archived';
+    details.open = railArchivedOpen || archived.some((p) => view === 'project' && current?.id === p.id);
+    details.addEventListener('toggle', () => { railArchivedOpen = details.open; });
+    details.append(h('summary', '', fmt(S.groups.archived, { n: archived.length })), ...archived.map(projectItem));
+    nodes.push(details);
+  }
+  $('rail').replaceChildren(...nodes);
+}
+let railArchivedOpen = false;
+
+// ---------- 分组和归档的菜单 ----------
+function closeMenu() {
+  $('menu').hidden = true;
+}
+
+function openProjectMenu(project, x, y) {
+  const menu = $('menu');
+  const entry = (label, run) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+    b.textContent = label;
+    b.addEventListener('click', () => { closeMenu(); run(); });
+    return b;
+  };
+  const mine = layout.of[project.id];
+  const items = [h('div', 'menu-title', project.label)];
+  for (const g of layout.groups) if (g !== mine) items.push(entry(fmt(S.groups.move, { g }), () => saveLayout('setProjectGroup', { dir: project.id, group: g })));
+  items.push(entry(S.groups.create, () => askGroupName(project)));
+  if (mine) items.push(entry(S.groups.ungroup, () => saveLayout('setProjectGroup', { dir: project.id, group: null })));
+  items.push(h('hr', ''));
+  items.push(isArchived(project)
+    ? entry(S.groups.unarchive, () => saveLayout('setArchived', { dir: project.id, archived: false }))
+    : entry(S.groups.archive, () => saveLayout('setArchived', { dir: project.id, archived: true })));
+  menu.replaceChildren(...items);
+  menu.hidden = false;
+  const { width, height } = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`;
+  menu.querySelector('button')?.focus();
+}
+
+function askGroupName(project) {
+  const dialog = $('group-dialog');
+  $('group-title').textContent = fmt(S.groups.createFor, { p: project.label });
+  const input = $('group-name');
+  input.value = '';
+  input.placeholder = S.groups.namePh;
+  dialog.returnValue = '';
+  dialog.addEventListener('close', () => {
+    const name = input.value.trim();
+    if (dialog.returnValue === 'ok' && name) saveLayout('setProjectGroup', { dir: project.id, group: name });
+  }, { once: true });
+  dialog.showModal();
+}
+
+async function saveLayout(op, args) {
+  try {
+    layout = await call(op, args);
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+    return;
+  }
+  renderRail();
+  if (view === 'all') redrawOverview();
 }
 
 function renderOverview(rows) {
@@ -1719,8 +1818,44 @@ function projectCard(row) {
   ].filter(Boolean).join(' · ');
 
   card.append(head, badges, meta);
+  const hints = healthHints(row);
+  if (hints.length) {
+    const box = h('div', 'pc-health');
+    for (const [level, text, title] of hints) {
+      const line = h('div', level, text);
+      if (title) line.title = title;
+      box.append(line);
+    }
+    card.append(box);
+  }
   card.addEventListener('click', () => switchTo(row.project.id));
+  card.addEventListener('contextmenu', (e) => { e.preventDefault(); openProjectMenu(row.project, e.clientX, e.clientY); });
   return card;
+}
+
+// ---------- 项目体检：只提示，不自动处理 ----------
+const DAY = 86400000;
+const STALE_CHANGES_DAYS = 7; // 有未提交改动且这么多天没提交
+const IDLE_DAYS = 30; // 提交、任务、待办和资料都这么多天没动
+
+/** 一张项目卡片下方的体检提示：[级别, 文字, 悬停说明]。 */
+function healthHints(row) {
+  const hl = row.health;
+  if (!hl) return [];
+  const now = Date.now();
+  const days = (ms) => Math.floor((now - ms) / DAY);
+  const out = [];
+  const g = hl.git;
+  const changed = row.summary?.git?.changedFiles ?? g?.changedFiles ?? 0;
+  if (g?.lastCommitAt && changed && now - g.lastCommitAt > STALE_CHANGES_DAYS * DAY) out.push(['warn', fmt(S.health.changes, { n: changed, d: days(g.lastCommitAt) })]);
+  if (g?.staleWorktrees?.length) {
+    out.push(['warn', fmt(S.health.worktrees, { n: g.staleWorktrees.length, b: g.mainBranch || 'main' }), g.staleWorktrees.map((w) => `${w.branch || '—'} · ${w.path}`).join('\n')]);
+  }
+  const lastTask = Array.isArray(row.tasks) ? Math.max(0, ...row.tasks.map((t) => t.lastActivityAt || 0)) : 0;
+  const last = Math.max(g?.lastAnyCommitAt || 0, hl.todosMtime || 0, hl.notesMtime || 0, lastTask);
+  if (!isInbox(row.project) && last && now - last > IDLE_DAYS * DAY) out.push(['info', fmt(S.health.idle, { d: days(last) })]);
+  for (const p of hl.ports || []) if (!p.listening) out.push(['info', fmt(S.health.port, { name: p.name, port: p.port })]);
+  return out;
 }
 
 // ---------- 全文搜索：跨所有项目搜待办、收集的资料和知识文档 ----------
@@ -1903,8 +2038,12 @@ async function init() {
   });
   $('share-confirm-check').addEventListener('change', () => { $('share-confirm-ok').disabled = !$('share-confirm-check').checked; });
 
+  document.addEventListener('click', (e) => { if (!$('menu').hidden && !$('menu').contains(e.target)) closeMenu(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+  window.addEventListener('blur', closeMenu);
   try {
     projects = await call('projects');
+    layout = await call('layout').catch(() => layout);
   } catch (err) {
     notice(err.code === 'HOST_TOO_OLD' ? S.hostTooOld : fmt(S.failed, { m: err.message }));
     return;
