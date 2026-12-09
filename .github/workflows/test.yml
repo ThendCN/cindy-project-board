@@ -1,0 +1,22 @@
+name: test
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # 每条测试最多 2 分钟，卡住的测试直接报失败，不拖住整个任务
+      - run: node --test --test-timeout=120000 tests/*.test.cjs
+        shell: bash

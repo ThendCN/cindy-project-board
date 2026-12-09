@@ -13,14 +13,11 @@ const readline = require('node:readline');
 const WORKER = path.join(__dirname, '..', 'project-board-plugin', 'node', 'worker.cjs');
 
 let child;
-let stateDir; // 工作进程的本机配置目录（信任记录在这里）
 let nextId = 1;
 const waiting = new Map();
 
 before(() => {
-  // 信任记录写进临时目录，不碰本机真实的配置目录。
-  stateDir = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'project-board-worker-state-'));
-  child = spawn(process.execPath, [WORKER], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, PROJECT_BOARD_STATE_DIR: stateDir } });
+  child = spawn(process.execPath, [WORKER], { stdio: ['pipe', 'pipe', 'inherit'] });
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     const msg = JSON.parse(line);
     waiting.get(msg.id)?.(msg);
@@ -52,6 +49,21 @@ async function project(files = {}) {
   return dir;
 }
 const read = (dir, rel) => fs.readFile(path.join(dir, rel), 'utf8');
+
+/**
+ * 建软链接，kind 是 file 或 dir。目录在 Windows 上建 junction（不需要特殊权限，target 要用绝对路径）。
+ * Windows 上建文件符号链接需要开发者模式或管理员权限；没有权限时把这条测试标成跳过并写明原因，返回 false。
+ */
+async function symlink(t, target, file, kind = 'file') {
+  try {
+    await fs.symlink(target, file, process.platform === 'win32' && kind === 'dir' ? 'junction' : kind);
+    return true;
+  } catch (err) {
+    if (process.platform !== 'win32' || err.code !== 'EPERM') throw err;
+    t.skip('Windows 上没有建立文件符号链接的权限（需要开发者模式或管理员权限）');
+    return false;
+  }
+}
 
 const TODOS = '# 待办\n\n## 登录页\n- [ ] 修复错位\n- [x] 重构布局\n\n## 工程\n- [ ] 补截图\n';
 
@@ -167,9 +179,9 @@ test('保存项目介绍前核对文件是否被别处改过，改过就不覆�
   assert.equal(await read(dir, '.cindy/project.md'), '新介绍');
 });
 
-test('保存配置文件：README / AGENTS.md / CLAUDE.md 可改，软链接写到真实文件，其他文档不能经这里改', async () => {
+test('保存配置文件：README / AGENTS.md / CLAUDE.md 可改，软链接写到真实文件，其他文档不能经这里改', async (t) => {
   const dir = await project({ 'AGENTS.md': '# 旧\n', 'README.md': '' });
-  await fs.symlink('AGENTS.md', path.join(dir, 'CLAUDE.md'));
+  if (!(await symlink(t, 'AGENTS.md', path.join(dir, 'CLAUDE.md')))) return;
   assert.deepEqual(await call('project/write-doc', { dir, id: 'claude', content: '# 新\n', expected: '# 旧\n' }), { ok: true });
   assert.equal(await read(dir, 'AGENTS.md'), '# 新\n');
   assert.ok((await fs.lstat(path.join(dir, 'CLAUDE.md'))).isSymbolicLink());
@@ -190,9 +202,9 @@ test('加入资料入口：按语言写入 AGENTS.md、让 CLAUDE.md 导入它�
   assert.equal(await read(dir, 'AGENTS.md'), agents);
 });
 
-test('CLAUDE.md 是指向 AGENTS.md 的软链接时，只写一次，并且保留软链接', async () => {
+test('CLAUDE.md 是指向 AGENTS.md 的软链接时，只写一次，并且保留软链接', async (t) => {
   const dir = await project({ 'AGENTS.md': '# 规范\n' });
-  await fs.symlink('AGENTS.md', path.join(dir, 'CLAUDE.md'));
+  if (!(await symlink(t, 'AGENTS.md', path.join(dir, 'CLAUDE.md')))) return;
   assert.deepEqual(await call('project/add-entry', { dir, lang: 'zh-CN' }), { agents: 'added', claude: 'exists' });
   assert.ok((await fs.lstat(path.join(dir, 'CLAUDE.md'))).isSymbolicLink());
   assert.equal((await read(dir, 'AGENTS.md')).match(/## 项目资料/g).length, 1);
@@ -373,22 +385,61 @@ test('拒绝相对路径和未知方法', async () => {
   assert.equal((await rpc('project/unknown', { dir: '/tmp' })).error.code, -32601);
 });
 
-// ---------- 资料库文件：预览；上传、删除、用系统应用打开已停用 ----------
+// ---------- 资料库文件：上传、删除、预览 ----------
 
-test('上传、删除资料库文件、用系统应用打开已停用：一律返回 FEATURE_DISABLED，文件不动', async () => {
-  const dir = await project({ [`${KNOWLEDGE}/a.png`]: 'png' });
-  for (const [method, params] of [
-    ['project/upload-begin', { name: 'x.txt', size: 1 }],
-    ['project/upload-chunk', { uploadId: '0123456789abcdef', offset: 0, data: 'eA==' }],
-    ['project/upload-finish', { uploadId: '0123456789abcdef' }],
-    ['project/upload-abort', { uploadId: '0123456789abcdef' }],
-    ['project/remove-file', { name: 'a.png' }],
-    ['project/open-file', { name: 'a.png' }],
-  ]) {
-    assert.match((await rpc(method, { dir, ...params })).error.message, /^FEATURE_DISABLED: /, method);
+/** 像看板一样分块上传，返回保存后的文件名。 */
+async function upload(dir, name, content, chunk = 4) {
+  const bytes = Buffer.from(content);
+  const { uploadId } = await call('project/upload-begin', { dir, name, size: bytes.length });
+  for (let offset = 0; offset < bytes.length; offset += chunk) {
+    await call('project/upload-chunk', { dir, uploadId, offset, data: bytes.subarray(offset, offset + chunk).toString('base64') });
   }
-  assert.deepEqual(await fs.readdir(path.join(dir, KNOWLEDGE)), ['a.png']);
-  assert.equal(await read(dir, `${KNOWLEDGE}/a.png`), 'png');
+  return (await call('project/upload-finish', { dir, uploadId })).name;
+}
+
+test('上传文件：分块写入、重发同一块不写重、同名加序号、不留临时文件', async () => {
+  const dir = await project({ [`${KNOWLEDGE}/报告.pdf`]: 'old' });
+  assert.equal(await upload(dir, '报告.pdf', '%PDF-新内容'), '报告 (2).pdf');
+  assert.equal(await read(dir, `${KNOWLEDGE}/报告 (2).pdf`), '%PDF-新内容');
+  assert.equal(await read(dir, `${KNOWLEDGE}/报告.pdf`), 'old');
+
+  const { uploadId } = await call('project/upload-begin', { dir, name: 'a.txt', size: 6 });
+  const chunk = { dir, uploadId, offset: 0, data: Buffer.from('abc').toString('base64') };
+  await call('project/upload-chunk', chunk);
+  await call('project/upload-chunk', chunk);
+  assert.match((await rpc('project/upload-finish', { dir, uploadId })).error.message, /incomplete/);
+  await call('project/upload-chunk', { ...chunk, offset: 3, data: Buffer.from('def').toString('base64') });
+  assert.deepEqual(await call('project/upload-finish', { dir, uploadId }), { ok: true, name: 'a.txt' });
+  assert.equal(await read(dir, `${KNOWLEDGE}/a.txt`), 'abcdef');
+  assert.deepEqual((await fs.readdir(path.join(dir, KNOWLEDGE))).filter((n) => n.startsWith('.')), []);
+});
+
+test('上传文件名去掉路径和开头的点，notes.md 留给收集的资料；超大、越界和别的项目的上传都被拒绝', async () => {
+  const dir = await project();
+  assert.equal(await upload(dir, '../../etc/passwd', 'x'), 'passwd');
+  assert.equal(await upload(dir, 'C:\\Users\\.secret.txt', 'x'), 'secret.txt');
+  assert.equal(await upload(dir, 'notes.md', '# 上传的'), 'notes (2).md');
+  await assert.rejects(read(dir, `${KNOWLEDGE}/notes.md`), { code: 'ENOENT' });
+
+  assert.match((await rpc('project/upload-begin', { dir, name: 'big.bin', size: 50 * 1024 * 1024 + 1 })).error.message, /at most/);
+  assert.match((await rpc('project/upload-begin', { dir, name: '...', size: 1 })).error.message, /1-200/);
+  const { uploadId } = await call('project/upload-begin', { dir, name: 'b.txt', size: 2 });
+  assert.match((await rpc('project/upload-chunk', { dir, uploadId, offset: 1, data: Buffer.from('xy').toString('base64') })).error.message, /outside/);
+  assert.match((await rpc('project/upload-chunk', { dir: await project(), uploadId, offset: 0, data: '' })).error.message, /not found/);
+  assert.deepEqual(await call('project/upload-abort', { dir, uploadId }), { ok: true });
+  assert.deepEqual((await fs.readdir(path.join(dir, KNOWLEDGE))).filter((n) => n.startsWith('.')), []);
+});
+
+test('删除资料库文件；notes.md、子目录、软链接和路径穿越都不能经这里删', async (t) => {
+  const dir = await project({ [`${KNOWLEDGE}/a.png`]: 'png', [`${KNOWLEDGE}/notes.md`]: 'n', [`${KNOWLEDGE}/sub/x.md`]: 'x', '.cindy/project.md': 'p' });
+  if (!(await symlink(t, '../project.md', path.join(dir, KNOWLEDGE, 'link.md')))) return;
+  assert.deepEqual(await call('project/remove-file', { dir, name: 'a.png' }), { ok: true });
+  await assert.rejects(read(dir, `${KNOWLEDGE}/a.png`), { code: 'ENOENT' });
+  for (const name of ['notes.md', 'sub', 'sub/x.md', 'link.md', '../project.md', 'missing.png']) {
+    assert.ok((await rpc('project/remove-file', { dir, name })).error, `should reject ${name}`);
+  }
+  assert.equal(await read(dir, '.cindy/project.md'), 'p');
+  assert.equal(await read(dir, `${KNOWLEDGE}/notes.md`), 'n');
 });
 
 /** 按 127.0.0.1 访问预览地址；host 用来模拟别的域名指向本机。 */
@@ -424,6 +475,13 @@ test('预览地址：只在 127.0.0.1 提供本次授权的文件，非 PDF 放�
   assert.equal((await fetchLocal(svg.url.replace(/\/[0-9a-f]{32}\//, `/${'0'.repeat(32)}/`))).status, 404);
   assert.match((await rpc('project/file-url', { dir, name: 'b.docx' })).error.message, /cannot be previewed/);
   assert.ok((await rpc('project/file-url', { dir, name: '../project.md' })).error);
+});
+
+test('用系统应用打开：文件名不合法或不存在时报错，不启动任何程序', async () => {
+  const dir = await project();
+  for (const name of ['../x.docx', 'missing.docx', 'notes.md', '']) {
+    assert.ok((await rpc('project/open-file', { dir, name })).error, `should reject ${name}`);
+  }
 });
 
 // ---------- 知识候选 ----------
@@ -468,10 +526,10 @@ test('不合规的候选被拒绝且不留记录', async () => {
   assert.deepEqual(await pending(dir), []);
 });
 
-test('候选文件是软链接时拒绝，不写到项目外', async () => {
+test('候选文件是软链接时拒绝，不写到项目外', async (t) => {
   const outside = await project({ 'secret.md': '外面的文件\n' });
   const dir = await project({ '.cindy/project-knowledge/keep.md': '' });
-  await fs.symlink(path.join(outside, 'secret.md'), path.join(dir, '.cindy/project-knowledge/link.md'));
+  if (!(await symlink(t, path.join(outside, 'secret.md'), path.join(dir, '.cindy/project-knowledge/link.md')))) return;
   assert.ok((await rpc('project/propose-knowledge', { dir, ...ARCH, file: 'link.md' })).error);
   assert.equal(await read(outside, 'secret.md'), '外面的文件\n');
 });
@@ -543,24 +601,82 @@ const gitIn = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 
 async function repo(files = { 'a.txt': '原文\n' }) {
   const dir = await project(files);
   gitIn(dir, 'init', '-q');
+  // Windows 上的 git 默认检出时把 LF 换成 CRLF，测试要比对原文，关掉。
+  gitIn(dir, 'config', 'core.autocrlf', 'false');
   gitIn(dir, 'add', '.');
   gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
   return dir;
 }
 
-test('插件不再建、撤 worktree：对应的方法不存在，仓库里不多出目录和分支', async () => {
+test('同时开两个任务：各有独立 worktree 和分支，改同一个文件互不影响，主工作目录不变', async () => {
   const dir = await repo();
-  assert.equal((await rpc('project/create-worktree', { dir })).error.code, -32601);
-  assert.equal((await rpc('project/remove-worktree', { dir, name: 'todo-0123abcd' })).error.code, -32601);
-  await assert.rejects(fs.lstat(path.join(dir, '.cindy-worktrees')), { code: 'ENOENT' });
-  assert.equal(gitIn(dir, 'branch', '--list', 'cindy/*'), '');
+  const [one, two] = await Promise.all([
+    call('project/create-worktree', { dir }),
+    call('project/create-worktree', { dir }),
+  ]);
+  assert.notEqual(one.path, two.path);
+  assert.notEqual(one.branch, two.branch);
+  assert.equal(gitIn(one.path, 'rev-parse', '--abbrev-ref', 'HEAD'), one.branch);
+  await fs.writeFile(path.join(one.path, 'a.txt'), '任务一\n');
+  await fs.writeFile(path.join(two.path, 'a.txt'), '任务二\n');
+  assert.equal(await read(one.path, 'a.txt'), '任务一\n');
+  assert.equal(await read(two.path, 'a.txt'), '任务二\n');
+  assert.equal(await read(dir, 'a.txt'), '原文\n');
+  assert.equal(gitIn(dir, 'status', '--porcelain'), '');
 });
 
-test('快照能区分没有提交的仓库：主视图据此决定是否请任务建 worktree、是否提醒可能冲突', async () => {
+test('建 worktree 不改 .gitignore，排除规则只写一次，已有文件内容保留', async () => {
+  const dir = await repo();
+  await fs.writeFile(path.join(dir, '.git/info/exclude'), '*.local');
+  await call('project/create-worktree', { dir });
+  await call('project/create-worktree', { dir });
+  assert.equal(await read(dir, '.git/info/exclude'), '*.local\n/.cindy-worktrees/\n');
+  await assert.rejects(read(dir, '.gitignore'));
+});
+
+test('项目目录是仓库子目录时，worktree 建在仓库根下，返回对应的子目录', async () => {
+  const root = await repo({ 'sub/a.txt': '原文\n' });
+  const made = await call('project/create-worktree', { dir: path.join(root, 'sub') });
+  assert.equal(await read(made.path, 'a.txt'), '原文\n');
+  assert.equal(path.basename(made.path), 'sub');
+  assert.equal(path.dirname(path.dirname(made.path)), path.join(await fs.realpath(root), '.cindy-worktrees'));
+});
+
+test('不是 git 仓库或还没有提交时不建 worktree，返回 null', async () => {
+  const plain = await project();
+  assert.equal(await call('project/create-worktree', { dir: plain }), null);
+  const empty = await project();
+  gitIn(empty, 'init', '-q');
+  assert.equal(await call('project/create-worktree', { dir: empty }), null);
+});
+
+test('快照能区分建不了 worktree 的项目：主视图据此提醒可能冲突', async () => {
   const empty = await project();
   gitIn(empty, 'init', '-q');
   assert.deepEqual((await call('project/snapshot', { dir: empty })).git.commits, []);
   assert.equal((await call('project/snapshot', { dir: await repo() })).git.commits.length, 1);
+});
+
+test('git 建不成 worktree 时把原因报出来', async () => {
+  const dir = await repo();
+  await fs.writeFile(path.join(dir, '.cindy-worktrees'), '占位，不是目录\n');
+  const res = await rpc('project/create-worktree', { dir });
+  assert.ok(res.error?.message);
+});
+
+test('撤销 worktree：干净的连分支一起删；有改动的拒绝，不丢东西；不合法的名字拒绝', async () => {
+  const dir = await repo();
+  const clean = await call('project/create-worktree', { dir });
+  await call('project/remove-worktree', { dir, name: clean.name });
+  await assert.rejects(fs.stat(clean.path));
+  assert.equal(gitIn(dir, 'branch', '--list', clean.branch), '');
+
+  const dirty = await call('project/create-worktree', { dir });
+  await fs.writeFile(path.join(dirty.path, 'a.txt'), '任务已经改了\n');
+  await assert.rejects(call('project/remove-worktree', { dir, name: dirty.name }));
+  assert.equal(await read(dirty.path, 'a.txt'), '任务已经改了\n');
+
+  await assert.rejects(call('project/remove-worktree', { dir, name: '../../a.txt' }), /invalid worktree name/);
 });
 
 test('全文搜索：不区分大小写、多个词都要出现，覆盖待办、资料和知识库 Markdown 文档', async () => {
@@ -597,327 +713,220 @@ test('全文搜索：结果过多时截断并标出；空搜索词被拒绝；�
   assert.deepEqual(await call('project/search', { dir: await project(), query: '任何' }), { hits: [], more: false });
 });
 
-// ---------- 软链接：指向项目内的照常读写，指向项目外的一律拒绝（读、写、上传、删除各一组） ----------
-const SECRET = '项目外的内容\n';
-/** 项目外的一个目录，里面放着不该被看板读到或改到的文件。 */
-const outsideDir = () => project({ 'secret.md': SECRET, 'todos.md': '- [ ] 外面的待办\n', 'project.md': '外面的介绍', 'notes.md': SECRET, 'a.png': 'png' });
-const link = (target, dir, rel) => fs.symlink(target, path.join(dir, rel));
-async function rejectsOutside(method, params) {
-  const res = await rpc(method, params);
-  assert.match(res.error?.message ?? '', /^OUTSIDE_PROJECT: /, `${method} should be rejected: ${JSON.stringify(res)}`);
-}
-const unchanged = async (outside) => {
-  assert.deepEqual((await fs.readdir(outside)).sort(), ['a.png', 'notes.md', 'project.md', 'secret.md', 'todos.md']);
-  assert.equal(await read(outside, 'secret.md'), SECRET);
-  assert.equal(await read(outside, 'todos.md'), '- [ ] 外面的待办\n');
-  assert.equal(await read(outside, 'notes.md'), SECRET);
-};
+// ---------- 软链接：指向项目外的拒绝，项目内的照常放行 ----------
+const OUTSIDE = /OUTSIDE_PROJECT/;
 
-test('读：指向项目外的文件、目录、上级目录都读不到，快照和简介里按不存在处理', async () => {
-  const outside = await outsideDir();
-  // 文件本身是指向项目外的软链接
-  const fileLink = await project({ [`${KNOWLEDGE}/keep.md`]: '# 留着\n' });
-  await link(path.join(outside, 'secret.md'), fileLink, 'AGENTS.md');
-  await link(path.join(outside, 'project.md'), fileLink, '.cindy/project.md');
-  await link(path.join(outside, 'secret.md'), fileLink, `${KNOWLEDGE}/link.md`);
-  let snap = await call('project/snapshot', { dir: fileLink });
-  assert.equal(snap.docs.agents, null);
+test('.cindy 目录是指向项目外的软链接：看板读不到外面的内容，所有写入都拒绝，外面的文件不变', async (t) => {
+  const outside = await project({ 'todos.md': '- [ ] 外面的待办\n', 'project.md': '外面的介绍', 'project-knowledge/notes.md': '## 2026-01-01 00:00 #abcdef\n\n外面\n', 'project-knowledge/a.md': '# 外面\n' });
+  const dir = await project();
+  if (!(await symlink(t, outside, path.join(dir, '.cindy'), 'dir'))) return;
+  const snap = await call('project/snapshot', { dir });
+  assert.equal(snap.docs.todos, null);
   assert.equal(snap.docs.intro, null);
-  assert.deepEqual(snap.knowledge.map((k) => k.name), ['keep.md']);
-  assert.deepEqual(await call('project/brief', { dir: fileLink }), { intro: null });
-  assert.ok((await rpc('project/read-knowledge', { dir: fileLink, name: 'link.md' })).error);
-
-  // 资料库目录是指向项目外的软链接
-  const dirLink = await project();
-  await fs.mkdir(path.join(dirLink, '.cindy'));
-  await link(outside, dirLink, KNOWLEDGE);
-  snap = await call('project/snapshot', { dir: dirLink });
+  assert.deepEqual(snap.todos, []);
+  assert.deepEqual(snap.notes, []);
   assert.deepEqual(snap.knowledge, []);
-  assert.equal(snap.docs.notes, null);
-  await rejectsOutside('project/read-knowledge', { dir: dirLink, name: 'secret.md' });
-  await rejectsOutside('project/file-url', { dir: dirLink, name: 'a.png' });
-  assert.deepEqual(await call('project/search', { dir: dirLink, query: '项目外' }), { hits: [], more: false });
-  assert.deepEqual((await call('project/references', { dir: dirLink })).knowledge, []);
-
-  // 上级目录 .cindy 是指向项目外的软链接
-  const parentLink = await project();
-  await link(outside, parentLink, '.cindy');
-  snap = await call('project/snapshot', { dir: parentLink });
-  assert.deepEqual([snap.docs.todos, snap.docs.intro, snap.todos], [null, null, []]);
-  assert.deepEqual(await call('project/brief', { dir: parentLink }), { intro: null });
-  assert.deepEqual((await call('project/panel', { dir: parentLink })).todos, []);
-  assert.deepEqual((await call('project/summary', { dir: parentLink })).openTodos, 0);
-  assert.doesNotMatch((await call('project/export', { dir: parentLink, intro: true })).content, /外面/);
-  await unchanged(outside);
-});
-
-test('读：指向项目内的软链接照常读（文件、资料库目录、.cindy 目录）', async () => {
-  const dir = await project({ 'AGENTS.md': '# 规范\n', 'meta/todos.md': '- [ ] 里面的待办\n', 'meta/project.md': '里面的介绍', 'docs/kb/a.md': '# 甲\n', 'docs/kb/b.png': 'png' });
-  await link('AGENTS.md', dir, 'CLAUDE.md');
-  await link('meta', dir, '.cindy');
-  await link('../docs/kb', dir, 'meta/project-knowledge');
-  const snap = await call('project/snapshot', { dir });
-  assert.equal(snap.docs.claude.content, '# 规范\n');
-  assert.equal(snap.docs.intro.content, '里面的介绍');
-  assert.deepEqual(snap.todos.map((t) => t.text), ['里面的待办']);
-  assert.deepEqual(snap.knowledge.map((k) => [k.name, k.title]), [['a.md', '甲'], ['b.png', null]]);
-  assert.equal((await call('project/read-knowledge', { dir, name: 'a.md' })).content, '# 甲\n');
-  assert.deepEqual(await call('project/brief', { dir }), { intro: '里面的介绍' });
-  const png = await fetchLocal((await call('project/file-url', { dir, name: 'b.png' })).url.replace(/view$/, 'raw'));
-  assert.equal(png.body, 'png');
-});
-
-test('读：发出预览地址后资料库目录被换成指向项目外的软链接，再取文件返回 404', async () => {
-  const outside = await outsideDir();
-  const dir = await project({ [`${KNOWLEDGE}/secret.md`]: '里面的\n', [`${KNOWLEDGE}/a.png`]: '里面的 png' });
-  const { url } = await call('project/file-url', { dir, name: 'a.png' });
-  await fs.rm(path.join(dir, KNOWLEDGE), { recursive: true });
-  await link(outside, dir, KNOWLEDGE);
-  assert.equal((await fetchLocal(url.replace(/view$/, 'raw'))).status, 404);
-});
-
-test('读：有多个硬链接的文件当作不存在，读取和预览都拒绝（HARD_LINKED）', async () => {
-  const outside = await outsideDir();
-  const dir = await project({ [`${KNOWLEDGE}/keep.md`]: '# 留着\n', [`${KNOWLEDGE}/b.png`]: '里面的 png' });
-  await fs.mkdir(path.join(dir, '.cindy'), { recursive: true });
-  await fs.link(path.join(outside, 'project.md'), path.join(dir, '.cindy/project.md'));
-  await fs.link(path.join(outside, 'secret.md'), path.join(dir, `${KNOWLEDGE}/linked.md`));
-  await fs.link(path.join(outside, 'a.png'), path.join(dir, `${KNOWLEDGE}/linked.png`));
-  const snap = await call('project/snapshot', { dir });
-  assert.equal(snap.docs.intro, null);
-  assert.deepEqual(snap.knowledge.map((k) => k.name), ['b.png', 'keep.md']);
   assert.deepEqual(await call('project/brief', { dir }), { intro: null });
-  assert.doesNotMatch((await call('project/export', { dir, intro: true })).content, /外面/);
-  assert.deepEqual((await call('project/search', { dir, query: '项目外' })).hits, []);
-  for (const [method, name] of [['project/read-knowledge', 'linked.md'], ['project/file-url', 'linked.png']]) {
-    assert.match((await rpc(method, { dir, name })).error?.message ?? '', /^HARD_LINKED: /, method);
+  assert.deepEqual((await call('project/search', { dir, query: '外面' })).hits, []);
+  const writes = [
+    ['project/add-todo', { text: '新待办' }],
+    ['project/update-todo', { line: 0, text: '外面的待办', change: { done: true } }],
+    ['project/add-note', { text: '新资料' }],
+    ['project/remove-note', { id: '2026-01-01 00:00 #abcdef' }],
+    ['project/write-doc', { id: 'intro', content: '改', expected: '外面的介绍' }],
+    ['project/propose-knowledge', { kind: 'term', file: 'a.md', text: 'x', evidence: 'y' }],
+    ['project/upload-begin', { name: 'b.txt', size: 1 }],
+    ['project/read-knowledge', { name: 'a.md' }],
+    ['project/file-url', { name: 'a.md' }],
+    ['project/remove-file', { name: 'a.md' }],
+  ];
+  for (const [method, params] of writes) {
+    assert.match((await rpc(method, { dir, ...params })).error?.message ?? 'no error', OUTSIDE, method);
   }
-  // 写同样拒绝
-  assert.match((await rpc('project/write-doc', { dir, id: 'intro', content: 'x', expected: '外面的介绍' })).error.message, /^HARD_LINKED: /);
-
-  // 发出预览地址之后才多出一个硬链接：再取文件返回 404
-  const { url } = await call('project/file-url', { dir, name: 'b.png' });
-  await fs.link(path.join(dir, `${KNOWLEDGE}/b.png`), path.join(outside, 'b-copy.png'));
-  assert.equal((await fetchLocal(url.replace(/view$/, 'raw'))).status, 404);
-  await fs.rm(path.join(outside, 'b-copy.png'));
-  await unchanged(outside);
+  assert.equal(await read(outside, 'todos.md'), '- [ ] 外面的待办\n');
+  assert.equal(await read(outside, 'project.md'), '外面的介绍');
+  assert.equal(await read(outside, 'project-knowledge/notes.md'), '## 2026-01-01 00:00 #abcdef\n\n外面\n');
+  assert.deepEqual((await fs.readdir(outside)).sort(), ['project-knowledge', 'project.md', 'todos.md']);
+  assert.deepEqual((await fs.readdir(path.join(outside, 'project-knowledge'))).sort(), ['a.md', 'notes.md']);
 });
 
-test('写：指向项目外的文件、悬空链接、目录、上级目录都拒绝写入，项目外不变', async () => {
-  const outside = await outsideDir();
-  // 文件本身是指向项目外的软链接（包括指向一个还不存在的文件）
-  const fileLink = await project({ 'AGENTS.md': '' });
-  await link(path.join(outside, 'secret.md'), fileLink, 'CLAUDE.md');
-  await fs.mkdir(path.join(fileLink, '.cindy'));
-  await link(path.join(outside, 'todos.md'), fileLink, '.cindy/todos.md');
-  await link(path.join(outside, 'new.md'), fileLink, '.cindy/project.md');
-  await rejectsOutside('project/write-doc', { dir: fileLink, id: 'claude', content: 'x', expected: SECRET });
-  await rejectsOutside('project/write-doc', { dir: fileLink, id: 'intro', content: 'x', expected: '' });
-  await rejectsOutside('project/add-entry', { dir: fileLink, lang: 'en' });
-  await rejectsOutside('project/add-todo', { dir: fileLink, text: '不该写' });
-  await rejectsOutside('project/update-todo', { dir: fileLink, line: 0, text: '外面的待办', change: { done: true } });
-
-  // 资料库目录是指向项目外的软链接
-  const dirLink = await project();
-  await fs.mkdir(path.join(dirLink, '.cindy'));
-  await link(outside, dirLink, KNOWLEDGE);
-  await rejectsOutside('project/add-note', { dir: dirLink, text: '不该写' });
-  await rejectsOutside('project/propose-knowledge', { dir: dirLink, ...ARCH, file: 'secret.md' });
-
-  // 上级目录 .cindy 是指向项目外的软链接
-  const parentLink = await project();
-  await link(outside, parentLink, '.cindy');
-  await rejectsOutside('project/add-todo', { dir: parentLink, text: '不该写' });
-  await rejectsOutside('project/write-doc', { dir: parentLink, id: 'intro', content: 'x', expected: '外面的介绍' });
-  await rejectsOutside('project/add-note', { dir: parentLink, text: '不该写' });
-  await rejectsOutside('project/propose-knowledge', { dir: parentLink, ...ARCH });
-
-  // 候选区目录指向项目外：不读外面的候选，也提交不进去
-  const candLink = await project();
-  const { id } = await propose(candLink);
-  await fs.rm(path.join(candLink, '.cindy/.knowledge-candidates'), { recursive: true });
-  await link(outside, candLink, '.cindy/.knowledge-candidates');
-  await fs.writeFile(path.join(outside, 'candidates.json'), JSON.stringify([{ id, ...ARCH, replaces: null }]));
-  assert.deepEqual(await pending(candLink), []);
-  assert.deepEqual(await call('project/accept-candidate', { dir: candLink, id }), { ok: false, code: 'CHANGED' });
-  await rejectsOutside('project/propose-knowledge', { dir: candLink, ...ARCH, text: '另一条' });
-  assert.equal(JSON.parse(await read(outside, 'candidates.json')).length, 1);
-  await fs.rm(path.join(outside, 'candidates.json'));
-  await unchanged(outside);
+test('文件本身是指向项目外的软链接：读按不存在处理，写入和加入口都拒绝，外面的文件不变', async (t) => {
+  const outside = await project({ 'AGENTS.md': '外面的规范\n', 'todos.md': '- [ ] 外面\n' });
+  const dir = await project({ '.cindy/project.md': '介绍' });
+  if (!(await symlink(t, path.join(outside, 'AGENTS.md'), path.join(dir, 'AGENTS.md')))) return;
+  if (!(await symlink(t, path.join(outside, 'todos.md'), path.join(dir, '.cindy/todos.md')))) return;
+  const snap = await call('project/snapshot', { dir });
+  assert.equal(snap.docs.agents, null);
+  assert.equal(snap.docs.todos, null);
+  assert.equal(snap.docs.intro.content, '介绍');
+  assert.match((await rpc('project/write-doc', { dir, id: 'agents', content: '改', expected: '外面的规范\n' })).error.message, OUTSIDE);
+  assert.match((await rpc('project/add-entry', { dir, lang: 'en' })).error.message, OUTSIDE);
+  assert.match((await rpc('project/add-todo', { dir, text: '新' })).error.message, OUTSIDE);
+  assert.equal(await read(outside, 'AGENTS.md'), '外面的规范\n');
+  assert.equal(await read(outside, 'todos.md'), '- [ ] 外面\n');
 });
 
-test('写：指向项目内的软链接照常写到真实文件，并保留链接', async () => {
-  const dir = await project({ 'meta/todos.md': '- [ ] 甲\n', 'docs/kb/arch.md': '# 架构\n' });
-  await link('meta', dir, '.cindy');
-  await link('../docs/kb', dir, 'meta/project-knowledge');
-  await call('project/add-todo', { dir, text: '乙' });
-  await call('project/update-todo', { dir, line: 0, text: '甲', change: { done: true } });
-  assert.equal(await read(dir, 'meta/todos.md'), '- [x] 甲\n- [ ] 乙\n');
-  await call('project/add-note', { dir, text: '一条资料' });
-  assert.match(await read(dir, 'docs/kb/notes.md'), /一条资料/);
-  const { id } = await propose(dir);
-  assert.deepEqual(await call('project/accept-candidate', { dir, id }), { ok: true, file: 'arch.md' });
-  assert.match(await read(dir, 'docs/kb/arch.md'), /写操作在 Node 进程里串行执行/);
-  assert.match(await read(dir, 'docs/kb/TOC.md'), /arch\.md/);
-  // 悬空但指向项目内的链接：写到它指向的位置
-  await link('meta/intro-real.md', dir, 'README.md');
-  assert.deepEqual(await call('project/write-doc', { dir, id: 'readme', content: '说明', expected: '' }), { ok: true });
-  assert.equal(await read(dir, 'meta/intro-real.md'), '说明');
-  for (const rel of ['.cindy', 'meta/project-knowledge', 'README.md']) assert.ok((await fs.lstat(path.join(dir, rel))).isSymbolicLink(), rel);
+test('悬空的软链接指向项目外：拒绝写入，不会在外面新建文件', async (t) => {
+  const outside = await project();
+  const dir = await project({ '.cindy/project.md': '' });
+  if (!(await symlink(t, path.join(outside, 'todos.md'), path.join(dir, '.cindy/todos.md')))) return;
+  if (!(await symlink(t, path.join(outside, 'notes'), path.join(dir, '.cindy/project-knowledge'), 'dir'))) return;
+  assert.match((await rpc('project/add-todo', { dir, text: '新' })).error.message, OUTSIDE);
+  assert.match((await rpc('project/add-note', { dir, text: '新' })).error.message, OUTSIDE);
+  assert.deepEqual(await fs.readdir(outside), []);
 });
 
-test('删待办、删资料：.cindy 指向项目外时拒绝，项目外不变', async () => {
-  const outside = await outsideDir();
-  const parentLink = await project();
-  await link(outside, parentLink, '.cindy');
-  await rejectsOutside('project/update-todo', { dir: parentLink, line: 0, text: '外面的待办', change: { remove: true } });
-  await fs.writeFile(path.join(outside, 'notes.md'), `${SECRET}\n## 2026-01-01 00:00 #abcdef\n\n外面\n`);
-  await rejectsOutside('project/remove-note', { dir: parentLink, id: '2026-01-01 00:00 #abcdef' });
-  await fs.writeFile(path.join(outside, 'notes.md'), SECRET);
-  await unchanged(outside);
+test('指向项目内的软链接照常读写，写到链接指向的真实文件', async (t) => {
+  const dir = await project({ 'docs/cindy/todos.md': '- [ ] 原有\n', 'docs/cindy/project.md': '介绍' });
+  if (!(await symlink(t, path.join(dir, 'docs', 'cindy'), path.join(dir, '.cindy'), 'dir'))) return;
+  const snap = await call('project/snapshot', { dir });
+  assert.equal(snap.docs.intro.content, '介绍');
+  assert.equal(snap.todos.length, 1);
+  await call('project/add-todo', { dir, text: '新待办' });
+  await call('project/add-note', { dir, text: '新资料' });
+  assert.equal(await read(dir, 'docs/cindy/todos.md'), '- [ ] 原有\n- [ ] 新待办\n');
+  assert.match(await read(dir, 'docs/cindy/project-knowledge/notes.md'), /新资料/);
+  assert.ok((await fs.lstat(path.join(dir, '.cindy'))).isSymbolicLink());
 });
 
-test('删待办、删资料：.cindy 和资料库目录是指向项目内的软链接时照常改真实文件，链接保留', async () => {
-  const dir = await project({ 'docs/kb/a.png': 'png', 'meta/todos.md': '- [ ] 甲\n- [ ] 乙\n' });
-  await link('meta', dir, '.cindy');
-  await link('../docs/kb', dir, 'meta/project-knowledge');
-  const { id } = await call('project/add-note', { dir, text: '临时' });
-  assert.deepEqual(await call('project/remove-note', { dir, id }), { ok: true });
-  assert.equal((await call('project/update-todo', { dir, line: 0, text: '甲', change: { remove: true } })).ok, true);
-  assert.equal(await read(dir, 'meta/todos.md'), '- [ ] 乙\n');
-  for (const rel of ['.cindy', 'meta/project-knowledge']) assert.ok((await fs.lstat(path.join(dir, rel))).isSymbolicLink(), rel);
+test('项目目录本身经软链接登记时照常读写', async (t) => {
+  const real = await project({ '.cindy/todos.md': '- [ ] 原有\n' });
+  const holder = await project();
+  const dir = path.join(holder, 'link');
+  if (!(await symlink(t, real, dir, 'dir'))) return;
+  assert.equal((await call('project/snapshot', { dir })).todos.length, 1);
+  await call('project/add-todo', { dir, text: '新待办' });
+  assert.equal(await read(real, '.cindy/todos.md'), '- [ ] 原有\n- [ ] 新待办\n');
 });
 
-test('写：就地覆写同一个文件（不换 inode、不留临时文件）；有别的硬链接时拒绝写（HARD_LINKED），项目外的那个名字不变', async () => {
-  const dir = await project({ '.cindy/todos.md': '- [ ] 甲\n' });
-  const before = await fs.stat(path.join(dir, '.cindy/todos.md'));
-  await call('project/add-todo', { dir, text: '乙' });
-  const after = await fs.stat(path.join(dir, '.cindy/todos.md'));
-  assert.equal(after.ino, before.ino);
-  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 甲\n- [ ] 乙\n');
-  assert.deepEqual(await fs.readdir(path.join(dir, '.cindy')), ['todos.md']);
-
-  const outside = await outsideDir();
-  const linked = await project({ '.cindy/keep.md': '' });
-  await fs.link(path.join(outside, 'todos.md'), path.join(linked, '.cindy/todos.md'));
-  assert.match((await rpc('project/add-todo', { dir: linked, text: '乙' })).error.message, /^HARD_LINKED: /);
-  await unchanged(outside);
+test('.cindy-worktrees 是指向仓库外的软链接时不建 worktree，外面不多出东西', async (t) => {
+  const outside = await project();
+  const dir = await repo();
+  if (!(await symlink(t, outside, path.join(dir, '.cindy-worktrees'), 'dir'))) return;
+  assert.match((await rpc('project/create-worktree', { dir })).error.message, OUTSIDE);
+  assert.deepEqual(await fs.readdir(outside), []);
 });
 
-test('写：目标是目录或命名管道时拒绝，不等待、不改动', { skip: process.platform === 'win32' }, async () => {
-  const dir = await project({ 'README.md/keep': '' });
-  assert.ok((await rpc('project/write-doc', { dir, id: 'readme', content: 'x', expected: '' })).error);
-  const fifo = await project({ '.cindy/keep.md': '' });
-  execFileSync('mkfifo', [path.join(fifo, '.cindy/todos.md')]);
-  assert.ok((await rpc('project/add-todo', { dir: fifo, text: '乙' })).error);
-  assert.ok((await fs.lstat(path.join(fifo, '.cindy/todos.md'))).isFIFO());
-});
-
-// ---------- 信任的项目根：第一次读写时记下真实路径和 dev/ino，之后对不上就失败，用户重新信任后恢复 ----------
-
-/** 在一个父目录里建登记目录 proj，返回 { base, dir }。 */
-async function trustedProject(files) {
-  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'project-board-trust-')));
-  const dir = path.join(base, 'proj');
-  for (const [rel, content] of Object.entries(files)) {
-    await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
-    await fs.writeFile(path.join(dir, rel), content);
-  }
-  return { base, dir };
+// ---------- 两次请求之间被换成软链接：预览和上传每次都重新核对 ----------
+/** 把 project-knowledge 挪走，原地换成指向 target 的目录软链接。 */
+async function swapKnowledge(t, dir, target) {
+  await fs.rename(path.join(dir, KNOWLEDGE), path.join(dir, '.cindy/pk-old'));
+  return symlink(t, target, path.join(dir, KNOWLEDGE), 'dir');
 }
 
-const TRUST_FILES = { '.cindy/todos.md': '- [ ] 甲\n', [`${KNOWLEDGE}/a.md`]: '# 甲\n', [`${KNOWLEDGE}/b.png`]: '里面的 png' };
-const SWAPS = {
-  // 登记路径被换成指向别处的软链接
-  async symlink({ base, dir }) {
-    await fs.rename(dir, `${dir}.old`);
-    await fs.mkdir(path.join(base, 'other/.cindy'), { recursive: true });
-    await fs.writeFile(path.join(base, 'other/.cindy/todos.md'), '- [ ] 外面\n');
-    await fs.symlink(path.join(base, 'other'), dir);
-    return path.join(base, 'other');
-  },
-  // 项目目录被换成另一个同名目录
-  async sameName({ dir }) {
-    await fs.rename(dir, `${dir}.old`);
-    await fs.mkdir(path.join(dir, '.cindy'), { recursive: true });
-    await fs.writeFile(path.join(dir, '.cindy/todos.md'), '- [ ] 替身\n');
-    return dir;
-  },
-  // 项目被挪走后在原位重建（内容一样，是另一个目录）
-  async rebuilt({ base, dir }) {
-    await fs.rename(dir, path.join(base, 'moved'));
-    await fs.cp(path.join(base, 'moved'), dir, { recursive: true });
-    return dir;
-  },
-};
+test('预览：发出地址后文件被换成指向项目外的软链接，再请求返回 404，读不到外面的内容', async (t) => {
+  const outside = await project({ 'secret.txt': '外面的秘密' });
+  const dir = await project({ [`${KNOWLEDGE}/a.txt`]: '项目里的' });
+  const { url } = await call('project/file-url', { dir, name: 'a.txt' });
+  assert.equal((await fetchLocal(url)).body, '项目里的');
+  await fs.rm(path.join(dir, KNOWLEDGE, 'a.txt'));
+  if (!(await symlink(t, path.join(outside, 'secret.txt'), path.join(dir, KNOWLEDGE, 'a.txt')))) return;
+  const res = await fetchLocal(url);
+  assert.equal(res.status, 404);
+  assert.doesNotMatch(res.body, /秘密/);
+});
 
-for (const [name, swap] of Object.entries(SWAPS)) {
-  test(`信任：${name}——项目根和信任记录对不上时读、写、列目录、预览、搜索、导出都失败（ROOT_CHANGED），用户重新信任后恢复`, async () => {
-    const where = await trustedProject(TRUST_FILES);
-    const { dir } = where;
-    assert.deepEqual((await call('project/snapshot', { dir })).todos.map((t) => t.text), ['甲']); // 第一次读写：记下信任
-    const current = await swap(where);
-    const before = await fs.readFile(path.join(current, '.cindy/todos.md'), 'utf8');
+test('预览：发出地址后 project-knowledge 被换成指向项目外的软链接，再请求返回 404', async (t) => {
+  const outside = await project({ 'a.txt': '外面的秘密', 'b.png': 'png' });
+  const dir = await project({ [`${KNOWLEDGE}/a.txt`]: '项目里的', [`${KNOWLEDGE}/b.png`]: 'png' });
+  const { url } = await call('project/file-url', { dir, name: 'a.txt' });
+  const image = await call('project/file-url', { dir, name: 'b.png' });
+  if (!(await swapKnowledge(t, dir, outside))) return;
+  const res = await fetchLocal(url);
+  assert.equal(res.status, 404);
+  assert.doesNotMatch(res.body, /秘密/);
+  assert.equal((await fetchLocal(image.url)).status, 404);
+});
 
-    const snap = await call('project/snapshot', { dir });
-    assert.deepEqual(snap.rootChanged, { trusted: dir, current });
-    assert.deepEqual([snap.todos, snap.knowledge, snap.docs.todos, snap.git], [[], [], null, null]);
-    assert.deepEqual(await call('project/brief', { dir }), { intro: null, rootChanged: { trusted: dir, current } });
-    assert.equal((await call('project/summary', { dir })).rootChanged.current, current);
-    assert.deepEqual((await call('project/panel', { dir })).todos, []);
-    for (const [method, params] of [
-      ['project/add-todo', { text: '乙' }],
-      ['project/update-todo', { line: 0, text: '甲', change: { done: true } }],
-      ['project/add-note', { text: '乙' }],
-      ['project/propose-knowledge', ARCH],
-      ['project/read-knowledge', { name: 'a.md' }],
-      ['project/file-url', { name: 'b.png' }],
-      ['project/search', { query: '甲' }],
-      ['project/export', { intro: true }],
-    ]) {
-      assert.match((await rpc(method, { dir, ...params })).error?.message ?? '', /^ROOT_CHANGED: /, method);
-    }
-    assert.equal(await fs.readFile(path.join(current, '.cindy/todos.md'), 'utf8'), before, '新位置的文件不动');
+const b64 = (text) => Buffer.from(text).toString('base64');
+const DECOY = '外面的文件，不能被改或删';
 
-    // 用户在看板里点「重新信任」：以后按新位置读写
-    assert.deepEqual(await call('project/retrust', { dir }), { trusted: current });
-    assert.equal((await call('project/snapshot', { dir })).rootChanged, undefined);
-    await call('project/add-todo', { dir, text: '乙' });
-    assert.equal(await fs.readFile(path.join(current, '.cindy/todos.md'), 'utf8'), `${before}- [ ] 乙\n`);
+test('上传：两个分块之间父目录被换成指向项目外的软链接，第二块被拒绝，外面不写入也不删除', async (t) => {
+  const outside = await project();
+  const dir = await project({ [`${KNOWLEDGE}/keep.md`]: '' });
+  const { uploadId } = await call('project/upload-begin', { dir, name: 'b.txt', size: 4 });
+  await call('project/upload-chunk', { dir, uploadId, offset: 0, data: b64('ab') });
+  await fs.writeFile(path.join(outside, `.upload-${uploadId}.tmp`), DECOY);
+  if (!(await swapKnowledge(t, dir, outside))) return;
+  assert.match((await rpc('project/upload-chunk', { dir, uploadId, offset: 2, data: b64('cd') })).error.message, OUTSIDE);
+  assert.deepEqual(await fs.readdir(outside), [`.upload-${uploadId}.tmp`]);
+  assert.equal(await read(outside, `.upload-${uploadId}.tmp`), DECOY);
+  // 这次上传已放弃，不能再继续
+  assert.match((await rpc('project/upload-finish', { dir, uploadId })).error.message, /not found/);
+  // 自己的临时文件经被换掉的路径删不安全，留在项目里原来的目录中
+  assert.equal(await read(dir, `.cindy/pk-old/.upload-${uploadId}.tmp`), 'ab');
+});
+
+test('上传：改名前父目录被换成指向项目外的软链接，收尾被拒绝，外面不多出文件', async (t) => {
+  const outside = await project();
+  const dir = await project({ [`${KNOWLEDGE}/keep.md`]: '' });
+  const { uploadId } = await call('project/upload-begin', { dir, name: 'b.txt', size: 2 });
+  await call('project/upload-chunk', { dir, uploadId, offset: 0, data: b64('ab') });
+  await fs.writeFile(path.join(outside, `.upload-${uploadId}.tmp`), DECOY);
+  if (!(await swapKnowledge(t, dir, outside))) return;
+  assert.match((await rpc('project/upload-finish', { dir, uploadId })).error.message, OUTSIDE);
+  assert.deepEqual(await fs.readdir(outside), [`.upload-${uploadId}.tmp`]);
+  assert.equal(await read(outside, `.upload-${uploadId}.tmp`), DECOY);
+});
+
+test('上传：放弃前父目录被换成指向项目外的软链接，清理被拒绝，外面的同名文件不被删', async (t) => {
+  const outside = await project();
+  const dir = await project({ [`${KNOWLEDGE}/keep.md`]: '' });
+  const { uploadId } = await call('project/upload-begin', { dir, name: 'b.txt', size: 2 });
+  await fs.writeFile(path.join(outside, `.upload-${uploadId}.tmp`), DECOY);
+  if (!(await swapKnowledge(t, dir, outside))) return;
+  assert.match((await rpc('project/upload-abort', { dir, uploadId })).error.message, OUTSIDE);
+  assert.equal(await read(outside, `.upload-${uploadId}.tmp`), DECOY);
+});
+
+test('上传：临时文件被换成指向项目外的软链接，分块和收尾都不写穿过去', async (t) => {
+  const outside = await project({ 'victim.txt': DECOY });
+  const dir = await project({ [`${KNOWLEDGE}/keep.md`]: '' });
+  const { uploadId } = await call('project/upload-begin', { dir, name: 'b.txt', size: 2 });
+  const tmp = path.join(dir, KNOWLEDGE, `.upload-${uploadId}.tmp`);
+  await fs.rm(tmp);
+  if (!(await symlink(t, path.join(outside, 'victim.txt'), tmp))) return;
+  assert.match((await rpc('project/upload-chunk', { dir, uploadId, offset: 0, data: b64('ab') })).error.message, OUTSIDE);
+  assert.equal(await read(outside, 'victim.txt'), DECOY);
+  // 项目内的软链接也不行：临时文件必须还是自己建的普通文件
+  const second = (await call('project/upload-begin', { dir, name: 'c.txt', size: 2 })).uploadId;
+  const tmp2 = path.join(dir, KNOWLEDGE, `.upload-${second}.tmp`);
+  await fs.rm(tmp2);
+  if (!(await symlink(t, 'keep.md', tmp2))) return;
+  assert.match((await rpc('project/upload-chunk', { dir, uploadId: second, offset: 0, data: b64('ab') })).error.message, /UPLOAD_CHANGED/);
+  assert.equal(await read(dir, `${KNOWLEDGE}/keep.md`), '');
+});
+
+test('临时文件名上预先放了软链接：原子写入和上传都独占新建，失败而不写穿过去', async (t) => {
+  // 单独起一个工作进程，随机数固定成 0xab，临时文件名就能提前知道。
+  const fixed = spawn(process.execPath, ['-r', path.join(__dirname, 'fixed-random.cjs'), WORKER], { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => fixed.kill());
+  const pending = new Map();
+  readline.createInterface({ input: fixed.stdout }).on('line', (line) => {
+    const msg = JSON.parse(line);
+    pending.get(msg.id)?.(msg);
+    pending.delete(msg.id);
   });
-}
+  let id = 0;
+  const fixedRpc = (method, params) => new Promise((resolve) => {
+    pending.set(++id, resolve);
+    fixed.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+  const hex = 'ab'.repeat(8);
 
-test('信任记录存在插件自己的配置目录，不写进项目；没有记录的登记目录第一次读写时记下', async () => {
-  const { dir } = await trustedProject({ '.cindy/todos.md': '- [ ] 甲\n' });
-  await call('project/summary', { dir });
-  const stat = await fs.stat(dir);
-  const record = JSON.parse(await fs.readFile(path.join(stateDir, 'trusted-roots.json'), 'utf8'))[dir];
-  assert.deepEqual({ ...record, trustedAt: undefined }, { real: dir, dev: String(stat.dev), ino: String(stat.ino), trustedAt: undefined });
-  assert.deepEqual(await fs.readdir(dir), ['.cindy']);
-  assert.deepEqual(await fs.readdir(path.join(dir, '.cindy')), ['todos.md']);
-});
+  const outside = await project({ 'victim.md': DECOY });
+  const dir = await project({ '.cindy/todos.md': '- [ ] 原有\n', [`${KNOWLEDGE}/keep.md`]: '' });
+  // 指向已有文件的软链接
+  if (!(await symlink(t, path.join(outside, 'victim.md'), path.join(dir, `.cindy/.todos.md.${hex}.tmp`)))) return;
+  assert.match((await fixedRpc('project/add-todo', { dir, text: '新' })).error.message, /EEXIST/);
+  // 悬空的软链接：也不会在外面新建文件
+  if (!(await symlink(t, path.join(outside, 'new.md'), path.join(dir, KNOWLEDGE, `.notes.md.${hex}.tmp`)))) return;
+  assert.match((await fixedRpc('project/add-note', { dir, text: '新' })).error.message, /EEXIST/);
+  // 上传的临时文件
+  if (!(await symlink(t, path.join(outside, 'victim.md'), path.join(dir, KNOWLEDGE, `.upload-${hex}.tmp`)))) return;
+  assert.match((await fixedRpc('project/upload-begin', { dir, name: 'b.txt', size: 1 })).error.message, /EEXIST/);
 
-test('预览地址绑定发出时信任的项目根：项目被替换后取不到；重新信任之后旧地址仍取不到，新地址可以', async () => {
-  const where = await trustedProject(TRUST_FILES);
-  const { dir } = where;
-  const { url } = await call('project/file-url', { dir, name: 'b.png' });
-  assert.equal((await fetchLocal(url.replace(/view$/, 'raw'))).body, '里面的 png');
-  await fs.rename(dir, `${dir}.old`);
-  await fs.mkdir(path.join(dir, KNOWLEDGE), { recursive: true });
-  await fs.writeFile(path.join(dir, KNOWLEDGE, 'b.png'), '替身的 png');
-  assert.equal((await fetchLocal(url.replace(/view$/, 'raw'))).status, 404);
-  await call('project/retrust', { dir });
-  assert.equal((await fetchLocal(url.replace(/view$/, 'raw'))).status, 404);
-  const fresh = await call('project/file-url', { dir, name: 'b.png' });
-  assert.equal((await fetchLocal(fresh.url.replace(/view$/, 'raw'))).body, '替身的 png');
-});
-
-// 放在最后：会把信任记录文件换成读不懂的内容。
-test('信任记录读不懂时不自动重建：所有项目按对不上处理，用户重新信任后恢复', async () => {
-  const { dir } = await trustedProject({ '.cindy/todos.md': '- [ ] 甲\n' });
-  await fs.writeFile(path.join(stateDir, 'trusted-roots.json'), '{ 坏掉');
-  assert.deepEqual((await call('project/snapshot', { dir })).rootChanged, { trusted: null, current: dir });
-  assert.match((await rpc('project/add-todo', { dir, text: '乙' })).error.message, /^ROOT_CHANGED: /);
-  await call('project/retrust', { dir });
-  assert.deepEqual((await call('project/snapshot', { dir })).todos.map((t) => t.text), ['甲']);
+  assert.deepEqual((await fs.readdir(outside)).sort(), ['victim.md']);
+  assert.equal(await read(outside, 'victim.md'), DECOY);
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 原有\n');
 });

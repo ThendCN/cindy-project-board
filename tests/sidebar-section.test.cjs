@@ -12,11 +12,11 @@ function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays
   let hostMessage;
   const results = new Map(); // callId → 页面工具的交卷
   const titles = [];
-  const entryTitles = {}; // 其它原生入口按界面语言发布的标题
   const opened = [];
   const stats = { calls: 0, running: 0, maxRunning: 0 };
+  const lists = { companions: 0, watched: 0, hostCalls: [], statusCalls: [] }; // 伙伴、history 和状态接口的调用
+  const kvWrites = [];
   const host = { consumers };
-  const lists = { companions: 0, sessions: 0, calls: [] }; // 伙伴、对话接口被调用的次数和参数
   const cindy = {
     onHostMessage: (fn) => { hostMessage = fn; },
     request: async () => ({ ok: true, context: { locale } }),
@@ -34,28 +34,35 @@ function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays
         return { tasks: result };
       },
       openTask: async ({ taskId }) => { opened.push(taskId); return { ok: true }; },
-      openSession: async ({ sessionId }) => { opened.push(`session:${sessionId}`); return { opened: true }; },
-      sessionStatus: async ({ sessionIds }) => ({ sessions: sessionIds.filter((id) => statuses[id]).map((id) => ({ id, status: statuses[id] })) }),
+      ...(sessions ? {
+        openSession: async ({ sessionId }) => { opened.push(`session:${sessionId}`); return { opened: true }; },
+        sessionStatus: async ({ sessionIds }) => {
+          lists.statusCalls.push(sessionIds);
+          return { sessions: sessionIds.filter((id) => statuses[id]).map((id) => ({ id, status: statuses[id] })) };
+        },
+      } : {}),
+    } : undefined,
+    // history 工具组：只应调用 list_sessions，别的（读消息内容的）一调就记下来并报错。
+    host: sessions ? {
+      call: async (server, tool, args) => {
+        lists.hostCalls.push([server, tool, args]);
+        if (tool !== 'list_sessions') throw new Error(`${tool} must not be called`);
+        if (sessions instanceof Error) throw sessions;
+        return { content: [{ type: 'text', text: JSON.stringify({ sessions }) }] };
+      },
     } : undefined,
     companions: companions ? {
       list: async () => { lists.companions += 1; if (companions instanceof Error) throw companions; return { companions, observedAt: 1 }; },
       open: async ({ companionId }) => { opened.push(`companion:${companionId}`); return { opened: true }; },
-      watch: async () => ({ subscriptionId: 'w1' }),
-    } : undefined,
-    host: sessions ? {
-      call: async (server, tool, args) => {
-        lists.sessions += 1;
-        lists.calls.push({ server, tool, args });
-        if (sessions instanceof Error) throw sessions;
-        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, sessions }) }] };
-      },
+      watch: async () => { lists.watched += 1; return { subscriptionId: 'w1' }; },
+      reply: async () => { throw new Error('reply must not be read'); },
+      history: async () => { throw new Error('history must not be read'); },
     } : undefined,
     ui: {
       hasConsumers: (id) => id === 'sidebar-tasks' && host.consumers,
       updateContribution: async (id, build) => {
         if (!host.consumers) return { ok: true, observed: false };
-        if (id !== 'sidebar-tasks') { entryTitles[id] = build().title; return { ok: true, observed: true }; }
-        titles.push(build().title);
+        if (id === 'sidebar-tasks') titles.push(build().title); // 只看分区标题；菜单项标题在 extract-knowledge.test.cjs 里测
         return { ok: true, observed: true };
       },
     },
@@ -64,8 +71,9 @@ function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays
       return { ok: true };
     },
   };
-  const fakeFetch = async (url) => {
+  const fakeFetch = async (url, init) => {
     assert.equal(url, '/kv');
+    if (init?.method === 'PUT') kvWrites.push(init.body);
     return { json: async () => kv };
   };
   new Function('cindy', 'BroadcastChannel', 'fetch', source)(cindy, class { postMessage() {} }, fakeFetch);
@@ -79,7 +87,7 @@ function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays
     if (!res) return { pending: true, callId, done: () => results.get(callId)?.result.structuredContent };
     return res.result.isError ? { error: res.result.content[0].text } : res.result.structuredContent;
   }
-  return { titles, entryTitles, opened, stats, host, lists, call, results, kv, event: (name) => hostMessage({ type: 'event', name }), message: (msg) => hostMessage(msg) };
+  return { titles, opened, stats, lists, kvWrites, host, call, results, kv, event: (name) => hostMessage({ type: 'event', name }), message: (msg) => hostMessage(msg) };
 }
 
 const task = (id, status, lastActivityAt = 1, archived = false) => ({ id, title: `T-${id}`, status, lastActivityAt, archived });
@@ -217,68 +225,106 @@ test('旧的侧栏状态条代码和声明已清除', () => {
   assert.doesNotMatch(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8'), /sidebarWidget/);
 });
 
-test('其它原生入口的标题按界面语言发布，语言切换后跟着变', async () => {
-  const h = run({ projects: {}, locale: 'zh-CN' });
-  await wait(20);
-  assert.equal(h.entryTitles['panel-header'], '本项目看板');
-  assert.match(h.entryTitles['extract-knowledge'], /会在这条任务里让 AI 整理/);
-  h.message({ type: 'host-context-changed', context: { locale: 'de-AT' } });
-  assert.equal(h.entryTitles['panel-header'], 'Dieses Projekt');
-});
+const companion = (id, status, lastActivityAt = 1) => ({ id, name: `伙伴-${id}`, status, activity: { lastActivityAt }, lastReplyAt: null, interactions: [] });
 
-test('伙伴和独立对话也进快照：伙伴有未读算刚完成，离线和空闲不列；对话只取侧栏「对话」分组里有状态的', async () => {
+test('伙伴也进快照：未读算刚完成，离线和空闲不列；只用名字和状态', async () => {
   const h = run({
     projects: { a: [task('a1', 'running', 5)] },
-    companions: [
-      { id: 'c1', name: '日常工作助理', status: 'awaiting', lastReplyAt: 8 },
-      { id: 'c2', name: '写作', status: 'unread', lastReplyAt: 3 },
-      { id: 'c3', name: '离线的', status: 'offline' },
-      { id: 'c4', name: '闲着', status: 'idle' },
-    ],
-    sessions: [
-      { id: 'd1', title: '随便聊聊', workspaceKind: 'dialogue', status: 'active', lastActivityAt: new Date(7).toISOString() },
-      { id: 'd2', title: '空闲对话', workspaceKind: 'dialogue', status: 'active', lastActivityAt: new Date(6).toISOString() },
-      { id: 'd3', title: '伙伴的对话', workspaceKind: 'dialogue', status: 'active', companion: { id: 'c1' } },
-      { id: 'd4', title: '藏起来的', workspaceKind: 'dialogue', status: 'active', hiddenAt: '2026-12-01T00:00:00Z' },
-      { id: 'd5', title: '归档的', workspaceKind: 'dialogue', status: 'archived' },
-      { id: 'p1', title: '项目任务', workspaceKind: 'project', status: 'active' },
-    ],
-    statuses: { d1: 'error', d2: 'idle', d3: 'running', d4: 'running', d5: 'running', p1: 'running' },
+    companions: [companion('c1', 'awaiting', 9), companion('c2', 'unread', 2), companion('c3', 'idle', 8), companion('c4', 'offline', 7), companion('c5', 'error', 6)],
   });
   const snap = await h.call('board_sidebar_snapshot');
-  assert.deepEqual(snap.tasks.map((t) => [t.kind || 'task', t.id, t.status]), [['companion', 'c1', 'awaiting'], ['dialogue', 'd1', 'error'], ['task', 'a1', 'running'], ['companion', 'c2', 'done']]);
+  assert.deepEqual(snap.tasks.map((t) => [t.kind || 'task', t.id, t.status]), [['companion', 'c1', 'awaiting'], ['companion', 'c5', 'error'], ['task', 'a1', 'running'], ['companion', 'c2', 'done']]);
   assert.deepEqual(snap.counts, { awaiting: 1, error: 1, running: 1, done: 1 });
-  assert.deepEqual(snap.tasks[0].project, { id: '@companions', label: '' });
-  assert.equal(snap.tasks[1].title, '随便聊聊');
-  const { server, tool, args } = h.lists.calls[0];
-  assert.deepEqual([server, tool, args.device, args.time_field], ['cindy_helper', 'list_sessions', 'local', 'activity']);
-  assert.ok(Date.now() - Date.parse(args.from) > 6 * 86400000, '只看最近 7 天');
+  assert.deepEqual(snap.tasks[0], { kind: 'companion', id: 'c1', title: '伙伴-c1', status: 'awaiting', project: { id: '@companions', label: '' }, lastActivityAt: 9 });
+  assert.equal(h.lists.watched, 1);
 });
 
-test('点伙伴打开伙伴对话，点独立对话打开那个会话', async () => {
-  const h = run({ projects: { a: [] }, companions: [], sessions: [] });
+test('点伙伴打开伙伴对话，点任务照旧打开任务', async () => {
+  const h = run({ projects: { a: [] }, companions: [] });
   await h.call('board_sidebar_open_task', { taskId: 'c1', kind: 'companion' });
-  await h.call('board_sidebar_open_task', { taskId: 'd1', kind: 'dialogue' });
-  await h.call('board_sidebar_open_task', { taskId: 't1', kind: 'task' });
-  assert.deepEqual(h.opened, ['companion:c1', 'session:d1', 't1']);
+  await h.call('board_sidebar_open_task', { taskId: 't1' });
+  assert.deepEqual(h.opened, ['companion:c1', 't1']);
 });
 
-test('伙伴或对话读不到时不影响项目任务', async () => {
-  const h = run({ projects: { a: [task('a1', 'running')] }, companions: Object.assign(new Error('x'), { code: 'PERMISSION_DENIED' }), sessions: new Error('HOST_NOT_READY') });
-  const snap = await h.call('board_sidebar_snapshot');
-  assert.equal(snap.error, undefined);
-  assert.deepEqual(snap.tasks.map((t) => t.id), ['a1']);
+test('伙伴读不到或没有伙伴权限时不影响项目任务', async () => {
+  const denied = run({ projects: { a: [task('a1', 'running')] }, companions: Object.assign(new Error('x'), { code: 'PERMISSION_DENIED' }) });
+  assert.deepEqual((await denied.call('board_sidebar_snapshot')).tasks.map((t) => t.id), ['a1']);
+  const none = run({ projects: { a: [task('a1', 'running')] } });
+  assert.deepEqual((await none.call('board_sidebar_snapshot')).tasks.map((t) => t.id), ['a1']);
 });
 
 test('伙伴有变化时重算，心跳（seq 没变）不重算', async () => {
   const h = run({ projects: { a: [] }, companions: [] });
   await h.call('board_sidebar_snapshot');
-  await wait(1200);
+  await wait(1100);
   const before = h.lists.companions;
   h.message({ type: 'companions-changed', subscriptionId: 'w1', seq: 1 });
-  await wait(1200);
+  await wait(1100);
   assert.equal(h.lists.companions, before + 1);
   h.message({ type: 'companions-changed', subscriptionId: 'w1', seq: 1 });
-  await wait(1200);
+  await wait(1100);
   assert.equal(h.lists.companions, before + 1);
+});
+
+// list_sessions 的一条：带上目录、模型等多余字段，检查它们不会进快照
+const session = (id, extra = {}) => ({ id, title: `对话-${id}`, workspaceKind: 'dialogue', status: 'active', companion: null, hiddenAt: null, lastActivityAt: 3, workingDir: '/secret/dir', model: 'm', agentKind: 'claude-code', source: 'desktop', ...extra });
+
+test('独立对话也进快照：只取「对话」分组里有侧栏状态的，伙伴的对话、隐藏、归档、项目任务都不算', async () => {
+  const h = run({
+    projects: { a: [task('a1', 'running', 2)] },
+    sessions: [session('d1', { lastActivityAt: 9 }), session('d2'), session('d3', { companion: { id: 'c1' } }), session('d4', { hiddenAt: 1 }), session('d5', { status: 'archived' }), session('p1', { workspaceKind: 'project' })],
+    statuses: { d1: 'error', d2: 'idle', d3: 'awaiting', p1: 'awaiting' },
+  });
+  const snap = await h.call('board_sidebar_snapshot');
+  assert.deepEqual(snap.tasks.map((t) => [t.kind || 'task', t.id, t.status]), [['dialogue', 'd1', 'error'], ['task', 'a1', 'running']]);
+  assert.deepEqual(snap.tasks[0], { kind: 'dialogue', id: 'd1', title: '对话-d1', status: 'error', project: { id: '@dialogues', label: '' }, lastActivityAt: 9 });
+  assert.deepEqual(h.lists.statusCalls, [['d1', 'd2']]);
+});
+
+test('history 工具组只调 list_sessions（本机、最近 7 天、按活动时间），不读消息内容；多余字段不进快照、不写 /kv', async () => {
+  const h = run({ projects: { a: [] }, sessions: [session('d1')], statuses: { d1: 'running' } });
+  const snap = await h.call('board_sidebar_snapshot');
+  assert.ok(h.lists.hostCalls.length >= 1);
+  for (const [server, tool, args] of h.lists.hostCalls) {
+    assert.equal(server, 'cindy_helper');
+    assert.equal(tool, 'list_sessions');
+    assert.equal(args.device, 'local');
+    assert.equal(args.time_field, 'activity');
+    assert.equal(args.limit, 200);
+    const days = (Date.now() - Date.parse(args.from)) / 86400000;
+    assert.ok(days > 6.99 && days < 7.01, String(days));
+  }
+  const text = JSON.stringify(snap);
+  for (const leaked of ['/secret/dir', 'claude-code', 'desktop', '"model"']) assert.ok(!text.includes(leaked), leaked);
+  assert.deepEqual(h.kvWrites, []);
+});
+
+test('只能经白名单调用 history 工具：main.js 里没有别的 history 工具名', () => {
+  for (const tool of ['get_chat_history', 'search_chat_history', 'read_session_attachment', 'get_session_runtime', 'get_task_tags', 'list_teammates']) {
+    assert.ok(!source.includes(tool), tool);
+  }
+  assert.match(source, /const HISTORY_TOOLS = new Set\(\['list_sessions'\]\)/);
+  assert.equal((source.match(/cindy\.host\.call\(/g) || []).length, 1);
+});
+
+test('侧栏快照工具只对页面可见：对话标题和状态不进给 AI 的工具', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8'));
+  for (const name of ['board_sidebar_snapshot', 'board_sidebar_wait', 'board_sidebar_open_task']) {
+    assert.deepEqual(manifest.mcpApps.ui.tools[name], { visibility: ['app'] }, name);
+  }
+  assert.deepEqual(manifest.agent.hostTools, ['history']);
+  assert.equal(manifest.minCindyVersion, '0.1.161');
+});
+
+test('点独立对话打开那个会话', async () => {
+  const h = run({ projects: { a: [] }, sessions: [] });
+  await h.call('board_sidebar_open_task', { taskId: 'd1', kind: 'dialogue' });
+  assert.deepEqual(h.opened, ['session:d1']);
+});
+
+test('对话读不到（宿主报错、旧版没有 sessionStatus）时不影响项目任务和伙伴', async () => {
+  const failing = run({ projects: { a: [task('a1', 'running')] }, sessions: new Error('HOST_NOT_READY'), companions: [companion('c1', 'running', 1)] });
+  assert.deepEqual((await failing.call('board_sidebar_snapshot')).tasks.map((t) => t.id).sort(), ['a1', 'c1']);
+  const old = run({ projects: { a: [task('a1', 'running')] } });
+  assert.deepEqual((await old.call('board_sidebar_snapshot')).tasks.map((t) => t.id), ['a1']);
 });
