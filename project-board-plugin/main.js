@@ -80,8 +80,72 @@ async function askAi({ dir, title, text, requestKey }) {
   return cindy.targets.send({ target: { kind: 'project', id: dir }, requestKey, title, text });
 }
 
+// ---------- 收集箱分拣：本机比对条目文字和各项目的名称、介绍、资料标题，建议去哪个项目 ----------
+// 中文按相邻两个字、英文和数字按单词比对；出现在多个项目里的词分量按项目数摊薄。不联网、不问 AI。
+const STOP = new Set(['the', 'and', 'for', 'with', 'todo', 'to', 'of', 'in', 'on', 'a', 'an', 'is', 'it', '一个', '一下', '可以', '这个', '那个', '项目', '看看', '需要']);
+function tokens(text) {
+  const out = new Set();
+  const lower = String(text || '').toLowerCase();
+  for (const w of lower.match(/[a-z0-9][a-z0-9_.+-]*[a-z0-9]|[a-z0-9]/g) || []) if (w.length >= 2 && !STOP.has(w)) out.add(w);
+  for (const run of lower.match(/[\u3400-\u9fff\uf900-\ufaff]+/g) || []) {
+    if (run.length === 1) continue;
+    for (let i = 0; i + 1 < run.length; i++) if (!STOP.has(run.slice(i, i + 2))) out.add(run.slice(i, i + 2));
+  }
+  return out;
+}
+
+const SUGGEST_MIN = 1; // 低于这个分数就说「不确定」
+
+/** profiles：[{ project:{id,label}, name, text }]；items：[{ key, text }]。返回每条的建议项目、分数和命中的词。 */
+function suggestProjects(profiles, items) {
+  const sets = profiles.map((p) => ({ ...p, nameSet: tokens(p.name), textSet: tokens(p.text) }));
+  const df = new Map();
+  for (const p of sets) for (const t of new Set([...p.nameSet, ...p.textSet])) df.set(t, (df.get(t) || 0) + 1);
+  return items.map(({ key, text }) => {
+    const mine = tokens(text);
+    let best = null;
+    for (const p of sets) {
+      let score = 0;
+      const why = [];
+      for (const t of mine) {
+        const w = (p.nameSet.has(t) ? 3 : p.textSet.has(t) ? 1 : 0) / (df.get(t) || 1);
+        if (w) { score += w; why.push(t); }
+      }
+      if (score > (best?.score || 0)) best = { project: p.project, score, why };
+    }
+    return best && best.score >= SUGGEST_MIN
+      ? { key, project: best.project, score: Math.round(best.score * 100) / 100, why: best.why.slice(0, 3) }
+      : { key, project: null, score: best ? Math.round(best.score * 100) / 100 : 0, why: [] };
+  });
+}
+
+async function inboxSuggest({ items }) {
+  if (!Array.isArray(items) || items.length > 500) throw codeError('INVALID_ITEMS');
+  const all = await listProjects();
+  const profiles = [];
+  for (const p of all.filter((x) => !isInbox(x))) {
+    // 单插件在途 Node 请求有上限，逐个读。读不到的项目只按名称比对。
+    const [brief, refs] = await Promise.all([
+      node('project/brief', { dir: p.id }).catch(() => ({ intro: null })),
+      node('project/references', { dir: p.id }).catch(() => ({ knowledge: [] })),
+    ]);
+    profiles.push({ project: { id: p.id, label: p.label }, name: `${p.label} ${baseName(p.id)}`, text: [brief.intro, ...refs.knowledge.map((k) => `${k.title || ''} ${k.name}`)].join(' ') });
+  }
+  return { suggestions: suggestProjects(profiles, items.map((x) => ({ key: String(x.key), text: String(x.text || '').slice(0, 2000) }))) };
+}
+
+/** 把收集箱里的一条待办（连同子项）或资料移到另一个项目。两边都必须是 Cindy 登记的项目。 */
+async function moveItem({ dir, to, item }) {
+  await requireProject(to);
+  if (item?.kind === 'todo') return node('project/move-todo', { dir, to, line: item.line, text: item.text });
+  if (item?.kind === 'note') return node('project/move-note', { dir, to, id: item.id });
+  throw codeError('INVALID_ITEMS');
+}
+
 const OPS = {
   projects: () => listProjects(),
+  inboxSuggest,
+  moveItem,
   snapshot: ({ dir }) => node('project/snapshot', { dir }),
   summary: ({ dir }) => node('project/summary', { dir }),
   search,

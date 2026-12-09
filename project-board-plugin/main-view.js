@@ -22,6 +22,12 @@ let ask = null; // { heading, title, text }
 let selected = null; // 多选模式下为选中待办的文字集合（按文字记，AI 改动文件导致行号变化时不丢），不在多选模式时为 null
 let editingIntro = null; // 正在编辑时为打开编辑时读到的内容，保存时用来核对文件是否被别处改过
 let introOpen = false; // 项目介绍是否展开全文；切换项目时收起
+// 收集箱分拣：key 是「t:待办文字」或「n:资料 id」
+let suggestions = new Map(); // key → { project, why }：本机比对出的建议项目
+const picks = new Map(); // key → 用户选定的项目 id（没改过就用建议）
+const checked = new Set(); // 勾选了要一起移的条目
+let suggestSeq = 0;
+let suggestedKeys = ''; // 上次比对过的条目；条目没变就不重新比对（自动刷新时省掉读各项目资料）
 
 // 文言文界面用简体 / 繁体中文，其他没有翻译的语言按语种前缀找，最后回退到英文。
 function pickLang(locale) {
@@ -366,6 +372,113 @@ function askForSelected() {
   });
 }
 
+// ---------- 收集箱分拣 ----------
+const INBOX_NAME = /^(收集箱|inbox)$/i;
+const baseName = (dir) => dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+const isInbox = (p) => Boolean(p) && (INBOX_NAME.test(String(p.label || '').trim()) || INBOX_NAME.test(baseName(p.id)));
+const inboxMode = () => view === 'project' && isInbox(current) && !selected;
+const targetOf = (key) => picks.get(key) ?? suggestions.get(key)?.project?.id ?? '';
+
+/** 收集箱里要分拣的条目：未完成的顶层待办和收集的资料。 */
+function inboxItems() {
+  if (!snap) return [];
+  return [
+    ...snap.todos.filter((t) => !t.done && (t.parent === null || t.parent === undefined)).map((t) => ({ key: `t:${t.text}`, text: todoTitle(t), item: { kind: 'todo', line: t.line, text: t.text } })),
+    ...snap.notes.map((n) => ({ key: `n:${n.id}`, text: n.text, item: { kind: 'note', id: n.id } })),
+  ];
+}
+
+async function loadSuggestions() {
+  const dir = current.id;
+  const seq = ++suggestSeq;
+  const items = inboxItems();
+  const keys = items.map((x) => x.key).join('\n');
+  if (!items.length || keys === suggestedKeys) return;
+  suggestedKeys = keys;
+  try {
+    const { suggestions: list } = await call('inboxSuggest', { items: items.map(({ key, text }) => ({ key, text })) });
+    if (seq !== suggestSeq || current?.id !== dir) return;
+    const before = new Set(suggestions.keys());
+    suggestions = new Map(list.map((x) => [x.key, x]));
+    // 新出现的、建议明确的条目默认勾上
+    for (const x of list) if (x.project && !before.has(x.key)) checked.add(x.key);
+    withKept(() => { renderTodos(); renderLibrary(); });
+  } catch (err) {
+    suggestedKeys = '';
+    toast(fmt(S.failed, { m: err.message }));
+  }
+}
+
+/** 条目下方的分拣行：勾选、目标项目（默认建议的）、命中的词、移过去。 */
+function sortChip(key, item) {
+  const chip = h('div', 'sug');
+  const pick = document.createElement('input');
+  pick.type = 'checkbox';
+  pick.checked = checked.has(key);
+  pick.title = S.inbox.pick;
+  const select = document.createElement('select');
+  select.append(new Option(S.inbox.choose, ''));
+  for (const p of projects) if (!isInbox(p)) select.append(new Option(p.label, p.id));
+  select.value = targetOf(key);
+  const sug = suggestions.get(key);
+  const why = h('span', 'why', sug?.project ? fmt(S.inbox.why, { w: sug.why.join('、') }) : suggestions.has(key) ? S.inbox.unsure : '');
+  const move = todoButton(S.inbox.move, () => moveItems([{ key, item }]));
+  const sync = () => {
+    move.disabled = !select.value;
+    pick.disabled = !select.value;
+    if (!select.value) checked.delete(key);
+  };
+  select.addEventListener('change', () => {
+    picks.set(key, select.value);
+    if (select.value) checked.add(key);
+    pick.checked = checked.has(key);
+    sync();
+    renderInboxBar();
+  });
+  pick.addEventListener('change', () => {
+    if (pick.checked) checked.add(key);
+    else checked.delete(key);
+    renderInboxBar();
+  });
+  sync();
+  chip.append(pick, select, why, move);
+  return chip;
+}
+
+function renderInboxBar() {
+  const bar = $('inbox-bar');
+  const items = inboxMode() ? inboxItems().filter((x) => checked.has(x.key) && targetOf(x.key)) : [];
+  bar.hidden = !items.length;
+  if (!items.length) return;
+  bar.replaceChildren(h('span', '', fmt(S.inbox.picked, { n: items.length })), todoButton(fmt(S.inbox.moveN, { n: items.length }), () => moveItems(items), 'primary'));
+}
+
+/** 逐条移到选定的项目：先写进目标再从收集箱删；删不掉的（刚被改过）提示手动处理。 */
+async function moveItems(items) {
+  const dir = current.id;
+  let moved = 0;
+  const kept = [];
+  for (const { key, item } of items) {
+    const to = targetOf(key);
+    if (!to) continue;
+    try {
+      const res = await call('moveItem', { dir, to, item });
+      if (!res.ok) { toast(S.changed); continue; }
+      moved += 1;
+      checked.delete(key);
+      picks.delete(key);
+      if (!res.removed) kept.push(projects.find((p) => p.id === to)?.label || to);
+    } catch (err) {
+      toast(fmt(S.failed, { m: err.message }));
+      break;
+    }
+  }
+  if (kept.length) toast(fmt(S.inbox.partial, { p: kept.join('、') }));
+  else if (moved) toast(fmt(S.inbox.moved, { n: moved }));
+  await load();
+  loadStats(true).catch(() => {});
+}
+
 function renderTodos() {
   // 子待办跟着父项显示；顶层（没有父项）的按完成状态分成两组。
   const top = snap.todos.filter((t) => t.parent === null || t.parent === undefined);
@@ -457,6 +570,7 @@ function renderTodos() {
         );
       }
       row.append(...[label, chip, acts].filter(Boolean));
+      if (inboxMode() && depth === 0 && !t.done) label.querySelector('.text').append(sortChip(`t:${t.text}`, { kind: 'todo', line: t.line, text: t.text }));
       into.append(row);
       if (children.length) list(children, into, depth + 1);
     }
@@ -468,6 +582,7 @@ function renderTodos() {
     for (const key of selected) if (!keys.has(key)) selected.delete(key);
   }
   renderSelectBar();
+  renderInboxBar();
   if (done.length && !selected) {
     const details = document.createElement('details');
     details.className = 'done-list';
@@ -588,6 +703,7 @@ function renderLibrary() {
     text.className = 'md';
     text.innerHTML = markdown(note.text);
     div.append(head, text);
+    if (inboxMode()) div.append(sortChip(`n:${note.id}`, { kind: 'note', id: note.id }));
     return div;
   };
   body.append(...notes.slice(0, RECENT_NOTES).map(item));
@@ -924,6 +1040,7 @@ async function load() {
   snap = snapshot.value;
   notice('');
   render();
+  if (isInbox(current)) loadSuggestions();
   loadShare(false).catch(() => {});
   // 当前项目的待办数和改动数直接用刚读到的资料，不再跑一遍 git
   const open = snap.todos.filter((t) => !t.done).length;
@@ -1520,7 +1637,8 @@ function renderRail() {
     if (c?.running) badges.push(badge('dot running', `${c.running} ${S.columns.running}`));
     if (c?.done) badges.push(badge('dot done', `${c.done} ${S.columns.done}`));
     // 没有进行中的任务（或宿主不提供任务）时，用待办数说明这个项目还有事
-    if (!badges.length && summary?.openTodos) {
+    if (isInbox(p) && summary?.openTodos) badges.push(badge('dot attention', fmt(S.inbox.toSort, { n: summary.openTodos })));
+    else if (!badges.length && summary?.openTodos) {
       badges.push(badge('', fmt(S.overview.todos, { n: summary.openTodos })));
     }
     if (isPublic(p.id)) badges.push(badge('dot public', S.share.badge));
@@ -1588,7 +1706,8 @@ function projectCard(row) {
   if (row.tasks && !row.attention && !row.running && !row.done) badge(S.overview.quiet, 'muted');
   if (isPublic(row.project.id)) badge(S.share.badge, 'public');
   if (row.summary?.candidates) badge(fmt(S.overview.candidates, { n: row.summary.candidates }), 'todos');
-  if (row.summary) badge(row.summary.openTodos ? fmt(S.overview.todos, { n: row.summary.openTodos }) : S.overview.noTodos, row.summary.openTodos ? 'todos' : 'muted');
+  if (row.summary && isInbox(row.project) && row.summary.openTodos) badge(fmt(S.inbox.toSort, { n: row.summary.openTodos }), 'attention');
+  else if (row.summary) badge(row.summary.openTodos ? fmt(S.overview.todos, { n: row.summary.openTodos }) : S.overview.noTodos, row.summary.openTodos ? 'todos' : 'muted');
 
   const meta = document.createElement('small');
   meta.className = 'pc-meta';
@@ -1698,7 +1817,7 @@ function switchTo(id) {
   if (id === ALL) view = 'all';
   else {
     view = 'project';
-    if (current?.id !== id) { snap = null; taskList = null; }
+    if (current?.id !== id) { snap = null; taskList = null; suggestions = new Map(); suggestedKeys = ''; picks.clear(); checked.clear(); }
     current = projects.find((p) => p.id === id);
   }
   remember(id);

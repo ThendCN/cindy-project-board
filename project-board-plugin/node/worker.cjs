@@ -923,6 +923,69 @@ async function removeNote({ dir, id }) {
   return { ok: true };
 }
 
+// ---------- 收集箱分拣：把待办（连同子项）或一条资料移到另一个项目 ----------
+// 先写进目标项目，再从原项目删掉；删之前重新读一遍核对，原文刚被改过就不删（返回 removed:false），条目不会丢。
+
+/** 把一组待办行（相对缩进保留）放进目标项目：放在第一个分组之前，和 addTodo 的位置规则一致。 */
+async function appendTodoBlock(dir, rows) {
+  const file = await projectPath(dir, DOCS.todos);
+  const content = await readOrEmpty(file);
+  const eol = /\r\n/.test(content) ? '\r\n' : '\n';
+  const parts = content.split(/(\r?\n)/);
+  const lines = parts.filter((_, i) => i % 2 === 0);
+  const firstGroup = lines.findIndex((line, i) => HEADING.test(line) && !isDocTitle(lines, i));
+  let next;
+  if (firstGroup < 0) {
+    const prefix = content === '' || content.endsWith('\n') ? content : content + eol;
+    next = `${prefix}${rows.join(eol)}${eol}`;
+  } else {
+    let at = firstGroup;
+    while (at > 0 && !lines[at - 1].trim()) at--;
+    const above = at > 0 && !TODO_LINE.test(lines[at - 1]) ? [''] : [];
+    const below = at === firstGroup ? [''] : [];
+    parts.splice(at * 2, 0, ...[...above, ...rows, ...below].flatMap((l) => [l, eol]));
+    next = parts.join('');
+  }
+  await writeAtomic(file, next);
+}
+
+async function moveTodo({ dir, line, text, to }) {
+  if (typeof to !== 'string' || !path.isAbsolute(to) || path.resolve(to) === path.resolve(dir)) throw new Error('to must be another absolute project path');
+  const file = await projectPath(dir, DOCS.todos);
+  const lines = (await fs.readFile(file, 'utf8')).split(/\r?\n/);
+  const at = findTodo(lines, line, text);
+  if (at < 0) return { ok: false, code: 'CHANGED' };
+  const end = subtreeEnd(lines, at);
+  const base = /^\s*/.exec(lines[at])[0].length;
+  // 去掉父项原有的缩进，子项保留相对缩进；中间的空行不带过去。
+  const rows = lines.slice(at, end).filter((l) => l.trim()).map((l) => l.slice(Math.min(base, /^\s*/.exec(l)[0].length)));
+  await appendTodoBlock(to, rows);
+  // 写进目标后再删原处：重新读、重新定位，对不上就不删。
+  const parts = (await fs.readFile(file, 'utf8')).split(/(\r?\n)/);
+  const now = parts.filter((_, i) => i % 2 === 0);
+  const again = findTodo(now, at, text);
+  if (again < 0 || subtreeEnd(now, again) - again !== end - at) return { ok: true, moved: rows.length, removed: false };
+  removeLines(parts, again, subtreeEnd(now, again));
+  await writeAtomic(file, parts.join(''));
+  return { ok: true, moved: rows.length, removed: true };
+}
+
+async function moveNote({ dir, id, to }) {
+  if (typeof to !== 'string' || !path.isAbsolute(to) || path.resolve(to) === path.resolve(dir)) throw new Error('to must be another absolute project path');
+  if (typeof id !== 'string' || !NOTE_HEADING.test(`## ${id}`)) throw new Error('invalid note id');
+  const file = await projectPath(dir, DOCS.notes);
+  const note = parseNotes(await readOrEmpty(file)).find((n) => n.id === id);
+  if (!note) return { ok: false, code: 'CHANGED' };
+  // 沿用原来的标题（时间和随机后缀），目标里已有同一条就不重复写。
+  const target = await projectPath(to, DOCS.notes);
+  const existing = await readOrEmpty(target);
+  if (!parseNotes(existing).some((n) => n.id === id)) {
+    await writeAtomic(target, appendLines(existing, [`## ${id}`, '', ...note.text.split('\n')]));
+  }
+  const removed = await removeNote({ dir, id });
+  return { ok: true, removed: removed.ok };
+}
+
 // ---------- 知识候选 ----------
 async function readCandidates(dir) {
   try {
@@ -1096,6 +1159,8 @@ const METHODS = {
   'project/update-todo': serialized(updateTodo),
   'project/add-todo': serialized(addTodo),
   'project/add-note': serialized(addNote),
+  'project/move-todo': serialized(moveTodo),
+  'project/move-note': serialized(moveNote),
   'project/remove-note': serialized(removeNote),
   'project/write-doc': serialized(writeDoc),
   'project/remove-file': serialized(removeFile),
