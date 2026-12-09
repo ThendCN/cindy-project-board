@@ -237,7 +237,7 @@ async function collectSnapshot() {
     const code = err.code || (/^[A-Z_]+$/.test(err.message) ? err.message : 'FAILED');
     return { style, counts, tasks: [], skipped, error: code };
   }
-  for (const item of await companionItems()) {
+  for (const item of [...await companionItems(), ...await dialogueItems()]) {
     counts[item.status] += 1;
     all.push(item);
   }
@@ -246,6 +246,38 @@ async function collectSnapshot() {
 }
 
 const toMs = (value) => (typeof value === 'number' ? value : Date.parse(value) || 0);
+
+// 侧栏「对话」分组里的独立对话。history 工具组只调 list_sessions（任务元数据，不含消息内容），
+// 再用 observe.sessionStatus 取侧栏状态。每条只留 ID、标题、状态和最近活动时间；不存盘、不外发，也不进给 AI 的工具结果
+// （侧栏快照只给页面）。读不到就当没有。
+const DIALOGUE_DAYS = 7;
+const HISTORY_TOOLS = new Set(['list_sessions']); // 只允许这一个 history 工具
+async function historyCall(tool, args) {
+  if (!HISTORY_TOOLS.has(tool)) throw codeError('NOT_ALLOWED');
+  const res = await cindy.host.call('cindy_helper', tool, args);
+  if (res?.isError) throw codeError('HOST_TOOL_FAILED');
+  return JSON.parse(res?.content?.[0]?.text || '{}');
+}
+
+async function dialogueItems() {
+  if (typeof cindy.host?.call !== 'function' || typeof cindy.observe?.sessionStatus !== 'function') return [];
+  try {
+    const from = new Date(Date.now() - DIALOGUE_DAYS * 86400000).toISOString();
+    const { sessions = [] } = await historyCall('list_sessions', { device: 'local', time_field: 'activity', from, limit: 200 });
+    // 立刻只留需要的字段，其余（目录、模型等）不往下传。
+    const dialogues = sessions
+      .filter((x) => x && x.workspaceKind === 'dialogue' && !x.companion && !x.hiddenAt && x.status !== 'archived' && x.status !== 'deleted' && typeof x.id === 'string')
+      .map((x) => ({ id: x.id, title: String(x.title || ''), lastActivityAt: toMs(x.lastActivityAt || x.updatedAt) }));
+    if (!dialogues.length) return [];
+    const { sessions: states = [] } = await cindy.observe.sessionStatus({ sessionIds: dialogues.map((x) => x.id) });
+    const status = new Map(states.map((x) => [x.id, x.status]));
+    return dialogues.flatMap((x) => (STATUS_ORDER.includes(status.get(x.id))
+      ? [{ kind: 'dialogue', id: x.id, title: x.title, status: status.get(x.id), project: { id: '@dialogues', label: '' }, lastActivityAt: x.lastActivityAt }]
+      : []));
+  } catch {
+    return [];
+  }
+}
 
 // 伙伴：cindy.companions 的状态和侧边栏同源；有未读回复算「刚完成」。离线、空闲的不列。读不到就当没有。
 // 只用名字和状态，不读伙伴的回复和对话。
@@ -565,6 +597,7 @@ const PAGE_TOOLS = {
   },
   async board_sidebar_open_task({ callId, args }) {
     if (args.kind === 'companion') await cindy.companions.open({ companionId: args.taskId });
+    else if (args.kind === 'dialogue') await cindy.observe.openSession({ sessionId: args.taskId });
     else await cindy.observe.openTask({ taskId: args.taskId });
     sendResult(callId, { opened: true });
   },
