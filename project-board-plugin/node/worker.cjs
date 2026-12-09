@@ -454,7 +454,7 @@ async function activity({ dir, since, until }) {
   let commits = [];
   if (isRepo) {
     const email = await git(dir, ['config', 'user.email']);
-    const args = ['log', '--branches', `-n${MAX_COMMITS}`, `--since=${Math.floor(since / 1000)}`, `--until=${Math.floor(until / 1000)}`, '--format=%H%x1f%ct%x1f%ae%x1f%s'];
+    const args = ['log', '--branches', `-n${MAX_COMMITS}`, ...(since > 0 ? [`--since=${Math.floor(since / 1000)}`] : []), `--until=${Math.floor(until / 1000)}`, '--format=%H%x1f%ct%x1f%ae%x1f%s'];
     commits = ((await git(dir, args, 4 * 1024 * 1024)) ?? '').split('\n').filter(Boolean).map((row) => {
       const [hash, ct, author, ...subject] = row.split('\x1f');
       return { hash, at: Number(ct) * 1000, author, subject: subject.join('\x1f') };
