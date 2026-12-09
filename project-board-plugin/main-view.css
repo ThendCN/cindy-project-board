@@ -97,6 +97,7 @@ details.config-files summary { margin: 8px 0 0; }
 /* 资料库：知识文档清单沿用 .file-list，资料条目按条显示 */
 .lib-head { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin: 10px 0 4px; }
 .lib-head:first-of-type { margin-top: 0; }
+.lib-acts { display: flex; align-items: center; gap: 8px; }
 button.small { padding: 0 10px; font-size: 12px; }
 .file-list .acts { visibility: hidden; }
 .file-list li:hover .acts, .file-list li:focus-within .acts { visibility: visible; }

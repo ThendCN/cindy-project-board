@@ -7,6 +7,8 @@ const ALL = '__all__'; // 项目下拉框里「全部项目」一项的值
 const LINKS_KEY = 'project-board:links';
 const AI_FILES = new Set(['agents', 'claude']);
 const RECENT_NOTES = 3; // 资料库默认露出的资料条数，其余折叠
+const UPLOAD_CHUNK = 160 * 1024; // 每次发给工作进程的字节数：base64 后要在宿主单次请求 256 KB 的上限以内
+const MAX_UPLOAD = 50 * 1024 * 1024; // 资料随 git 提交，太大的文件不收
 
 let S = STRINGS.en;
 let lang = 'en';
@@ -156,8 +158,7 @@ function updateLinks(dir, change) {
   else delete all[dir];
   try { localStorage.setItem(LINKS_KEY, JSON.stringify(all)); } catch { /* 存不了就不记 */ }
 }
-// 聊天旁的本项目页、工具栏弹出层记下的对应在后台（快照里的 todoTasks），和本机这份合起来看。
-const linksFor = (dir) => ({ ...(snap?.todoTasks && current?.id === dir ? snap.todoTasks : {}), ...(readLinks()[dir] || {}) });
+const linksFor = (dir) => readLinks()[dir] || {};
 
 // ---------- 渲染 ----------
 function toast(text) {
@@ -167,29 +168,9 @@ function toast(text) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { el.hidden = true; }, 5000);
 }
-// action：{ label, run }，在提示后面放一个按钮（例如「重新信任」）。
-function notice(text, action) {
-  const box = $('notice');
-  box.replaceChildren(text);
-  if (text && action) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = action.label;
-    button.addEventListener('click', () => { button.disabled = true; action.run(); });
-    box.append(' ', button);
-  }
-  box.hidden = !text;
-}
-
-// 项目位置和信任记录对不上：只有用户在这里亲手点「重新信任」才重新记录。
-async function retrust(project) {
-  try {
-    const { trusted } = await call('retrust', { dir: project.id });
-    toast(fmt(S.retrusted, { p: trusted }));
-  } catch (err) {
-    toast(err.code === 'PLATFORM_UNSUPPORTED' ? S.platformUnsupported : fmt(S.failed, { m: err.message }));
-  }
-  if (current?.id === project.id) load();
+function notice(text) {
+  $('notice').textContent = text;
+  $('notice').hidden = !text;
 }
 
 function renderIntro() {
@@ -481,15 +462,16 @@ function renderLibrary() {
   const { knowledge, notes } = snap;
   document.querySelector('[data-ai="knowledge"]').textContent = knowledge.length ? S.update : S.create;
   $('knowledge-count').textContent = knowledge.length ? String(knowledge.length) : '';
-  // 上传、删除、用系统应用打开已停用（插件没法把这几项绑定到核对过的目录），请用户在文件管理器里操作。
-  $('file-hint').textContent = fmt(S.fileManagerHint, { path: snap.paths.knowledge });
   const list = $('knowledge-list');
   list.replaceChildren();
   if (!knowledge.length) list.innerHTML = `<li><p class="empty">${esc(S.knowledgeEmpty)}</p></li>`;
   for (const file of knowledge) {
     const li = document.createElement('li');
     li.innerHTML = `<div class="name">${esc(file.name)}<small>${esc([file.title, bytes(file.size), ago(file.mtimeMs)].filter(Boolean).join(' · '))}</small></div>`;
-    if (file.kind !== 'other') li.append(todoButton(S.view, () => viewFile(file)));
+    const acts = document.createElement('span');
+    acts.className = 'acts';
+    acts.append(todoButton(S.remove, () => askConfirm(S.fileRemoveAsk, text(file.name), () => removeFile(file))));
+    li.append(acts, file.kind === 'other' ? todoButton(S.openFile, () => openFile(file.name)) : todoButton(S.view, () => viewFile(file)));
     list.append(li);
   }
 
@@ -551,9 +533,65 @@ async function viewFile(file) {
     frame.className = 'viewer-frame';
     frame.title = file.name;
     frame.src = url;
-    showViewer(title, frame, [closeButton()]);
+    showViewer(title, frame, [todoButton(S.openFile, () => openFile(file.name)), closeButton()]);
   } catch (err) {
     toast(fmt(S.failed, { m: err.message }));
+  }
+}
+
+async function openFile(name) {
+  try {
+    await call('openFile', { dir: current.id, name });
+    toast(S.opened);
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+  }
+}
+
+async function removeFile(file) {
+  try {
+    await call('removeFile', { dir: current.id, name: file.name });
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+  }
+  await load();
+}
+
+function toBase64(buffer) {
+  const view = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < view.length; i += 0x8000) binary += String.fromCharCode(...view.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+// 逐个文件分块上传到 .cindy/project-knowledge/；一个失败就停下，已传完的保留。
+async function uploadFiles(files) {
+  const dir = current.id;
+  const tooLarge = files.filter((f) => f.size > MAX_UPLOAD).map((f) => f.name);
+  let done = 0;
+  $('file-upload').disabled = true;
+  try {
+    for (const file of files.filter((f) => f.size <= MAX_UPLOAD)) {
+      let uploadId = null;
+      try {
+        ({ uploadId } = await call('uploadBegin', { dir, name: file.name, size: file.size }));
+        for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK) {
+          toast(fmt(S.uploading, { f: file.name, p: Math.floor((offset * 100) / file.size) }));
+          const data = toBase64(await file.slice(offset, offset + UPLOAD_CHUNK).arrayBuffer());
+          await call('uploadChunk', { dir, uploadId, offset, data });
+        }
+        await call('uploadFinish', { dir, uploadId });
+        done += 1;
+      } catch (err) {
+        if (uploadId) call('uploadAbort', { dir, uploadId }).catch(() => {});
+        toast(fmt(S.failed, { m: `${file.name}: ${err.message}` }));
+        return;
+      }
+    }
+    toast([done ? fmt(S.uploaded, { n: done }) : '', tooLarge.length ? fmt(S.uploadTooLarge, { f: tooLarge.join(S.joiner) }) : ''].filter(Boolean).join(' '));
+  } finally {
+    $('file-upload').disabled = false;
+    if (done && view === 'project' && current?.id === dir) await load();
   }
 }
 
@@ -775,9 +813,6 @@ function render() {
     renderShare();
     renderGit();
   });
-  // 会请 AI 改项目文件的按钮（生成/更新介绍和文档、新建任务）：Windows 上或项目位置已变化时停用，电子脑也会拒绝。
-  const blocked = Boolean(snap.filesDisabled || snap.rootChanged);
-  for (const button of document.querySelectorAll('[data-ai], button.ai, #task-new')) button.disabled = blocked;
 }
 
 // ---------- 操作 ----------
@@ -797,13 +832,7 @@ async function load() {
     return;
   }
   snap = snapshot.value;
-  // 不能读写项目文件的平台（Windows）、项目位置已变化：资料部分为空，任务、端口、公开访问照常显示。
-  if (snap.rootChanged) {
-    const project = current;
-    notice(fmt(S.rootChanged, { trusted: snap.rootChanged.trusted || '—', current: snap.rootChanged.current }), { label: S.retrust, run: () => retrust(project) });
-  } else {
-    notice(snap.filesDisabled ? S.platformUnsupported : '');
-  }
+  notice('');
   render();
   loadShare(false).catch(() => {});
   // 当前项目的待办数和改动数直接用刚读到的资料，不再跑一遍 git
@@ -996,12 +1025,12 @@ function openAsk(next) {
   loadTasks().catch(() => {});
 }
 
-// 新任务可能和哪些任务共用目录时才提醒。从待办开始的任务在 git 项目里会按提示词先建独立 worktree，既不用提醒，
+// 新任务可能和哪些任务共用目录时才提醒。从待办开始的任务在 git 项目里有独立 worktree，既不用提醒，
 // 也不算手写任务的冲突对象。待确认的任务确认后还会接着改文件，也算没结束。读不到任务列表时不提醒。
 function askWarnText() {
   if (!$('ask').open || !snap || !Array.isArray(taskList)) return '';
   if (!ask.todos && !ask.manual) return '';
-  // 和发送时同一判据：不是 git 仓库或还没有提交时不请任务建 worktree。
+  // 和 createWorktree 同一判据：不是 git 仓库或还没有提交时建不了 worktree。
   const canIsolate = snap.git?.commits.length > 0;
   if (ask.todos && canIsolate) return '';
   const inWorktree = new Set(canIsolate ? Object.values(linksFor(current.id)) : []);
@@ -1024,52 +1053,46 @@ $('ask').addEventListener('close', async () => {
   const project = current;
   const sending = ask; // 发送期间可能又打开新的提问框，这里固定本次的内容
   const firstLine = text.split('\n')[0];
-  // 插件不自己建 worktree：git 项目里在提示词里请新任务先用 Cindy 的 create_task_worktree 建独立 worktree。
-  const isolate = Boolean(sending.todos) && snap?.git?.commits.length > 0;
+  let worktree = null;
   try {
+    // 宿主不能指定新任务的工作目录，只能在提示词里告诉任务去哪做。建不成就报错，不退回共用主工作目录。
+    if (sending.todos) worktree = await call('createWorktree', { dir: project.id });
     const res = await call('askAi', {
       dir: project.id,
       title: sending.title || (firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine),
-      text: isolate ? `${text}\n\n${fmt(S.worktreePrompt, { dir: project.id })}` : text,
+      text: worktree ? `${text}\n\n${fmt(S.worktreePrompt, { ...worktree, dir: project.id })}` : text,
       requestKey: `ask-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     });
-    if (sending.todos && res?.taskId) {
-      updateLinks(project.id, (links) => { for (const t of sending.todos) links[t] = res.taskId; });
-      call('linkTodos', { dir: project.id, todos: sending.todos, taskId: res.taskId }).catch(() => {});
-    }
+    if (sending.todos && res?.taskId) updateLinks(project.id, (links) => { for (const t of sending.todos) links[t] = res.taskId; });
     toast(fmt(S.sent, { p: project.label }));
     sending.onSent?.();
     if (view === 'project' && current?.id === project.id) loadTasks();
   } catch (err) {
-    toast(S.sendErrors[err.code] || (err.code === 'PLATFORM_UNSUPPORTED' ? S.platformUnsupported : fmt(S.failed, { m: err.message })));
+    // 任务可能已经建好时（结果不确定）留着 worktree，别把它脚下的目录抽走。
+    if (worktree && err.code !== 'DELIVERY_UNCERTAIN' && err.code !== 'TIMEOUT')
+      call('removeWorktree', { dir: project.id, name: worktree.name }).catch(() => {});
+    toast(S.sendErrors[err.code] || fmt(S.failed, { m: err.message }));
   }
 });
 
 // ---------- 公开访问：把项目的本地端口映射到公网 ----------
 // 隧道用这台电脑上已装的 cloudflared / tailscale 建立（在 node/tunnel.cjs 里）；这里只选方式、填参数、显示地址。
 // 只走 HTTPS 的方式；没装的工具只提示需要用户自己先装好，插件不提供安装。
-const SHARE_MODES = [['cloudflare-quick', 'cloudflared'], ['cloudflare', 'cloudflared'], ['tailscale', 'tailscale']];
+const SHARE_MODES = [['cloudflare-quick', 'cloudflared'], ['tailscale', 'tailscale']];
 const TOOL_OF = Object.fromEntries(SHARE_MODES);
-let share = null; // 这台电脑上的隧道 { tunnels, projects, loggingIn }；读不到时为 { error }
+let share = null; // 这台电脑上的隧道 { tunnels, projects }；读不到时为 { error }
 let shareTools = null; // 检测到的工具；null = 需要重新检测
 let shareDraft = null; // 当前项目表单里填的内容；切换项目时清空
 let shareBusy = false;
-let cfLoginUrl = null;
 
 const tunnelOf = (dir) => share?.tunnels?.find((t) => t.dir === dir);
 const portsOf = (dir) => share?.ports?.[dir] || [];
 const isPublic = (dir) => tunnelOf(dir)?.state === 'online';
 
 async function loadShare(withTools) {
-  const wasLoggingIn = share?.loggingIn;
   const [state, tools] = await Promise.allSettled([call('tunnelList'), withTools || !shareTools ? call('tunnelTools') : shareTools]);
   share = state.status === 'fulfilled' ? state.value : { error: state.reason.message };
   if (tools.status === 'fulfilled') shareTools = tools.value;
-  // Cloudflare 登录结束（浏览器里授权完或放弃）后重新检测一次，才知道登没登上。
-  if (wasLoggingIn && !share.loggingIn) {
-    cfLoginUrl = null;
-    shareTools = await call('tunnelTools').catch(() => shareTools);
-  }
   renderRail();
   if (view === 'project' && snap) {
     renderPorts();
@@ -1176,7 +1199,6 @@ function renderShareForm(body) {
   shareDraft ||= {
     // 上次公开过的端口优先；没有就用这个项目分配的第一个端口
     mode: TOOL_OF[saved.mode] ? saved.mode : defaultMode(), port: String(saved.port || portsOf(current.id)[0]?.port || ''),
-    hostname: saved.hostname || '',
   };
   const d = shareDraft;
   // 表单建好之后才分配的端口（在端口卡片里或 AI 申请的）也补进空着的端口栏
@@ -1205,7 +1227,6 @@ function renderShareForm(body) {
   const ready = () => {
     const port = Number(d.port);
     let ok = Number.isInteger(port) && port > 0 && port < 65536;
-    if (d.mode === 'cloudflare') ok &&= shareTools.cloudflared.loggedIn && Boolean(d.hostname.trim());
     if (d.mode === 'tailscale') ok &&= shareTools.tailscale.running;
     start.disabled = shareBusy || !ok;
   };
@@ -1221,7 +1242,6 @@ function renderShareForm(body) {
     form.append(chips);
   }
 
-  if (d.mode === 'cloudflare') renderCloudflare(form, ready);
   if (d.mode === 'tailscale') {
     form.append(shareTools.tailscale.running
       ? h('p', 'meta', fmt(S.share.tsHost, { h: shareTools.tailscale.host || '' }))
@@ -1234,28 +1254,26 @@ function renderShareForm(body) {
   ready();
 }
 
-function renderCloudflare(form, ready) {
-  const cf = shareTools.cloudflared;
-  if (cf.loggedIn) {
-    form.append(shareField(S.share.hostname, draftInput('hostname', { placeholder: 'demo.example.com', onInput: ready })), h('p', 'meta', S.share.hostnameHint));
+// 公开前说清楚经哪家服务商、公开的是哪个本地服务（先探明回环地址和协议）、有什么风险，用户勾选并点确认后才开始。
+// 取消或关掉弹窗什么都不做。开始请求带上确认过的本地服务地址，隧道进程会再核对一次。
+async function confirmShare(mode, port) {
+  const dir = current.id;
+  let local;
+  try {
+    ({ local } = await call('tunnelProbe', { dir, port: Number(port) }));
+  } catch (err) {
+    toast(S.share.errors[err.code] || fmt(S.failed, { m: err.message }));
     return;
   }
-  form.append(h('p', 'meta', share.loggingIn ? S.share.cfWaiting : S.share.cfLoginHint));
-  const acts = h('div', 'share-acts');
-  if (share.loggingIn && cfLoginUrl) acts.append(todoButton(S.share.cfOpenAgain, () => openLink(cfLoginUrl)));
-  if (!share.loggingIn) acts.append(todoButton(S.share.cfLogin, cloudflareLogin));
-  acts.append(todoButton(S.share.recheck, () => loadShare(true)));
-  form.append(acts);
-}
-
-// 公开前说清楚公开的是什么、有什么风险，用户勾选确认后才开始。
-function confirmShare(mode, port) {
-  $('share-confirm-title').textContent = fmt(S.share.confirmTitle, { port });
-  $('share-confirm-body').replaceChildren(...S.share.confirmPoints.map((point) => h('li', '', fmt(point, { port, via: S.share.modes[mode].via }))));
+  if (current?.id !== dir) return;
+  const text = shareConfirmText(S, { mode, local });
+  $('share-confirm-title').textContent = text.title;
+  $('share-confirm-body').replaceChildren(...text.points.map((point) => h('li', '', point)));
   $('share-confirm-check').checked = false;
   $('share-confirm-ok').disabled = true;
+  $('share-confirm').returnValue = '';
   $('share-confirm').onclose = () => {
-    if ($('share-confirm').returnValue === 'ok' && $('share-confirm-check').checked) startShare(mode);
+    if ($('share-confirm').returnValue === 'ok' && $('share-confirm-check').checked) startShare(mode, local);
   };
   $('share-confirm').showModal();
 }
@@ -1269,20 +1287,7 @@ async function copyInvite() {
   }
 }
 
-async function cloudflareLogin() {
-  try {
-    const res = await call('tunnelLogin');
-    if (res.url) {
-      cfLoginUrl = res.url;
-      toast(S.share.cfOpened);
-    }
-  } catch (err) {
-    toast(fmt(S.failed, { m: S.share.errors[err.code] || err.message }));
-  }
-  await loadShare(true);
-}
-
-async function startShare(mode) {
+async function startShare(mode, local) {
   const dir = current.id;
   const saved = share.projects?.[dir] || {};
   // 重试时表单不在页面上，用上次保存的设置。
@@ -1291,7 +1296,7 @@ async function startShare(mode) {
   renderShare(true);
   try {
     const res = await call('tunnelStart', {
-      dir, mode, port: Number(d.port), hostname: d.hostname?.trim() || undefined,
+      dir, mode, port: Number(d.port), confirmed: true, local,
     });
     if (res.state === 'online') toast(S.share.started);
   } catch (err) {
@@ -1363,7 +1368,7 @@ async function loadOverview() {
   $('path').hidden = true;
   await Promise.all([loadStats(true), loadShare(false).catch(() => {})]);
   if (view !== 'all') return;
-  notice([...stats.values()].some((s) => s.summary?.filesDisabled) ? S.platformUnsupported : '');
+  notice('');
   redrawOverview();
 }
 const redrawOverview = () => withKept(() => renderOverview(projects.map((p) => ({ project: p, ...stats.get(p.id) }))));
@@ -1469,9 +1474,8 @@ function projectCard(row) {
   if (row.done) badge(fmt(S.overview.done, { n: row.done }), 'done');
   if (row.tasks && !row.attention && !row.running && !row.done) badge(S.overview.quiet, 'muted');
   if (isPublic(row.project.id)) badge(S.share.badge, 'public');
-  if (row.summary?.rootChanged) badge(S.overview.rootChanged, 'attention');
-  else if (row.summary?.candidates) badge(fmt(S.overview.candidates, { n: row.summary.candidates }), 'todos');
-  if (row.summary && !row.summary.rootChanged) badge(row.summary.openTodos ? fmt(S.overview.todos, { n: row.summary.openTodos }) : S.overview.noTodos, row.summary.openTodos ? 'todos' : 'muted');
+  if (row.summary?.candidates) badge(fmt(S.overview.candidates, { n: row.summary.candidates }), 'todos');
+  if (row.summary) badge(row.summary.openTodos ? fmt(S.overview.todos, { n: row.summary.openTodos }) : S.overview.noTodos, row.summary.openTodos ? 'todos' : 'muted');
 
   const meta = document.createElement('small');
   meta.className = 'pc-meta';
@@ -1641,6 +1645,12 @@ async function init() {
   $('intro-more').addEventListener('click', () => { introOpen = !introOpen; fitIntro(); });
   // 关掉弹窗时清空内容，停止 iframe 里还在播放的音视频。
   $('viewer').addEventListener('close', () => $('viewer-body').replaceChildren());
+  $('file-upload').addEventListener('click', () => $('file-input').click());
+  $('file-input').addEventListener('change', () => {
+    const files = [...$('file-input').files];
+    $('file-input').value = '';
+    if (files.length && current) uploadFiles(files);
+  });
   $('intro-edit').addEventListener('click', startIntroEdit);
   $('export').textContent = S.export.button;
   $('export').addEventListener('click', () => { if (current && snap) openExport(); });
