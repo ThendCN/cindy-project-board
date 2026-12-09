@@ -210,8 +210,49 @@ async function health({ dir }) {
   return node('project/health', { dir, ports: ports.map(({ name, port }) => ({ name, port })) });
 }
 
+// ---------- 日报 / 周报 和 项目时间线：现读现算，不存盘 ----------
+// Cindy 不给任务的完成时间：日报里的「做完的任务」= 这段时间有活动、现在状态是已完成或空闲的任务。
+const FINISHED = new Set(['done', 'idle']);
+const checkRange = (since, until) => {
+  if (!Number.isFinite(since) || !Number.isFinite(until) || since >= until) throw codeError('INVALID_RANGE');
+};
+const taskList = (dir) => tasks({ dir }).catch(() => []);
+
+async function report({ since, until, includeArchived = false, withCommits = true, withTasks = true }) {
+  checkRange(since, until);
+  const [all, layout] = await Promise.all([listProjects(), readLayout().catch(() => ({ archived: {} }))]);
+  const sections = [];
+  // 单插件在途 Node 请求有上限，逐个项目读。
+  for (const p of all.filter((x) => includeArchived || !layout.archived[x.id])) {
+    const [act, list] = await Promise.all([
+      node('project/activity', { dir: p.id, since, until }).catch(() => ({ todos: [], commits: [] })),
+      withTasks ? taskList(p.id) : [],
+    ]);
+    const done = list.filter((t) => FINISHED.has(t.status) && t.lastActivityAt >= since && t.lastActivityAt < until)
+      .sort((a, b) => a.lastActivityAt - b.lastActivityAt).map((t) => ({ title: t.title, at: t.lastActivityAt }));
+    const commits = withCommits ? act.commits : [];
+    if (act.todos.length || done.length || commits.length) sections.push({ project: { id: p.id, label: p.label }, todos: act.todos, tasks: done, commits });
+  }
+  return { since, until, sections };
+}
+
+/** 一个项目的时间线：提交、任务（按最近活动时间）、勾掉的待办，按时间从新到旧排。 */
+async function timeline({ dir, since, until }) {
+  await requireProject(dir);
+  checkRange(since, until);
+  const [act, list] = await Promise.all([node('project/activity', { dir, since, until }), taskList(dir)]);
+  const items = [
+    ...act.commits.map((c) => ({ kind: 'commit', at: c.at, title: c.subject, hash: c.hash })),
+    ...list.filter((t) => t.lastActivityAt >= since && t.lastActivityAt < until).map((t) => ({ kind: 'task', at: t.lastActivityAt, title: t.title, status: t.status, id: t.id })),
+    ...act.todos.map((t) => ({ kind: 'todo', at: t.at, title: t.title, from: t.from })),
+  ].sort((a, b) => b.at - a.at);
+  return { since, until, git: act.git, items };
+}
+
 const OPS = {
   projects: () => listProjects(),
+  report,
+  timeline,
   layout: () => readLayout(),
   setProjectGroup,
   setArchived,

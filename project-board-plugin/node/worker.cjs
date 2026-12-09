@@ -215,9 +215,9 @@ function subtreeEnd(lines, start) {
   return end;
 }
 
-function git(dir, args) {
+function git(dir, args, maxBuffer = 1024 * 1024) {
   return new Promise((resolve) => {
-    execFile('git', args, { cwd: dir, timeout: 5000, maxBuffer: 1024 * 1024, windowsHide: true },
+    execFile('git', args, { cwd: dir, timeout: 5000, maxBuffer, windowsHide: true },
       (err, stdout) => resolve(err ? null : stdout.trim()));
   });
 }
@@ -392,6 +392,76 @@ async function health({ dir, ports }) {
     staleWorktrees,
   };
   return out;
+}
+
+// ---------- 日报和时间线用的活动记录：现读现算，不存盘 ----------
+const DONE_LINE = /^[-*+] \[[xX]\]\s+(.*)$/;
+const OPEN_LINE = /^[-*+] \[ \]\s+(.*)$/;
+const HISTORY_COMMITS = 300;
+const MAX_COMMITS = 500;
+
+/**
+ * 没写 ✅ 日期的已完成待办，从 todos.md 的 git 历史里找它变成 [x] 的那次提交的日期：
+ * 同一次提交里「- [ ] 标题」变成「- [x] 标题」的，取最近一次；找不到这种的，取第一次以完成状态出现的提交。
+ * 返回 标题 → 提交时间（毫秒）。
+ */
+async function doneDatesFromHistory(dir) {
+  const log = await git(dir, ['log', `-n${HISTORY_COMMITS}`, '--format=%x1e%ct', '-p', '--no-color', '--no-ext-diff', '-U0', '--', DOCS.todos], 8 * 1024 * 1024);
+  const ticked = new Map(); // 有「未完成 → 完成」变化的，最近一次
+  const appeared = new Map(); // 以完成状态出现的，最早一次
+  for (const record of (log ?? '').split('\x1e').filter(Boolean)) {
+    const [head, ...lines] = record.split('\n');
+    const at = Number(head) * 1000;
+    if (!at) continue;
+    const removedOpen = new Set();
+    const addedDone = [];
+    for (const line of lines) {
+      if (line.startsWith('---') || line.startsWith('+++')) continue;
+      const body = line.slice(1).trim();
+      if (line[0] === '-' && OPEN_LINE.test(body)) removedOpen.add(todoMarks(body.match(OPEN_LINE)[1]).title);
+      if (line[0] === '+' && DONE_LINE.test(body)) addedDone.push(todoMarks(body.match(DONE_LINE)[1]).title);
+    }
+    for (const title of addedDone) {
+      if (removedOpen.has(title) && !ticked.has(title)) ticked.set(title, at); // 日志从新到旧，第一次见到的就是最近一次
+      appeared.set(title, at); // 一直覆盖，留下最早的
+    }
+  }
+  return new Map([...appeared, ...ticked]);
+}
+
+/**
+ * 一段时间内这个项目的活动：自己在所有本地分支上的提交（作者邮箱等于仓库的 user.email，没配置时不分作者），
+ * 和这段时间勾掉的待办（✅ 日期；没写日期的从 git 历史补，历史里也没有的——还没提交——算今天）。
+ * since / until 是毫秒时间戳，until 不含。
+ */
+async function activity({ dir, since, until }) {
+  if (!Number.isFinite(since) || !Number.isFinite(until) || since >= until) throw new Error('INVALID_RANGE');
+  const doc = await readDoc(dir, DOCS.todos);
+  const items = doc ? parseTodos(doc.content) : [];
+  const inRange = (ms) => ms >= since && ms < until;
+  const isRepo = (await git(dir, ['rev-parse', '--is-inside-work-tree'])) === 'true';
+  const history = isRepo && items.some((t) => t.done && !t.doneDate) ? await doneDatesFromHistory(dir) : new Map();
+  const todos = [];
+  for (const t of items) {
+    if (!t.done) continue;
+    let at;
+    let from;
+    if (t.doneDate) { at = new Date(`${t.doneDate}T12:00:00`).getTime(); from = 'mark'; }
+    else if (history.has(t.title)) { at = history.get(t.title); from = 'git'; }
+    else { at = Date.now(); from = 'today'; }
+    if (inRange(at)) todos.push({ title: t.title, at, from, parent: t.parent === null ? null : items.find((x) => x.line === t.parent)?.title ?? null });
+  }
+  let commits = [];
+  if (isRepo) {
+    const email = await git(dir, ['config', 'user.email']);
+    const args = ['log', '--branches', `-n${MAX_COMMITS}`, `--since=${Math.floor(since / 1000)}`, `--until=${Math.floor(until / 1000)}`, '--format=%H%x1f%ct%x1f%ae%x1f%s'];
+    commits = ((await git(dir, args, 4 * 1024 * 1024)) ?? '').split('\n').filter(Boolean).map((row) => {
+      const [hash, ct, author, ...subject] = row.split('\x1f');
+      return { hash, at: Number(ct) * 1000, author, subject: subject.join('\x1f') };
+    }).filter((c) => inRange(c.at) && (!email || c.author.toLowerCase() === email.toLowerCase()))
+      .map(({ hash, at, subject }) => ({ hash: hash.slice(0, 7), at, subject }));
+  }
+  return { todos, commits, git: isRepo };
 }
 
 /** 判断消息归属用的项目简介：只读 project.md 开头一段，不跑 git，项目多时也快。 */
@@ -1234,6 +1304,7 @@ const METHODS = {
   'project/snapshot': snapshot,
   'project/summary': summary,
   'project/health': health,
+  'project/activity': activity,
   'project/brief': brief,
   'project/search': search,
   'project/read-knowledge': readKnowledge,

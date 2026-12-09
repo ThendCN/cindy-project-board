@@ -1042,6 +1042,8 @@ async function load() {
   snap = snapshot.value;
   notice('');
   render();
+  if (tl.dir !== dir) { tl = { dir, days: TIMELINE_DAYS, filter: 'all', data: null, error: null }; renderTimeline(); }
+  loadTimeline();
   if (isInbox(current)) loadSuggestions();
   loadShare(false).catch(() => {});
   // 当前项目的待办数和改动数直接用刚读到的资料，不再跑一遍 git
@@ -1833,6 +1835,193 @@ function projectCard(row) {
   return card;
 }
 
+// ---------- 日报 / 周报：只在本机汇总，复制或下载，不存盘 ----------
+const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const shortDate = (d) => localDate(d).slice(5);
+
+/** 时间段：[起, 止)，周一算一周的开始。custom 用两个 YYYY-MM-DD（含首尾两天）。 */
+function reportRange(kind, from, to) {
+  const today = dayStart(new Date());
+  const monday = addDays(today, -((today.getDay() + 6) % 7));
+  if (kind === 'yesterday') return [addDays(today, -1), today];
+  if (kind === 'thisWeek') return [monday, addDays(today, 1)];
+  if (kind === 'lastWeek') return [addDays(monday, -7), monday];
+  if (kind === 'custom') {
+    const a = from ? new Date(`${from}T00:00:00`) : monday;
+    const b = to ? new Date(`${to}T00:00:00`) : today;
+    return a <= b ? [a, addDays(b, 1)] : [b, addDays(a, 1)];
+  }
+  return [today, addDays(today, 1)];
+}
+
+function rangeText(since, until) {
+  const last = addDays(until, -1);
+  return localDate(since) === localDate(last) ? localDate(since) : `${localDate(since)} ~ ${since.getFullYear() === last.getFullYear() ? shortDate(last) : localDate(last)}`;
+}
+
+function reportMarkdown(kind, since, until, res) {
+  const R = S.report;
+  const d = rangeText(since, until);
+  const title = kind === 'today' || kind === 'yesterday' ? fmt(R.daily, { d }) : kind === 'custom' ? fmt(R.ranged, { d }) : fmt(R.weekly, { d });
+  const out = [`## ${title}`, ''];
+  if (!res.sections.length) out.push(R.empty);
+  for (const sec of res.sections) {
+    out.push(`### ${sec.project.label}`);
+    // 页面的 Markdown 不认嵌套列表，每类一行
+    const line = (key, rows) => { if (rows.length) out.push(`- ${fmt(key, { n: rows.length, list: rows.join(R.sep) })}`); };
+    line(R.doneTodos, sec.todos.map((t) => (t.parent ? `${t.parent} / ${t.title}` : t.title)));
+    line(R.doneTasks, sec.tasks.map((t) => t.title));
+    line(R.commitsN, sec.commits.map((c) => `\`${c.hash}\` ${c.subject}`));
+    out.push('');
+  }
+  return out.join('\n').trim() + '\n';
+}
+
+function openReport() {
+  const R = S.report;
+  let kind = 'today';
+  let content = '';
+  let seq = 0;
+  const seg = h('div', 'seg');
+  const kinds = ['today', 'yesterday', 'thisWeek', 'lastWeek', 'custom'];
+  const tabs = kinds.map((k) => {
+    const b = h('button', '', R[k]);
+    b.type = 'button';
+    b.addEventListener('click', () => { kind = k; refresh(); });
+    return b;
+  });
+  seg.append(...tabs);
+  const from = h('input');
+  const to = h('input');
+  from.type = to.type = 'date';
+  const [mon] = reportRange('thisWeek');
+  from.value = localDate(mon);
+  to.value = localDate(new Date());
+  const custom = h('span', 'report-custom');
+  custom.append(from, h('span', '', '~'), to);
+  const span = h('span', 'meta');
+  const head = h('div', 'report-head');
+  head.append(seg, custom, span);
+  const box = (label, checked) => {
+    const input = h('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    const wrap = h('label', 'export-opt');
+    wrap.append(input, h('span', '', label));
+    input.addEventListener('change', () => refresh());
+    return [wrap, input];
+  };
+  const [gitBox, withCommits] = box(R.commits, true);
+  const [taskBox, withTasks] = box(R.tasks, true);
+  const [archBox, includeArchived] = box(R.archived, false);
+  const opts = h('div', 'report-opts');
+  opts.append(gitBox, taskBox, archBox);
+  const preview = h('div', 'md scroll report-preview');
+  const body = h('div');
+  body.append(head, opts, preview, h('p', 'meta', R.note));
+  const copy = todoButton(R.copy, () => copyText(content, R.copied), 'primary');
+  const save = todoButton(R.download, () => saveExport({ name: `${R.file}-${localDate(new Date())}.md`, content }));
+  [from, to].forEach((input) => input.addEventListener('change', () => refresh()));
+  async function refresh() {
+    const mine = ++seq;
+    tabs.forEach((b, i) => b.classList.toggle('on', kinds[i] === kind));
+    custom.hidden = kind !== 'custom';
+    const [since, until] = reportRange(kind, from.value, to.value);
+    span.textContent = rangeText(since, until);
+    copy.disabled = save.disabled = true;
+    preview.replaceChildren(text(R.loading));
+    try {
+      const res = await call('report', { since: since.getTime(), until: until.getTime(), withCommits: withCommits.checked, withTasks: withTasks.checked, includeArchived: includeArchived.checked });
+      if (mine !== seq) return;
+      content = reportMarkdown(kind, since, until, res);
+      preview.innerHTML = markdown(content);
+      copy.disabled = save.disabled = false;
+    } catch (err) {
+      if (mine === seq) preview.replaceChildren(text(fmt(S.failed, { m: err.message })));
+    }
+  }
+  showViewer(R.title, body, [closeButton(), save, copy]);
+  refresh();
+}
+
+// ---------- 项目时间线：提交、任务、勾掉的待办按天倒序 ----------
+const TIMELINE_DAYS = 90;
+let tl = { dir: null, days: TIMELINE_DAYS, filter: 'all', data: null, error: null };
+
+async function loadTimeline(more = false) {
+  const dir = current?.id;
+  if (!dir) return;
+  if (tl.dir !== dir) tl = { dir, days: TIMELINE_DAYS, filter: 'all', data: null, error: null };
+  if (more) tl.days += TIMELINE_DAYS;
+  const until = addDays(dayStart(new Date()), 1);
+  const since = addDays(until, -tl.days);
+  try {
+    const data = await call('timeline', { dir, since: since.getTime(), until: until.getTime() });
+    if (tl.dir !== dir) return;
+    tl.data = data;
+    tl.error = null;
+  } catch (err) {
+    if (tl.dir !== dir) return;
+    tl.error = err.message;
+  }
+  withKept(renderTimeline);
+}
+
+function renderTimeline() {
+  const T = S.timeline;
+  $('tl-title').textContent = T.title;
+  $('tl-range').textContent = fmt(T.range, { n: tl.days });
+  const filters = ['all', 'commit', 'task', 'todo'];
+  $('tl-filter').replaceChildren(...filters.map((f) => {
+    const b = h('button', f === tl.filter ? 'on' : '', T[f]);
+    b.type = 'button';
+    b.addEventListener('click', () => { tl.filter = f; renderTimeline(); });
+    return b;
+  }));
+  const body = $('tl-body');
+  if (tl.error) { body.replaceChildren(h('p', 'empty', fmt(S.failed, { m: tl.error }))); return; }
+  if (!tl.data) { body.replaceChildren(); return; }
+  const items = tl.data.items.filter((i) => tl.filter === 'all' || i.kind === tl.filter);
+  const nodes = [];
+  if (!tl.data.git) nodes.push(h('p', 'meta', T.noGit));
+  const today = localDate(new Date());
+  const yesterday = localDate(addDays(new Date(), -1));
+  let day = null;
+  let list = null;
+  for (const item of items) {
+    const d = localDate(new Date(item.at));
+    if (d !== day) {
+      day = d;
+      const row = h('div', 'tl-day');
+      const label = h('div', 'tl-date');
+      const date = new Date(`${d}T12:00:00`);
+      const week = date.toLocaleDateString(lang, { weekday: 'short' });
+      label.append(h('b', '', d === today ? T.today : d === yesterday ? T.yesterday : d.slice(5)), h('span', 'meta', d === today || d === yesterday ? `${d.slice(5)} ${week}` : week));
+      list = h('div', 'tl-items');
+      row.append(label, list);
+      nodes.push(row);
+    }
+    const line = h('div', 'tl-item');
+    line.append(h('span', `tl-kind ${item.kind}`, T[item.kind]));
+    if (item.hash) line.append(h('code', 'tl-hash', item.hash));
+    const title = h('span', 'tl-text', item.title);
+    line.append(title);
+    if (item.kind === 'task') {
+      line.append(h('span', 'meta', `· ${T.st[item.status] || item.status}`));
+      title.classList.add('link');
+      title.addEventListener('click', () => openTask(item.id));
+    }
+    list.append(line);
+  }
+  if (!items.length) nodes.push(h('p', 'empty', T.empty));
+  const more = h('button', 'more tl-more', T.earlier);
+  more.type = 'button';
+  more.addEventListener('click', () => loadTimeline(true));
+  nodes.push(more);
+  body.replaceChildren(...nodes);
+}
+
 // ---------- 项目体检：只提示，不自动处理 ----------
 const DAY = 86400000;
 const STALE_CHANGES_DAYS = 7; // 有未提交改动且这么多天没提交
@@ -1957,6 +2146,7 @@ function switchTo(id) {
   }
   remember(id);
   $('export').hidden = view === 'all';
+  $('report').hidden = view !== 'all';
   $('title').textContent = view === 'all' ? S.allProjects : current.label;
   renderRail();
   return load();
@@ -2024,6 +2214,8 @@ async function init() {
   $('todo-select').addEventListener('click', toggleSelecting);
   $('todo-select-task').addEventListener('click', askForSelected);
   $('refresh').addEventListener('click', () => load());
+  $('report').textContent = S.report.button;
+  $('report').addEventListener('click', openReport);
   $('search').placeholder = S.search.placeholder;
   let searchTimer = null;
   $('search').addEventListener('input', () => {

@@ -16,6 +16,7 @@
       <input id="search" class="search-box" type="search" maxlength="200">
       <button id="refresh" class="ghost" type="button"></button>
       <button id="export" class="ghost" type="button" hidden></button>
+      <button id="report" class="ghost" type="button" hidden></button>
     </div>
     <div id="path" class="meta"></div>
   </header>
@@ -73,6 +74,10 @@
         <div id="git-body"></div>
       </section>
     </div>
+    <section class="card timeline">
+      <div class="card-head"><h2><span id="tl-title"></span> <span id="tl-range" class="count"></span></h2><span id="tl-filter" class="seg"></span></div>
+      <div id="tl-body" data-keep="timeline:body"></div>
+    </section>
   </main>
   </div>
   </div>
