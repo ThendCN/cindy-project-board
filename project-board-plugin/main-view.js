@@ -249,25 +249,94 @@ function todoButton(label, onClick, className = 'ghost') {
   return b;
 }
 
-function editTodoText(todo, text) {
+// ---------- 待办的截止日期、重要程度（写在 todos.md 行尾，Obsidian Tasks 写法）----------
+const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const PRIORITY_ICON = { high: '⏫', medium: '🔼', low: '🔽' };
+const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
+const todoTitle = (t) => t.title || t.text;
+
+/** 截止日期小标签：过期标红、今天到期标黄，其余只写日期。没有截止日期时返回 null。 */
+function dueBadge(due, done) {
+  if (!due) return null;
+  const today = localDate();
+  const span = document.createElement('span');
+  const state = done ? '' : due < today ? ' over' : due === today ? ' today' : '';
+  span.className = `due${state}`;
+  span.textContent = state === ' over' ? fmt(S.due.overdue, { d: due.slice(5) }) : state === ' today' ? S.due.today : due.slice(5);
+  span.title = due;
+  return span;
+}
+
+function priorityBadge(priority) {
+  if (!priority) return null;
+  const span = document.createElement('span');
+  span.className = `prio prio-${priority}`;
+  span.textContent = PRIORITY_ICON[priority];
+  span.title = S.prio[priority];
+  return span;
+}
+
+/** 编辑一条待办：文字（标记保留在原处）、截止日期和重要程度。只提交改动过的字段。 */
+function editTodo(todo, row) {
+  const form = document.createElement('form');
+  form.className = 'todo-edit';
   const input = document.createElement('input');
   input.className = 'edit';
   input.maxLength = 500;
-  input.value = todo.text;
-  let done = false;
-  const finish = (save) => {
-    if (done) return;
-    done = true;
-    const value = input.value.trim();
-    if (save && value && value !== todo.text) updateTodo(todo, { text: value });
-    else input.replaceWith(text);
-  };
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-    if (e.key === 'Escape') finish(false);
+  input.value = todoTitle(todo);
+  const date = document.createElement('input');
+  date.type = 'date';
+  date.value = todo.due || '';
+  date.title = S.due.label;
+  const prio = document.createElement('select');
+  prio.title = S.prio.label;
+  for (const value of ['', 'high', 'medium', 'low']) prio.append(new Option(value ? `${PRIORITY_ICON[value]} ${S.prio[value]}` : S.prio.none, value));
+  prio.value = todo.priority || '';
+  const cancel = todoButton(S.cancel, () => form.replaceWith(row));
+  const save = document.createElement('button');
+  save.className = 'primary';
+  save.textContent = S.save;
+  form.append(input, date, prio, save, cancel);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const change = {};
+    const title = input.value.trim();
+    if (title && title !== todoTitle(todo)) change.title = title;
+    if ((date.value || null) !== (todo.due || null)) change.due = date.value || null;
+    if ((prio.value || null) !== (todo.priority || null)) change.priority = prio.value || null;
+    if (Object.keys(change).length) updateTodo(todo, change);
+    else form.replaceWith(row);
   });
-  input.addEventListener('blur', () => finish(true));
-  text.replaceWith(input);
+  form.addEventListener('keydown', (e) => { if (e.key === 'Escape') form.replaceWith(row); });
+  row.replaceWith(form);
+  input.focus();
+}
+
+/** 在父待办下面加一条子待办：父项下方出现一个输入框，回车添加。 */
+function addSubTodo(parent, row) {
+  const form = document.createElement('form');
+  form.className = 'todo-add sub';
+  const input = document.createElement('input');
+  input.maxLength = 500;
+  input.placeholder = S.subNew;
+  form.append(input);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    input.disabled = true;
+    try {
+      const res = await call('addTodo', { dir: current.id, text, parent: { line: parent.line, text: parent.text } });
+      if (res && res.ok === false) toast(S.changed);
+      await load();
+    } catch (err) {
+      toast(fmt(S.failed, { m: err.message }));
+      input.disabled = false;
+    }
+  });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape') form.remove(); });
+  input.addEventListener('blur', () => { if (!input.value.trim()) form.remove(); });
+  row.after(form);
   input.focus();
 }
 
@@ -298,9 +367,12 @@ function askForSelected() {
 }
 
 function renderTodos() {
-  const open = snap.todos.filter((t) => !t.done);
-  const done = snap.todos.filter((t) => t.done);
-  $('todo-count').textContent = snap.todos.length ? String(open.length) : '';
+  // 子待办跟着父项显示；顶层（没有父项）的按完成状态分成两组。
+  const top = snap.todos.filter((t) => t.parent === null || t.parent === undefined);
+  const open = top.filter((t) => !t.done);
+  const done = top.filter((t) => t.done);
+  const childrenOf = (t) => snap.todos.filter((c) => c.parent === t.line);
+  $('todo-count').textContent = snap.todos.length ? String(snap.todos.filter((t) => !t.done).length) : '';
   $('todo-select').textContent = selected ? S.cancel : S.select;
   $('todo-select').hidden = !open.length && !selected;
   const body = $('todo-body');
@@ -316,10 +388,10 @@ function renderTodos() {
   const texts = new Set(snap.todos.map((t) => t.text));
   if (Object.keys(links).some((text) => !texts.has(text)))
     updateLinks(current.id, (l) => { for (const text of Object.keys(l)) if (!texts.has(text)) delete l[text]; });
-  const list = (items, into) => {
+  const list = (items, into, depth = 0) => {
     let group = null;
     for (const t of items) {
-      if (t.group && t.group !== group) {
+      if (depth === 0 && t.group && t.group !== group) {
         group = t.group;
         const g = document.createElement('div');
         g.className = 'group';
@@ -327,8 +399,10 @@ function renderTodos() {
         into.append(g);
       }
       const row = document.createElement('div');
-      row.className = `todo${t.done ? ' done' : ''}`;
+      row.className = `todo${t.done ? ' done' : ''}${depth ? ' sub' : ''}`;
+      row.style.setProperty('--depth', depth);
       row.dataset.todo = t.text;
+      const children = childrenOf(t);
       const label = document.createElement('label');
       const box = document.createElement('input');
       box.type = 'checkbox';
@@ -345,7 +419,21 @@ function renderTodos() {
       }
       const text = document.createElement('span');
       text.className = 'text';
-      text.innerHTML = inline(t.text);
+      text.innerHTML = inline(todoTitle(t));
+      const meta = [];
+      if (children.length) {
+        const n = children.filter((c) => c.done).length;
+        const prog = document.createElement('span');
+        prog.className = 'prog';
+        prog.textContent = `${n}/${children.length}`;
+        prog.title = fmt(S.progress, { n, total: children.length });
+        const bar = document.createElement('i');
+        bar.style.width = `${Math.round((n / children.length) * 100)}%`;
+        prog.append(bar);
+        meta.push(prog);
+      }
+      meta.push(...[dueBadge(t.due, t.done), priorityBadge(t.priority)].filter(Boolean));
+      if (meta.length) text.append(' ', ...meta);
       label.append(box, text);
       const chip = linkChip(links[t.text]);
       const acts = document.createElement('span');
@@ -361,20 +449,22 @@ function renderTodos() {
           todos: [t.text],
         }), 'ai'));
       }
+      if (!selected && !t.done && depth === 0) acts.append(todoButton(S.addSub, () => addSubTodo(t, row)));
       if (!selected) {
         acts.append(
-          todoButton(S.edit, () => editTodoText(t, text)),
+          todoButton(S.edit, () => editTodo(t, row)),
           todoButton(S.remove, () => updateTodo(t, { remove: true }), 'ghost danger'),
         );
       }
       row.append(...[label, chip, acts].filter(Boolean));
       into.append(row);
+      if (children.length) list(children, into, depth + 1);
     }
   };
   list(open, body);
   if (selected) {
     // 刷新后已不存在的待办不再算选中
-    const keys = new Set(open.map((t) => t.text));
+    const keys = new Set(snap.todos.filter((t) => !t.done).map((t) => t.text));
     for (const key of selected) if (!keys.has(key)) selected.delete(key);
   }
   renderSelectBar();
@@ -837,7 +927,7 @@ async function load() {
   loadShare(false).catch(() => {});
   // 当前项目的待办数和改动数直接用刚读到的资料，不再跑一遍 git
   const open = snap.todos.filter((t) => !t.done).length;
-  stats.set(dir, { tasks: Array.isArray(taskList) ? taskList : null, summary: { openTodos: open, candidates: snap.candidates.length, git: snap.git && { branch: snap.git.branch, changedFiles: snap.git.changedFiles } } });
+  stats.set(dir, { tasks: Array.isArray(taskList) ? taskList : null, summary: { openTodos: open, due: snap.todos.filter((t) => !t.done && t.due), candidates: snap.candidates.length, git: snap.git && { branch: snap.git.branch, changedFiles: snap.git.changedFiles } } });
   loadStats(false).catch(() => {});
 }
 
@@ -1444,7 +1534,30 @@ function renderOverview(rows) {
   const cards = rows.map((row) => ({ ...row, ...taskCounts(row.tasks) }));
   // 等你处理的排最前，其次是正在跑的，再按最近活动排。
   cards.sort((a, b) => b.attention - a.attention || b.running - a.running || b.last - a.last);
-  box.replaceChildren(...cards.map(projectCard));
+  box.replaceChildren(...[dueStrip(rows)].filter(Boolean), ...cards.map(projectCard));
+}
+
+/** 总览顶部「到期」卡：所有项目里今天到期和已过期的待办，过期的在前，同一天按重要程度。没有就不显示。 */
+function dueStrip(rows) {
+  const today = localDate();
+  const items = rows.flatMap((row) => (row.summary?.due || []).filter((t) => t.due <= today).map((t) => ({ ...t, project: row.project })));
+  if (!items.length) return null;
+  items.sort((a, b) => a.due.localeCompare(b.due) || (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3));
+  const card = h('section', 'card due-strip');
+  const overdue = items.filter((t) => t.due < today).length;
+  const head = h('h2', '', S.due.strip);
+  head.append(' ', h('span', 'count', fmt(S.due.stripCount, { today: items.length - overdue, over: overdue })));
+  card.append(head);
+  for (const t of items) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'due-row';
+    row.title = S.openProject;
+    row.append(...[dueBadge(t.due, false), priorityBadge(t.priority)].filter(Boolean), h('span', 'dt', todoTitle(t)), h('small', 'dp', t.project.label));
+    row.addEventListener('click', () => switchTo(t.project.id));
+    card.append(row);
+  }
+  return card;
 }
 
 function projectCard(row) {

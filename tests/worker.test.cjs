@@ -49,6 +49,9 @@ async function project(files = {}) {
   return dir;
 }
 const read = (dir, rel) => fs.readFile(path.join(dir, rel), 'utf8');
+// 待办的基本字段（不含截止日期、子待办等新加的字段），给只关心这几项的老测试用。
+const basic = ({ line, text, done, group }) => ({ line, text, done, group });
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 /**
  * 建软链接，kind 是 file 或 dir。目录在 Windows 上建 junction（不需要特殊权限，target 要用绝对路径）。
@@ -70,7 +73,7 @@ const TODOS = '# 待办\n\n## 登录页\n- [ ] 修复错位\n- [x] 重构布局\
 test('snapshot 解析待办的分组、完成状态和行号', async () => {
   const dir = await project({ '.cindy/todos.md': TODOS });
   const snap = await call('project/snapshot', { dir });
-  assert.deepEqual(snap.todos, [
+  assert.deepEqual(snap.todos.map(basic), [
     { line: 3, text: '修复错位', done: false, group: '登录页' },
     { line: 4, text: '重构布局', done: true, group: '登录页' },
     { line: 7, text: '补截图', done: false, group: '工程' },
@@ -83,14 +86,14 @@ test('勾选只改那一行，保留 CRLF 换行和其它内容', async () => {
   const crlf = TODOS.replace(/\n/g, '\r\n');
   const dir = await project({ '.cindy/todos.md': crlf });
   await call('project/update-todo', { dir, line: 3, text: '修复错位', change: { done: true } });
-  assert.equal(await read(dir, '.cindy/todos.md'), crlf.replace('- [ ] 修复错位', '- [x] 修复错位'));
+  assert.equal(await read(dir, '.cindy/todos.md'), crlf.replace('- [ ] 修复错位', `- [x] 修复错位 ✅ ${today()}`));
 });
 
 test('AI 在上面插了一行导致行号变化时，按文字找到同一条待办', async () => {
   const dir = await project({ '.cindy/todos.md': TODOS.replace('## 登录页\n', '## 登录页\n- [ ] AI 新加的一条\n') });
   const res = await call('project/update-todo', { dir, line: 3, text: '修复错位', change: { done: true } });
   assert.equal(res.ok, true);
-  assert.match(await read(dir, '.cindy/todos.md'), /- \[ \] AI 新加的一条\n- \[x\] 修复错位/);
+  assert.match(await read(dir, '.cindy/todos.md'), /- \[ \] AI 新加的一条\n- \[x\] 修复错位 ✅ \d{4}-\d{2}-\d{2}\n/);
 });
 
 test('行号变了且有两条同样文字的待办时不猜，返回 CHANGED 并且不改文件', async () => {
@@ -114,7 +117,7 @@ test('几次勾选同时到达时依次写入，一个都不丢', async () => {
   const results = await Promise.all(lines.map((_, i) =>
     call('project/update-todo', { dir, line: i, text: `第 ${i} 条`, change: { done: true } })));
   assert.ok(results.every((r) => r.ok));
-  assert.equal(await read(dir, '.cindy/todos.md'), lines.map((l) => l.replace('[ ]', '[x]')).join('\n') + '\n');
+  assert.equal(await read(dir, '.cindy/todos.md'), lines.map((l) => `${l.replace('[ ]', '[x]')} ✅ ${today()}`).join('\n') + '\n');
 });
 
 test('新增待办：文件不存在时创建；文件末尾没有换行时先补换行', async () => {
@@ -134,7 +137,7 @@ test('新增待办放在第一个分组之前，不落进任何分组，并交�
   const dir = await project({ '.cindy/todos.md': TODOS });
   const first = await call('project/add-todo', { dir, text: '新的一条' });
   assert.deepEqual(first.item, { line: 2, text: '新的一条' });
-  assert.deepEqual(first.todos[0], { line: 2, text: '新的一条', done: false, group: '' });
+  assert.deepEqual(basic(first.todos[0]), { line: 2, text: '新的一条', done: false, group: '' });
   assert.equal(await read(dir, '.cindy/todos.md'), TODOS.replace('## 登录页', '- [ ] 新的一条\n\n## 登录页'));
 
   const second = await call('project/add-todo', { dir, text: '再来一条' });
@@ -212,7 +215,10 @@ test('CLAUDE.md 是指向 AGENTS.md 的软链接时，只写一次，并且保�
 
 test('总览摘要：统计未完成 / 已完成待办，不是 Git 仓库时 git 为 null', async () => {
   const dir = await project({ '.cindy/todos.md': TODOS });
-  assert.deepEqual(await call('project/summary', { dir }), { openTodos: 2, doneTodos: 1, candidates: 0, git: null });
+  assert.deepEqual(await call('project/summary', { dir }), { openTodos: 2, doneTodos: 1, due: [], candidates: 0, git: null });
+  // 未完成且有截止日期的待办带回给总览的「到期」卡；已完成的不带
+  const dated = await project({ '.cindy/todos.md': '- [ ] 甲 📅 2026-12-07 ⏫\n- [x] 乙 📅 2026-12-01\n- [ ] 丙\n' });
+  assert.deepEqual((await call('project/summary', { dir: dated })).due, [{ line: 0, text: '甲 📅 2026-12-07 ⏫', title: '甲', due: '2026-12-07', priority: 'high' }]);
 });
 
 test('导出 Markdown：标题、可选的项目介绍、待办按完成状态分组并保留原分组、资料最新在前', async () => {
@@ -929,4 +935,69 @@ test('临时文件名上预先放了软链接：原子写入和上传都独占�
   assert.deepEqual((await fs.readdir(outside)).sort(), ['victim.md']);
   assert.equal(await read(outside, 'victim.md'), DECOY);
   assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 原有\n');
+});
+
+// ---------- 0.12：截止日期、重要程度、完成日期、子待办 ----------
+test('解析 Obsidian Tasks 标记：截止日期、重要程度、完成日期，title 去掉标记；没有标记的照旧', async () => {
+  const dir = await project({ '.cindy/todos.md': '- [ ] 换螺丝孔 📅 2026-12-07 ⏫\n- [x] 底座第二版 ✅ 2026-12-03\n- [ ] 写文案 🔽 ➕ 2026-12-01\n- [ ] 普通一条\n' });
+  const { todos } = await call('project/snapshot', { dir });
+  assert.deepEqual(todos.map(({ title, due, priority, doneDate }) => ({ title, due, priority, doneDate })), [
+    { title: '换螺丝孔', due: '2026-12-07', priority: 'high', doneDate: null },
+    { title: '底座第二版', due: null, priority: null, doneDate: '2026-12-03' },
+    { title: '写文案 ➕ 2026-12-01', due: null, priority: 'low', doneDate: null },
+    { title: '普通一条', due: null, priority: null, doneDate: null },
+  ]);
+});
+
+test('改截止日期和重要程度只动这两个标记；改文字（title）保留标记；非法日期和重要程度被拒绝', async () => {
+  const dir = await project({ '.cindy/todos.md': '- [ ] 换螺丝孔 ➕ 2026-12-01\n' });
+  await call('project/update-todo', { dir, line: 0, text: '换螺丝孔 ➕ 2026-12-01', change: { due: '2026-12-12', priority: 'medium' } });
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 换螺丝孔 ➕ 2026-12-01 📅 2026-12-12 🔼\n');
+  await call('project/update-todo', { dir, line: 0, text: '换螺丝孔 ➕ 2026-12-01 📅 2026-12-12 🔼', change: { title: '换 M4 螺丝孔' } });
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 换 M4 螺丝孔 📅 2026-12-12 🔼\n');
+  await call('project/update-todo', { dir, line: 0, text: '换 M4 螺丝孔 📅 2026-12-12 🔼', change: { due: null, priority: 'high' } });
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 换 M4 螺丝孔 ⏫\n');
+  for (const change of [{ due: '12-12' }, { due: '2026-12-12; rm' }, { priority: 'urgent' }]) {
+    const res = await rpc('project/update-todo', { dir, line: 0, text: '换 M4 螺丝孔 ⏫', change });
+    assert.ok(res.error, JSON.stringify(change));
+  }
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 换 M4 螺丝孔 ⏫\n');
+});
+
+test('看板里勾掉写上今天的 ✅ 完成日期，已有日期不覆盖；取消勾选去掉完成日期', async () => {
+  const dir = await project({ '.cindy/todos.md': '- [ ] 甲 📅 2026-12-07\n- [ ] 乙 ✅ 2026-11-30\n' });
+  await call('project/update-todo', { dir, line: 0, text: '甲 📅 2026-12-07', change: { done: true } });
+  await call('project/update-todo', { dir, line: 1, text: '乙 ✅ 2026-11-30', change: { done: true } });
+  assert.equal(await read(dir, '.cindy/todos.md'), `- [x] 甲 📅 2026-12-07 ✅ ${today()}\n- [x] 乙 ✅ 2026-11-30\n`);
+  await call('project/update-todo', { dir, line: 0, text: `甲 📅 2026-12-07 ✅ ${today()}`, change: { done: false } });
+  assert.equal((await read(dir, '.cindy/todos.md')).split('\n')[0], '- [ ] 甲 📅 2026-12-07');
+});
+
+test('子待办：缩进的待办挂在上一条缩进更少的待办下；分组标题和普通文字切断层级，空行不切断', async () => {
+  const dir = await project({ '.cindy/todos.md': '- [ ] 父\n  - [x] 子一\n\n  - [ ] 子二\n    - [ ] 孙\n- [ ] 另一条\n\t- [ ] 制表符子项\n说明文字\n  - [ ] 没有父项\n## 组\n  - [ ] 组里第一条\n' });
+  const { todos } = await call('project/snapshot', { dir });
+  assert.deepEqual(todos.map((t) => [t.text, t.indent, t.parent]), [
+    ['父', 0, null], ['子一', 2, 0], ['子二', 2, 0], ['孙', 4, 3], ['另一条', 0, null], ['制表符子项', 2, 5],
+    ['没有父项', 2, null], ['组里第一条', 2, null],
+  ]);
+});
+
+test('加子待办：接在父项已有的子项后面、多缩进两格并沿用列表符号；父项是没有换行的最后一行也行；父项变了返回 CHANGED', async () => {
+  const dir = await project({ '.cindy/todos.md': '* [ ] 父\n  * [ ] 子一\n    * [ ] 孙\n* [ ] 别的\n' });
+  const res = await call('project/add-todo', { dir, text: '子二', parent: { line: 0, text: '父' } });
+  assert.deepEqual(res.item, { line: 3, text: '子二' });
+  assert.equal(await read(dir, '.cindy/todos.md'), '* [ ] 父\n  * [ ] 子一\n    * [ ] 孙\n  * [ ] 子二\n* [ ] 别的\n');
+
+  const last = await project({ '.cindy/todos.md': '- [ ] 只有一条' });
+  await call('project/add-todo', { dir: last, text: '子项', parent: { line: 0, text: '只有一条' } });
+  assert.equal(await read(last, '.cindy/todos.md'), '- [ ] 只有一条\n  - [ ] 子项');
+
+  const gone = await call('project/add-todo', { dir: last, text: '子项', parent: { line: 0, text: '已经改名' } });
+  assert.deepEqual(gone, { ok: false, code: 'CHANGED' });
+});
+
+test('删除父待办连同它的子待办一起删，后面的待办不动', async () => {
+  const dir = await project({ '.cindy/todos.md': '- [ ] 留着\n- [ ] 父\n  - [ ] 子\n\n    - [ ] 孙\n- [ ] 也留着\n' });
+  await call('project/update-todo', { dir, line: 1, text: '父', change: { remove: true } });
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 留着\n- [ ] 也留着\n');
 });

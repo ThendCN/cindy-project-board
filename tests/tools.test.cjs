@@ -387,11 +387,11 @@ test('本项目页勾选完成：行号和原文对得上才改；对不上报 C
   registered = [];
   const dir = await project('看板', { '.cindy/todos.md': '- [ ] 甲\n- [ ] 乙\n' });
   assert.deepEqual(await page('board_panel_toggle_todo', { project: dir, line: 2, text: '乙', done: true }), { done: true });
-  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 甲\n- [x] 乙\n');
+  assert.match(await read(dir, '.cindy/todos.md'), /^- \[ \] 甲\n- \[x\] 乙 ✅ \d{4}-\d{2}-\d{2}\n$/);
   const stale = await pageCall('board_panel_toggle_todo', { project: dir, line: 1, text: '丙', done: true });
   assert.equal(stale.isError, true);
   assert.equal(stale.content[0].text, 'CHANGED');
-  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 甲\n- [x] 乙\n');
+  assert.match(await read(dir, '.cindy/todos.md'), /^- \[ \] 甲\n- \[x\] 乙 ✅ \d{4}-\d{2}-\d{2}\n$/);
   const unknown = await pageCall('board_panel_toggle_todo', { project: '/not-registered', line: 1, text: '甲', done: true });
   assert.equal(unknown.content[0].text, 'UNKNOWN_PROJECT');
 });
