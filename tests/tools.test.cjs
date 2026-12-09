@@ -582,3 +582,38 @@ test('时间线：提交、任务、勾掉的待办合在一起从新到旧排�
     delete cindy.observe;
   }
 });
+
+// ---------- 作品集 ----------
+test('作品集时间线摘要：按月归纳，给出跨度和数量，每月每类有上限', async () => {
+  registered = [];
+  const rows = Array.from({ length: 12 }, (_, i) => `- [x] 待办${i} ✅ 2026-11-${String(i + 1).padStart(2, '0')}`);
+  const dir = await project('机械臂', { '.cindy/todos.md': `${rows.join('\n')}\n- [x] 十月的 ✅ 2026-10-03\n- [ ] 没做\n` });
+  cindy.observe = { projectTasks: async () => ({ tasks: [{ id: '1', title: '建模', status: 'done', lastActivityAt: new Date('2026-11-20T10:00:00').getTime() }] }) };
+  try {
+    const res = (await op('timelineDigest', { dir })).data;
+    assert.deepEqual(res.counts, { todos: 13, tasks: 1, commits: 0 });
+    assert.deepEqual(res.months.map((m) => m.month), ['2026-11', '2026-10']);
+    assert.equal(res.months[0].todos.length, 8);
+    assert.deepEqual(res.months[0].tasks, ['建模']);
+    assert.deepEqual(res.months[1].todos, ['十月的']);
+    assert.equal(new Date(res.first).getMonth(), 9);
+    assert.equal((await op('timelineDigest', { dir: '/not-registered' })).code, 'UNKNOWN_PROJECT');
+  } finally {
+    delete cindy.observe;
+  }
+});
+
+test('汇总作品集的来源：已有案例稿的项目（不含归档和收集箱），以及收集箱', async () => {
+  registered = [];
+  const a = await project('机械臂', { '.cindy/project-knowledge/portfolio-case.md': '# 案例\n' });
+  const b = await project('网站', { '.cindy/project-knowledge/portfolio-case.md': '# 案例\n' });
+  await project('没写的', { '.cindy/project-knowledge/notes.md': '# 笔记\n' });
+  const inbox = await project('收集箱', { '.cindy/project-knowledge/portfolio-case.md': '# 不算\n' });
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ layout: { groups: [], of: {}, archived: { [b]: true } } }) });
+  try {
+    const res = (await op('portfolioSources', {})).data;
+    assert.deepEqual(res, { inbox: { id: inbox, label: '收集箱' }, cases: [{ id: a, label: '机械臂' }] });
+  } finally {
+    delete globalThis.fetch;
+  }
+});

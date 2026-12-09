@@ -249,8 +249,56 @@ async function timeline({ dir, since, until }) {
   return { since, until, git: act.git, items };
 }
 
+// ---------- 作品集：项目案例稿附的时间线摘要，和汇总总稿用的来源 ----------
+const PORTFOLIO_CASE = 'portfolio-case.md';
+const DIGEST_MONTHS = 12;
+const DIGEST_PER_KIND = 8;
+
+/** 整个项目的时间线按月归纳：时间跨度、各类数量，最近 12 个月每月最多列 8 条待办、任务和提交。 */
+async function timelineDigest({ dir }) {
+  await requireProject(dir);
+  const until = Date.now() + 86400000;
+  const [act, list] = await Promise.all([node('project/activity', { dir, since: 0, until }), taskList(dir)]);
+  const monthOf = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+  const all = [
+    ...act.todos.map((t) => ({ kind: 'todos', at: t.at, title: t.parent ? `${t.parent} / ${t.title}` : t.title })),
+    ...list.filter((t) => t.lastActivityAt).map((t) => ({ kind: 'tasks', at: t.lastActivityAt, title: t.title })),
+    ...act.commits.map((c) => ({ kind: 'commits', at: c.at, title: c.subject })),
+  ].sort((a, b) => b.at - a.at);
+  const months = new Map();
+  for (const item of all) {
+    const key = monthOf(item.at);
+    if (!months.has(key)) {
+      if (months.size >= DIGEST_MONTHS) continue;
+      months.set(key, { month: key, todos: [], tasks: [], commits: [] });
+    }
+    const bucket = months.get(key)[item.kind];
+    if (bucket.length < DIGEST_PER_KIND && !bucket.includes(item.title)) bucket.push(item.title);
+  }
+  return {
+    first: all.length ? all[all.length - 1].at : null,
+    last: all.length ? all[0].at : null,
+    counts: { todos: act.todos.length, tasks: list.length, commits: act.commits.length },
+    months: [...months.values()],
+  };
+}
+
+/** 汇总作品集：已有案例稿的项目（归档的不算），和放总稿的收集箱。 */
+async function portfolioSources() {
+  const [all, layout] = await Promise.all([listProjects(), readLayout().catch(() => ({ archived: {} }))]);
+  const inbox = all.find(isInbox) ?? null;
+  const cases = [];
+  for (const p of all.filter((x) => !isInbox(x) && !layout.archived[x.id])) {
+    const refs = await node('project/references', { dir: p.id }).catch(() => ({ knowledge: [] }));
+    if (refs.knowledge.some((k) => k.name === PORTFOLIO_CASE)) cases.push({ id: p.id, label: p.label });
+  }
+  return { inbox: inbox && { id: inbox.id, label: inbox.label }, cases };
+}
+
 const OPS = {
   projects: () => listProjects(),
+  timelineDigest,
+  portfolioSources,
   report,
   timeline,
   layout: () => readLayout(),

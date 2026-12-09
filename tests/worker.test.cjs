@@ -1085,6 +1085,9 @@ test('活动记录：只算自己在所有本地分支上的提交，按时间�
   assert.equal(res.commits[0].hash.length, 7);
   assert.equal(res.git, true);
   await assert.rejects(call('project/activity', { dir, since: until, until: since }), /INVALID_RANGE/);
+  // 从 0 开始 = 全部历史（作品集摘要用），不能被 git 当成别的日期
+  const all = await call('project/activity', { dir, since: 0, until: Date.now() + 86400000 });
+  assert.deepEqual(all.commits.map((c) => c.subject), ['范围外', '分支上的提交', '我的提交']);
 });
 
 test('活动记录：勾掉的待办按 ✅ 日期；没写日期的从 git 历史里找变成 [x] 的那次提交，还没提交的算今天', async () => {

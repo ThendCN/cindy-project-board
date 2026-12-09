@@ -1258,10 +1258,11 @@ function renderAskWarn() {
 const openAiAsk = (kind) => openAsk({ heading: S.titles[kind], title: S.titles[kind], text: fmt(S.prompts[kind], { dir: current.id }) });
 
 $('ask').addEventListener('close', async () => {
-  if ($('ask').returnValue !== 'send' || !ask || !current) return;
+  // ask.project：发到指定项目（总览里汇总作品集发到收集箱），不是当前打开的项目
+  if ($('ask').returnValue !== 'send' || !ask || !(ask.project || current)) return;
   const text = $('ask-text').value.trim();
   if (!text) return;
-  const project = current;
+  const project = ask.project || current;
   const sending = ask; // 发送期间可能又打开新的提问框，这里固定本次的内容
   const firstLine = text.split('\n')[0];
   let worktree = null;
@@ -1945,6 +1946,50 @@ function openReport() {
   refresh();
 }
 
+// ---------- 作品集：项目案例稿和汇总总稿，都是发任务让 AI 写，插件只备好提示词 ----------
+function digestText(d) {
+  const P = S.portfolio;
+  const T = S.timeline;
+  const sep = S.report.sep;
+  if (!d.first) return '';
+  const lines = [P.digest, `- ${fmt(P.span, { a: localDate(new Date(d.first)), b: localDate(new Date(d.last)), todos: d.counts.todos, tasks: d.counts.tasks, commits: d.counts.commits })}`];
+  for (const m of d.months) {
+    const parts = [[T.todo, m.todos], [T.task, m.tasks], [T.commit, m.commits]].filter(([, rows]) => rows.length).map(([label, rows]) => `${label}: ${rows.join(sep)}`);
+    lines.push(`- ${m.month}  ${parts.join(' | ')}`);
+  }
+  return lines.join('\n');
+}
+
+async function openPortfolioAsk() {
+  const project = current;
+  if (!project) return;
+  let digest = '';
+  try {
+    digest = digestText(await call('timelineDigest', { dir: project.id }));
+  } catch {
+    // 读不到时间线也能起草，只是少了摘要
+  }
+  if (current?.id !== project.id) return;
+  const text = [fmt(S.portfolio.prompt, { dir: project.id }), digest].filter(Boolean).join('\n\n');
+  openAsk({ heading: S.portfolio.title, title: S.portfolio.title, text, project });
+}
+
+async function openPortfolioAll() {
+  const P = S.portfolio;
+  let res;
+  try {
+    res = await call('portfolioSources');
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+    return;
+  }
+  if (!res.inbox) { toast(P.noInbox); return; }
+  if (!res.cases.length) { toast(P.noCases); return; }
+  const project = projects.find((p) => p.id === res.inbox.id) || res.inbox;
+  const list = res.cases.map((c) => `- ${c.label}: ${c.id}/.cindy/project-knowledge/portfolio-case.md`).join('\n');
+  openAsk({ heading: P.allTitle, title: P.allTitle, hint: fmt(P.allHint, { p: project.label }), text: fmt(P.allPrompt, { inbox: res.inbox.id, list }), project });
+}
+
 // ---------- 项目时间线：提交、任务、勾掉的待办按天倒序 ----------
 const TIMELINE_DAYS = 90;
 let tl = { dir: null, days: TIMELINE_DAYS, filter: 'all', data: null, error: null };
@@ -2147,6 +2192,7 @@ function switchTo(id) {
   remember(id);
   $('export').hidden = view === 'all';
   $('report').hidden = view !== 'all';
+  $('portfolio-all').hidden = view !== 'all';
   $('title').textContent = view === 'all' ? S.allProjects : current.label;
   renderRail();
   return load();
@@ -2216,6 +2262,10 @@ async function init() {
   $('refresh').addEventListener('click', () => load());
   $('report').textContent = S.report.button;
   $('report').addEventListener('click', openReport);
+  $('portfolio').textContent = S.portfolio.button;
+  $('portfolio').addEventListener('click', openPortfolioAsk);
+  $('portfolio-all').textContent = S.portfolio.all;
+  $('portfolio-all').addEventListener('click', openPortfolioAll);
   $('search').placeholder = S.search.placeholder;
   let searchTimer = null;
   $('search').addEventListener('input', () => {
