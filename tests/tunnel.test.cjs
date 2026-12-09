@@ -35,6 +35,7 @@ const NEEDS_FAKE_TOOL = { skip: process.platform === 'win32' && 'Windows 上插�
 
 // 假 tailscale：Serve/Funnel 设置存在 FAKE_TS_CONFIG 里（和 tailscale serve status --json 同样的结构），每次调用的参数记进 FAKE_TS_LOG。
 // funnel 前台运行：加上自己的设置，收到 SIGINT/SIGTERM 时撤掉再退出；FAKE_TS_FAIL 文件存在时报权限错误，并且退出时不撤（模拟留下设置）。
+// FAKE_TS_OFF_FAIL 文件存在时 serve off 报错退出、什么都不删（模拟收尾失败）。
 const FAKE_TAILSCALE = `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -50,7 +51,10 @@ function drop(port) {
 }
 if (args[0] === 'status') console.log(JSON.stringify({ BackendState: 'Running', Self: { DNSName: HOST + '.' } }));
 else if (args[0] === 'serve' && args[1] === 'status') console.log(JSON.stringify(read()));
-else if (args[0] === 'serve' && args[2] === 'off') drop(args[1].split('=')[1]);
+else if (args[0] === 'serve' && args[2] === 'off') {
+  if (fs.existsSync(process.env.FAKE_TS_OFF_FAIL)) { console.error('serve off failed'); process.exit(1); }
+  drop(args[1].split('=')[1]);
+}
 else if (args[0] === 'funnel') {
   const port = args[1].split('=')[1];
   const config = read();
@@ -92,6 +96,7 @@ before(async () => {
     FAKE_TS_CONFIG: path.join(tmp, 'ts-config.json'),
     FAKE_TS_LOG: path.join(tmp, 'ts-log.txt'),
     FAKE_TS_FAIL: path.join(tmp, 'ts-fail'),
+    FAKE_TS_OFF_FAIL: path.join(tmp, 'ts-off-fail'),
   };
   child = spawn(process.execPath, [WORKER], { stdio: ['pipe', 'pipe', 'inherit'], env: workerEnv });
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
@@ -456,24 +461,114 @@ test('Tailscale：启动失败后只撤掉插件自己建的那条设置，别�
   }
 });
 
-test('Tailscale：插件重启后收尾只删记录里、核对过仍是自己建的设置', NEEDS_FAKE_TS, async () => {
-  const state = path.join(tmp, 'state-restart');
+// 插件建的整条规则：TCP 只开 HTTPS，Web 只有 "/" 转发到 target，这个地址开着 Funnel。
+const fullRule = (port, target) => ({
+  TCP: { [port]: { HTTPS: true } },
+  Web: { [`${TS_HOST}:${port}`]: { Handlers: { '/': { Proxy: target } } } },
+  AllowFunnel: { [`${TS_HOST}:${port}`]: true },
+});
+const merge = (...configs) => {
+  const out = { TCP: {}, Web: {}, AllowFunnel: {} };
+  for (const c of configs) for (const key of Object.keys(out)) Object.assign(out[key], c[key]);
+  return out;
+};
+
+/** 用一份事先写好的记录启动一个新的工作进程（模拟插件重启），等它收尾完把记录写回后交回剩下的记录。 */
+async function restartWith(name, records) {
+  const state = path.join(tmp, name);
   await fs.mkdir(state, { recursive: true });
-  await resetTs({ 443: 'http://127.0.0.1:1111', 8443: 'http://127.0.0.1:2222', 10000: 'http://127.0.0.1:4444' });
-  // 443 是上次插件建的、还在；8443 的记录还在，但那个端口已换成别人的设置；10000 没有记录。
-  await fs.writeFile(path.join(state, 'tailscale-owned.json'), JSON.stringify([
-    { port: 443, target: 'http://127.0.0.1:1111' },
-    { port: 8443, target: 'http://127.0.0.1:3333' },
-  ]));
+  const file = path.join(state, 'tailscale-owned.json');
+  await fs.writeFile(file, JSON.stringify(records)); // 不带换行；插件写回时带换行，据此知道它已经处理完
   const restarted = spawn(process.execPath, [WORKER], { stdio: ['pipe', 'ignore', 'inherit'], env: { ...workerEnv, PROJECT_BOARD_STATE_DIR: state } });
   try {
-    await until(async () => (await ownedRecords(state)).length === 0);
-    const config = await readTsConfig();
-    assert.deepEqual(Object.keys(config.Web).sort(), [`${TS_HOST}:10000`, `${TS_HOST}:8443`]);
-    assert.equal(config.Web[`${TS_HOST}:8443`].Handlers['/'].Proxy, 'http://127.0.0.1:2222');
-    assert.deepEqual((await tsLog()).filter((line) => line.endsWith(' off')), ['serve --https=443 off']);
-    assert.ok(!(await tsLog()).some((line) => /reset|clear/.test(line)));
+    await until(async () => (await fs.readFile(file, 'utf8')).endsWith('\n'));
+    return await ownedRecords(state);
   } finally {
     restarted.kill();
   }
+}
+
+test('Tailscale：插件重启后只删和记录整条一致的规则；路径或目标对不上的不删，记录留着', NEEDS_FAKE_TS, async () => {
+  const exact = fullRule(443, 'http://127.0.0.1:1111');
+  const extraPath = fullRule(8443, 'http://127.0.0.1:2222');
+  extraPath.Web[`${TS_HOST}:8443`].Handlers['/api'] = { Proxy: 'http://127.0.0.1:9999' };
+  const otherTarget = fullRule(10000, 'http://127.0.0.1:4444');
+  await fs.writeFile(path.join(tmp, 'ts-config.json'), JSON.stringify(merge(exact, extraPath, otherTarget)));
+  await fs.rm(path.join(tmp, 'ts-log.txt'), { force: true });
+  const left = await restartWith('state-restart', [
+    { port: 443, target: 'http://127.0.0.1:1111' }, // 0.11.7 的旧记录格式，按 https 和 "/" 核对
+    { port: 8443, proto: 'https', path: '/', target: 'http://127.0.0.1:2222' },
+    { port: 10000, proto: 'https', path: '/', target: 'http://127.0.0.1:3333' },
+  ]);
+  assert.deepEqual(left.map((e) => e.port), [8443, 10000]);
+  assert.deepEqual(await readTsConfig(), merge(extraPath, otherTarget));
+  assert.deepEqual((await tsLog()).filter((line) => line.endsWith(' off')), ['serve --https=443 off']);
+  assert.ok(!(await tsLog()).some((line) => /reset|clear/.test(line)));
+});
+
+test('Tailscale：协议或 Funnel 开关对不上的规则也不删，记录留着；端口上已经没有设置的记录才删', NEEDS_FAKE_TS, async () => {
+  const notFunnel = fullRule(443, 'http://127.0.0.1:1111');
+  delete notFunnel.AllowFunnel[`${TS_HOST}:443`];
+  const tcpForward = fullRule(8443, 'http://127.0.0.1:2222');
+  tcpForward.TCP[8443] = { TCPForward: '127.0.0.1:2222' };
+  await fs.writeFile(path.join(tmp, 'ts-config.json'), JSON.stringify(merge(notFunnel, tcpForward)));
+  await fs.rm(path.join(tmp, 'ts-log.txt'), { force: true });
+  const left = await restartWith('state-restart-2', [
+    { port: 443, proto: 'https', path: '/', target: 'http://127.0.0.1:1111' },
+    { port: 8443, proto: 'https', path: '/', target: 'http://127.0.0.1:2222' },
+    { port: 10000, proto: 'https', path: '/', target: 'http://127.0.0.1:3333' }, // 已经没了
+  ]);
+  assert.deepEqual(left.map((e) => e.port), [443, 8443]);
+  assert.deepEqual(await readTsConfig(), merge(notFunnel, tcpForward));
+  assert.deepEqual((await tsLog()).filter((line) => line.endsWith(' off')), []);
+});
+
+test('Tailscale：两个项目同时开始时依次选端口、登记、启用，不会选到同一个端口', NEEDS_FAKE_TS, async () => {
+  await resetTs({});
+  const dirs = [DIR_TS, `${DIR_TS}-2`];
+  const locals = [await localServer(), await localServer()];
+  const results = await Promise.all(dirs.map((dir, i) => confirmedStart({ dir, mode: 'tailscale', port: locals[i].address().port })));
+  assert.deepEqual(results.map((r) => r.result.state), ['online', 'online']);
+  assert.deepEqual(results.map((r) => r.result.url).sort(), [`https://${TS_HOST}:443`, `https://${TS_HOST}:8443`].sort());
+  // 第二个项目读现有设置是在第一个项目的 funnel 启动之后
+  const steps = (await tsLog()).filter((line) => line === 'serve status --json' || line.startsWith('funnel'));
+  assert.deepEqual(steps.map((line) => line.split(' ')[0]), ['serve', 'funnel', 'serve', 'funnel']);
+  assert.deepEqual((await ownedRecords()).map((e) => e.port).sort(), [443, 8443]);
+  for (const dir of dirs) await call('tunnel/stop', { dir });
+  await until(async () => (await ownedRecords()).length === 0);
+  locals.forEach((l) => l.close());
+});
+
+test('Tailscale：收尾时 serve off 失败就保留记录，下次停止时重试并删掉', NEEDS_FAKE_TS, async () => {
+  await resetTs({});
+  await fs.writeFile(path.join(tmp, 'ts-fail'), '1');
+  await fs.writeFile(path.join(tmp, 'ts-off-fail'), '1');
+  const local = await localServer();
+  try {
+    const failed = await confirmedStart({ dir: DIR_TS, mode: 'tailscale', port: local.address().port });
+    assert.equal(failed.result.error.code, 'TS_DENIED');
+    await until(async () => (await tsLog()).includes('serve --https=443 off'));
+    await call('tunnel/stop', { dir: DIR_TS });
+    assert.deepEqual((await ownedRecords()).map((e) => e.port), [443]);
+    assert.ok((await readTsConfig()).Web[`${TS_HOST}:443`]);
+  } finally {
+    await fs.rm(path.join(tmp, 'ts-fail'), { force: true });
+    await fs.rm(path.join(tmp, 'ts-off-fail'), { force: true });
+  }
+  // 443 还被留下的设置占着，换 8443；停止时顺带重试 443 那条
+  const res = await confirmedStart({ dir: DIR_TS, mode: 'tailscale', port: local.address().port });
+  assert.equal(res.result.url, `https://${TS_HOST}:8443`);
+  await call('tunnel/stop', { dir: DIR_TS });
+  await until(async () => (await ownedRecords()).length === 0);
+  assert.deepEqual(await readTsConfig(), { TCP: {}, Web: {}, AllowFunnel: {} });
+  local.close();
+});
+
+test('上架线不提供 Cloudflare 自有域名：mode=cloudflare 报 BAD_MODE，没有 Cloudflare 登录入口，不调用 cloudflared', async () => {
+  await fs.rm(path.join(tmp, 'port'), { force: true });
+  const res = await rpc('tunnel/start', { dir: DIR, mode: 'cloudflare', port: 5173, hostname: 'demo.example.com', confirmed: true, local: 'http://127.0.0.1:5173' });
+  assert.equal(res.error.message, 'BAD_MODE');
+  assert.equal((await rpc('tunnel/cloudflare-login', {})).error.message, 'Method not found');
+  assert.equal(await fs.access(path.join(tmp, 'port')).then(() => true, () => false), false);
+  assert.deepEqual((await call('tunnel/list', {})).tunnels, []);
 });

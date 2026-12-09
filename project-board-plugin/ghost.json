@@ -3,10 +3,10 @@
   "minCindyVersion": "0.1.136",
   "id": "project-board",
   "name": "Project Board",
-  "description": "Tasks by status, intro, to-dos, docs and Git status per project, plus an all-projects overview; docs live in .cindy and git. Once you confirm, it can share a local port via Cloudflare or Tailscale: anyone with the address and code can send it requests. Custom Cloudflare domains add a DNS record.",
+  "description": "Tasks by status, intro, to-dos, docs and Git status per project, plus an all-projects overview; docs live in .cindy and git. Once you confirm, it can share a local port via a Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to that local service.",
   "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
-  "version": "0.11.7",
-  "releaseNotes": "Reading and writing project files now refuses symbolic links that point outside the project, and previews and uploads check this again on every request. Before public sharing starts, the board names the provider, the exact local service being exposed and the risks, and asks you to confirm; Tailscale cleanup only removes settings Project Board created.",
+  "version": "0.11.8",
+  "releaseNotes": "Reading and writing project files now refuses symbolic links that point outside the project, and previews and uploads check this again on every request. Before public sharing starts, the board names the provider, the exact local service being exposed and the risks, and asks you to confirm. Public sharing offers Cloudflare quick tunnels and Tailscale Funnel; Tailscale only ever removes settings Project Board created.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "locales": {

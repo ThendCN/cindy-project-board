@@ -40,7 +40,7 @@ async function tunnel(method, params = {}, timeoutMs = 30000) {
 }
 
 function keepTunnels(state) {
-  const busy = state.tunnels.length > 0 || state.loggingIn;
+  const busy = state.tunnels.length > 0;
   if (busy && !tunnelKeepAlive) tunnelKeepAlive = setInterval(() => tunnelList().catch(() => {}), 50000);
   if (!busy && tunnelKeepAlive) {
     clearInterval(tunnelKeepAlive);
@@ -52,14 +52,8 @@ const tunnelList = async () => keepTunnels(await tunnel('tunnel/list'));
 
 async function tunnelStart(args) {
   await requireProject(args.dir);
-  // 命名隧道要先建隧道、配 DNS，再等连上，比一般请求久。
+  // 要等隧道连上（最多 40 秒；Tailscale 还可能排在别的项目后面），比一般请求久。
   const result = await tunnel('tunnel/start', args, 100000);
-  await tunnelList();
-  return result;
-}
-
-async function tunnelLogin() {
-  const result = await tunnel('tunnel/cloudflare-login', {}, 30000);
   await tunnelList();
   return result;
 }
@@ -124,7 +118,6 @@ const OPS = {
   // 停止不核对项目：项目刚从 Cindy 移除时也要能关掉它的隧道。
   tunnelStop: ({ dir }) => tunnel('tunnel/stop', { dir }, 20000).then(async (r) => { await tunnelList(); return r; }),
   tunnelInvite: ({ dir }) => tunnel('tunnel/invite', { dir }),
-  tunnelLogin,
   openUrl: ({ url }) => tunnel('tunnel/open-url', { url }),
   // 端口登记在隧道进程里（和隧道设置同一个本机目录）；读登记随 tunnelList 一起交回。
   allocatePort: async (args) => {

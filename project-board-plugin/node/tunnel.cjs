@@ -12,7 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 const { execFile, execFileSync, spawn } = require('node:child_process');
-const { createHash, randomBytes, randomInt, timingSafeEqual } = require('node:crypto');
+const { randomBytes, randomInt, timingSafeEqual } = require('node:crypto');
 
 // 设置和在跑的进程号存在本机配置目录，不进项目、不随 git 提交，文件只许本人读写。
 function stateDir() {
@@ -30,13 +30,11 @@ const TS_OWNED_FILE = path.join(STATE, 'tailscale-owned.json');
 
 const MODES = {
   'cloudflare-quick': 'cloudflared',
-  cloudflare: 'cloudflared',
   tailscale: 'tailscale',
 };
 const READY_TIMEOUT_MS = 40000;
 const TAILSCALE_PORTS = [443, 8443, 10000]; // Funnel 只开放这三个端口
 const KEY_CHARS = 'abcdefghjkmnpqrstuvwxyz23456789';
-const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 
 function reply(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
@@ -64,7 +62,6 @@ async function writePrivate(file, content) {
 }
 const readSettings = () => readJson(SETTINGS_FILE, {});
 const writeSettings = (settings) => writePrivate(SETTINGS_FILE, JSON.stringify(settings, null, 2) + '\n');
-const shortHash = (value) => createHash('sha256').update(value).digest('hex').slice(0, 10);
 
 // ---------- 找本机已装的工具 ----------
 // PATH 之外再找几处常见安装位置：应用自带的命令行（Tailscale.app）、Windows 安装器默认目录。
@@ -153,8 +150,6 @@ function speaksTls(host, port) {
   });
 }
 
-const cloudflaredCert = () => process.env.TUNNEL_ORIGIN_CERT || path.join(os.homedir(), '.cloudflared', 'cert.pem');
-const exists = (file) => fs.access(file).then(() => true, () => false);
 
 async function detectTools() {
   const [cloudflared, tailscale] = await Promise.all(['cloudflared', 'tailscale'].map(findTool));
@@ -162,8 +157,6 @@ async function detectTools() {
   tools.cloudflared = { installed: Boolean(cloudflared) };
   if (cloudflared) {
     tools.cloudflared.version = /version (\S+)/.exec((await run(cloudflared, ['--version'])).out)?.[1] ?? null;
-    tools.cloudflared.loggedIn = await exists(cloudflaredCert());
-    tools.cloudflared.loggingIn = Boolean(login);
   }
   tools.tailscale = { installed: Boolean(tailscale) };
   if (tailscale) {
@@ -383,31 +376,6 @@ async function startProxy(tunnel) {
 // 每种方式给出：要运行的命令、从输出里认出公网地址和「已连上」、认出常见失败；停止后需要的收尾。
 const lastLines = (tunnel) => tunnel.log.slice(-6).join('\n');
 
-async function cloudflareNamed(bin, tunnel, hostname) {
-  if (!HOSTNAME.test(hostname || '')) throw codeError('BAD_HOSTNAME');
-  if (!(await exists(cloudflaredCert()))) throw codeError('CF_LOGIN');
-  const name = `cindy-board-${shortHash(hostname.toLowerCase())}`;
-  const listed = await run(bin, ['tunnel', 'list', '-o', 'json', '-n', name]);
-  let found = [];
-  try { found = JSON.parse(listed.stdout); } catch { /* 输出不是 JSON 时当作没有，下面 create 会报真实原因 */ }
-  if (!found.length) {
-    const created = await run(bin, ['tunnel', 'create', name], 30000);
-    if (!created.ok) throw codeError('TOOL_FAILED', created.out.split('\n').slice(-3).join('\n'));
-  }
-  const routed = await run(bin, ['tunnel', 'route', 'dns', name, hostname], 30000);
-  if (!routed.ok) {
-    if (/already exists/i.test(routed.out)) throw codeError('CF_DNS_EXISTS');
-    throw codeError('TOOL_FAILED', routed.out.split('\n').slice(-3).join('\n'));
-  }
-  // 证书所在的域名和填的不一致时，cloudflared 会把记录建在证书的域名下面，以它报出的为准。
-  const actual = /CNAME (\S+)/.exec(routed.out)?.[1] || /(\S+) is already configured/.exec(routed.out)?.[1] || hostname;
-  return {
-    args: ['tunnel', '--no-autoupdate', '--metrics', '127.0.0.1:0', 'run', '--url', `http://127.0.0.1:${tunnel.proxyPort}`, name],
-    url: `https://${actual}`,
-    ready: /Registered tunnel connection/,
-  };
-}
-
 // ---------- Tailscale：只动插件自己建的 Serve/Funnel 设置 ----------
 // 读现有设置（tailscale serve status --json，Funnel 也在里面）。读不到就不公开，免得盖掉别人的设置。
 async function serveConfig(bin) {
@@ -425,10 +393,28 @@ async function serveConfig(bin) {
 const webEntries = (config, port) => Object.entries(config.Web || {}).filter(([hostPort]) => hostPort.endsWith(`:${port}`));
 /** 这个 HTTPS 端口上已经有任何 Serve/Funnel 设置。 */
 const portInUse = (config, port) => Boolean(config.TCP?.[String(port)]) || webEntries(config, port).length > 0;
-/** 这个端口上的设置仍是插件建的那一条：只有转发到插件自己本机代理（target）的处理器。 */
-function isOurs(config, { port, target }) {
-  const handlers = webEntries(config, port).flatMap(([, web]) => Object.values(web?.Handlers || {}));
-  return handlers.length > 0 && handlers.every((h) => h?.Proxy === target);
+const only = (obj, key) => Boolean(obj) && typeof obj === 'object' && Object.keys(obj).length === 1 && key in obj;
+/**
+ * 这个端口上的设置和记录的整条规则完全一致，也就是 tailscale funnel --https=PORT TARGET 建的那条：
+ * TCP 里这个端口只开了 HTTPS；Web 里这个端口只有一个地址，地址下只有记录的路径，只转发到记录的目标（插件自己的本机代理）；
+ * 这个地址开着 Funnel。多一项、少一项或任何一处不同都不算。旧记录没写协议和路径，按插件唯一会建的 https 和 "/" 核对。
+ */
+function isOurs(config, { port, target, proto = 'https', path: route = '/' }) {
+  const tcp = config.TCP?.[String(port)];
+  if (proto !== 'https' || !only(tcp, 'HTTPS') || tcp.HTTPS !== true) return false;
+  const web = webEntries(config, port);
+  if (web.length !== 1) return false;
+  const [hostPort, site] = web[0];
+  const handler = only(site, 'Handlers') && only(site.Handlers, route) ? site.Handlers[route] : null;
+  return only(handler, 'Proxy') && handler.Proxy === target && config.AllowFunnel?.[hostPort] === true;
+}
+
+// 选端口、登记、启用到连上（或失败）一次只做一个；收尾删设置也排在同一队里。两个项目同时开也不会挑到同一个端口。
+let tsQueue = Promise.resolve();
+function tsSerial(fn) {
+  const task = tsQueue.then(fn);
+  tsQueue = task.catch(() => {});
+  return task;
 }
 
 let ownedQueue = Promise.resolve(); // 记录文件先读后写，排队
@@ -444,27 +430,32 @@ function withOwned(fn) {
 const recordOwned = (entry) => withOwned((list) => [...list.filter((e) => e.port !== entry.port), entry]);
 
 /**
- * 收掉记录里符合 pick 的设置：每条先重新读一次现有设置，仍是插件建的那条才用 serve off 关掉这个端口；
- * 已经没了或换成别人的设置就不动它，只把记录删掉。读不到现有设置时什么都不删，记录留到下次。
+ * 收掉记录里符合 pick 的设置，收干净的才删记录；没收掉的记录留着，下次启动或停止时再试。
  * 不执行 reset 或清空全部设置的命令。
  */
 function releaseOwned(bin, pick = () => true) {
-  return withOwned(async (list) => {
+  return tsSerial(() => withOwned(async (list) => {
     const keep = [];
     for (const entry of list) {
-      if (!pick(entry)) {
-        keep.push(entry);
-        continue;
-      }
-      const config = await serveConfig(bin).catch(() => null);
-      if (!config) {
-        keep.push(entry);
-        continue;
-      }
-      if (isOurs(config, entry)) await run(bin, ['serve', `--https=${entry.port}`, 'off'], 8000);
+      if (!pick(entry) || !(await releaseOne(bin, entry))) keep.push(entry);
     }
     return keep;
-  });
+  }));
+}
+
+/**
+ * 收一条，返回能不能删记录：每次先重新读现有设置。端口上已经没有设置 → 可以删；
+ * 读不到设置、规则和记录不完全一致（不删别人的设置）、serve off 失败、关完再读仍有设置 → 都不删记录。
+ */
+async function releaseOne(bin, entry) {
+  const config = await serveConfig(bin).catch(() => null);
+  if (!config) return false;
+  if (!portInUse(config, entry.port)) return true;
+  if (!isOurs(config, entry)) return false;
+  const off = await run(bin, ['serve', `--https=${entry.port}`, 'off'], 8000);
+  if (!off.ok) return false;
+  const after = await serveConfig(bin).catch(() => null);
+  return Boolean(after) && !portInUse(after, entry.port);
 }
 
 /** 退出时（只有约 2 秒）同步收尾：同样先核对仍是插件建的那条才关；记录留着，下次启动再核对一遍。 */
@@ -486,7 +477,6 @@ const PLANS = {
     ready: /Registered tunnel connection/,
     fail: /failed to (?:request|unmarshal) quick Tunnel[^\n]*/i,
   }),
-  cloudflare: (bin, tunnel, options) => cloudflareNamed(bin, tunnel, options.hostname),
   tailscale: async (bin, tunnel) => {
     const used = new Set([...tunnels.values()].filter((t) => t.mode === 'tailscale' && t !== tunnel).map((t) => t.publicPort));
     const free = TAILSCALE_PORTS.filter((p) => !used.has(p));
@@ -497,7 +487,7 @@ const PLANS = {
     if (!port) throw codeError('TS_PORT_IN_USE');
     const target = `http://127.0.0.1:${tunnel.proxyPort}`;
     tunnel.publicPort = port;
-    tunnel.owned = { port, target };
+    tunnel.owned = { port, proto: 'https', path: '/', target };
     // 先记下再建：插件或 Cindy 中途被强杀，下次启动也知道这条是插件建的。
     await recordOwned(tunnel.owned);
     return {
@@ -513,14 +503,14 @@ const PLANS = {
       },
       // 前台模式退出时自己会撤掉 Funnel；被强杀（Windows）或启动失败时可能撤不掉，核对仍是这条后再关一次。
       // 用 serve off：funnel off 在 tailnet 没开 Funnel 时会一直等开通。
-      cleanup: () => releaseOwned(bin, (e) => e.port === port && e.target === target),
+      // 顺带重试以前没收掉的记录；别的项目正在用的不碰。
+      cleanup: () => releaseOwned(bin, (e) => ![...tunnels.values()].some((t) => t !== tunnel && t.state !== 'error' && t.owned?.port === e.port && t.owned?.target === e.target)),
     };
   },
 };
 
 // ---------- 隧道生命周期 ----------
 const tunnels = new Map(); // 项目目录 → 隧道
-let login = null; // 正在进行的 cloudflared tunnel login
 
 function publicTunnel(t) {
   return {
@@ -610,7 +600,7 @@ function stopProcess(tunnel) {
  * 开始公开。只接受用户在确认弹窗里确认过的请求：confirmed 为 true，local 是弹窗里给用户看的本地服务地址；
  * 现在探到的本地服务和它不一样（换了回环地址或协议）就不开始，要重新确认。
  */
-async function start({ dir, mode, port, hostname, confirmed, local }) {
+async function start({ dir, mode, port, confirmed, local }) {
   if (!MODES[mode]) throw codeError('BAD_MODE');
   port = checkPort(port);
   if (confirmed !== true || typeof local !== 'string') throw codeError('CONFIRM_REQUIRED');
@@ -625,7 +615,7 @@ async function start({ dir, mode, port, hostname, confirmed, local }) {
 
   // 先记下这个项目的选择，下次打开直接填好。
   const settings = await readSettings();
-  settings.projects = { ...settings.projects, [dir]: { mode, port, hostname } };
+  settings.projects = { ...settings.projects, [dir]: { mode, port } };
   await writeSettings(settings);
 
   const tunnel = {
@@ -637,35 +627,40 @@ async function start({ dir, mode, port, hostname, confirmed, local }) {
   try {
     tunnel.proxy = await startProxy(tunnel);
     tunnel.proxyPort = tunnel.proxy.address().port;
-    const plan = await PLANS[mode](bin, tunnel, { hostname });
-    if (plan.url) tunnel.url = plan.url;
-    tunnel.cleanup = plan.cleanup;
-    if (tunnels.get(dir) !== tunnel) throw codeError('CANCELLED');
-    const child = spawn(bin, plan.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    tunnel.child = child;
-    watchOutput(tunnel, plan, child.stdout);
-    watchOutput(tunnel, plan, child.stderr);
-    child.once('error', (err) => {
-      if (tunnel.state === 'starting') settle(tunnel, 'error', { code: 'TOOL_FAILED', message: err.message });
-    });
-    child.once('exit', () => {
-      if (tunnel.state !== 'error') settle(tunnel, 'error', { code: tunnel.state === 'online' ? 'EXITED' : 'TOOL_FAILED', message: lastLines(tunnel) });
-      tunnel.proxy?.closeAllConnections?.();
-      tunnel.proxy?.close();
-      Promise.resolve(tunnel.cleanup?.()).catch(() => {});
-      tunnel.cleanup = null;
+    // Tailscale 从选端口到连上整段排队（见 tsSerial）；排到时已被停止就不再开始。
+    const launch = async () => {
+      if (tunnels.get(dir) !== tunnel) throw codeError('CANCELLED');
+      const plan = await PLANS[mode](bin, tunnel);
+      if (plan.url) tunnel.url = plan.url;
+      tunnel.cleanup = plan.cleanup;
+      if (tunnels.get(dir) !== tunnel) throw codeError('CANCELLED');
+      const child = spawn(bin, plan.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      tunnel.child = child;
+      watchOutput(tunnel, plan, child.stdout);
+      watchOutput(tunnel, plan, child.stderr);
+      child.once('error', (err) => {
+        if (tunnel.state === 'starting') settle(tunnel, 'error', { code: 'TOOL_FAILED', message: err.message });
+      });
+      child.once('exit', () => {
+        if (tunnel.state !== 'error') settle(tunnel, 'error', { code: tunnel.state === 'online' ? 'EXITED' : 'TOOL_FAILED', message: lastLines(tunnel) });
+        tunnel.proxy?.closeAllConnections?.();
+        tunnel.proxy?.close();
+        Promise.resolve(tunnel.cleanup?.()).catch(() => {});
+        tunnel.cleanup = null;
+        saveRunning();
+      });
       saveRunning();
-    });
-    saveRunning();
-    await new Promise((resolve) => {
-      tunnel.waiter = resolve;
-      setTimeout(() => {
-        if (tunnel.state !== 'starting') return;
-        const failed = tunnel.pendingFailure;
-        settle(tunnel, 'error', failed ? { code: failed.code, message: failed.message } : { code: 'START_TIMEOUT', message: lastLines(tunnel) });
-        stopProcess(tunnel);
-      }, READY_TIMEOUT_MS).unref();
-    });
+      await new Promise((resolve) => {
+        tunnel.waiter = resolve;
+        setTimeout(() => {
+          if (tunnel.state !== 'starting') return;
+          const failed = tunnel.pendingFailure;
+          settle(tunnel, 'error', failed ? { code: failed.code, message: failed.message } : { code: 'START_TIMEOUT', message: lastLines(tunnel) });
+          stopProcess(tunnel);
+        }, READY_TIMEOUT_MS).unref();
+      });
+    };
+    await (mode === 'tailscale' ? tsSerial(launch) : launch());
   } catch (err) {
     tunnel.proxy?.close();
     // 准备期间被停止时也要收尾
@@ -709,46 +704,9 @@ async function list() {
   const settings = await readSettings();
   return {
     tunnels: [...tunnels.values()].map(publicTunnel),
-    loggingIn: Boolean(login),
     projects: settings.projects || {},
     ports: await readPorts(), // 端口登记随隧道状态一起交给看板，公开访问表单据此预填
   };
-}
-
-// cloudflared 会自己打开默认浏览器（用的是用户平时的浏览器和登录状态）；链接也交给看板显示，打不开时可以手动点。
-async function cloudflareLogin() {
-  const bin = await findTool('cloudflared');
-  if (!bin) throw codeError('NOT_INSTALLED');
-  if (await exists(cloudflaredCert())) return { loggedIn: true };
-  if (login?.url) return { url: login.url };
-  if (!login) {
-    const child = spawn(bin, ['tunnel', 'login'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    login = { child, url: null, waiters: [] };
-    const current = login;
-    const onLine = (line) => {
-      const url = /https:\/\/dash\.cloudflare\.com\/argotunnel\S+/.exec(line)?.[0];
-      if (url && !current.url) {
-        current.url = url;
-        current.waiters.splice(0).forEach((fn) => fn());
-      }
-    };
-    readline.createInterface({ input: child.stdout }).on('line', onLine);
-    readline.createInterface({ input: child.stderr }).on('line', onLine);
-    child.once('exit', () => {
-      if (login === current) login = null;
-      current.waiters.splice(0).forEach((fn) => fn());
-      notify(null);
-    });
-    child.once('error', () => child.emit('exit'));
-  }
-  const current = login;
-  await new Promise((resolve) => {
-    current.waiters.push(resolve);
-    setTimeout(resolve, 15000).unref();
-  });
-  if (await exists(cloudflaredCert())) return { loggedIn: true };
-  if (!current.url) throw codeError('TOOL_FAILED', 'cloudflared did not print a login link');
-  return { url: current.url };
 }
 
 function openUrl({ url }) {
@@ -848,7 +806,6 @@ const METHODS = {
   'tunnel/start': start,
   'tunnel/stop': stop,
   'tunnel/invite': invite,
-  'tunnel/cloudflare-login': cloudflareLogin,
   'tunnel/open-url': openUrl,
 };
 const NEEDS_DIR = new Set(['tunnel/start', 'tunnel/stop', 'tunnel/invite', 'ports/allocate', 'ports/release']);
@@ -863,7 +820,6 @@ function shutdown() {
     }
     if (tunnel.owned) releaseOwnedSync(tunnel.bin, tunnel.owned);
   }
-  login?.child.kill();
   process.exit(0);
 }
 process.on('SIGTERM', shutdown);

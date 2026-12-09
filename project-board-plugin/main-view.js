@@ -1078,28 +1078,21 @@ $('ask').addEventListener('close', async () => {
 // ---------- 公开访问：把项目的本地端口映射到公网 ----------
 // 隧道用这台电脑上已装的 cloudflared / tailscale 建立（在 node/tunnel.cjs 里）；这里只选方式、填参数、显示地址。
 // 只走 HTTPS 的方式；没装的工具只提示需要用户自己先装好，插件不提供安装。
-const SHARE_MODES = [['cloudflare-quick', 'cloudflared'], ['cloudflare', 'cloudflared'], ['tailscale', 'tailscale']];
+const SHARE_MODES = [['cloudflare-quick', 'cloudflared'], ['tailscale', 'tailscale']];
 const TOOL_OF = Object.fromEntries(SHARE_MODES);
-let share = null; // 这台电脑上的隧道 { tunnels, projects, loggingIn }；读不到时为 { error }
+let share = null; // 这台电脑上的隧道 { tunnels, projects }；读不到时为 { error }
 let shareTools = null; // 检测到的工具；null = 需要重新检测
 let shareDraft = null; // 当前项目表单里填的内容；切换项目时清空
 let shareBusy = false;
-let cfLoginUrl = null;
 
 const tunnelOf = (dir) => share?.tunnels?.find((t) => t.dir === dir);
 const portsOf = (dir) => share?.ports?.[dir] || [];
 const isPublic = (dir) => tunnelOf(dir)?.state === 'online';
 
 async function loadShare(withTools) {
-  const wasLoggingIn = share?.loggingIn;
   const [state, tools] = await Promise.allSettled([call('tunnelList'), withTools || !shareTools ? call('tunnelTools') : shareTools]);
   share = state.status === 'fulfilled' ? state.value : { error: state.reason.message };
   if (tools.status === 'fulfilled') shareTools = tools.value;
-  // Cloudflare 登录结束（浏览器里授权完或放弃）后重新检测一次，才知道登没登上。
-  if (wasLoggingIn && !share.loggingIn) {
-    cfLoginUrl = null;
-    shareTools = await call('tunnelTools').catch(() => shareTools);
-  }
   renderRail();
   if (view === 'project' && snap) {
     renderPorts();
@@ -1206,7 +1199,6 @@ function renderShareForm(body) {
   shareDraft ||= {
     // 上次公开过的端口优先；没有就用这个项目分配的第一个端口
     mode: TOOL_OF[saved.mode] ? saved.mode : defaultMode(), port: String(saved.port || portsOf(current.id)[0]?.port || ''),
-    hostname: saved.hostname || '',
   };
   const d = shareDraft;
   // 表单建好之后才分配的端口（在端口卡片里或 AI 申请的）也补进空着的端口栏
@@ -1235,7 +1227,6 @@ function renderShareForm(body) {
   const ready = () => {
     const port = Number(d.port);
     let ok = Number.isInteger(port) && port > 0 && port < 65536;
-    if (d.mode === 'cloudflare') ok &&= shareTools.cloudflared.loggedIn && Boolean(d.hostname.trim());
     if (d.mode === 'tailscale') ok &&= shareTools.tailscale.running;
     start.disabled = shareBusy || !ok;
   };
@@ -1251,7 +1242,6 @@ function renderShareForm(body) {
     form.append(chips);
   }
 
-  if (d.mode === 'cloudflare') renderCloudflare(form, ready);
   if (d.mode === 'tailscale') {
     form.append(shareTools.tailscale.running
       ? h('p', 'meta', fmt(S.share.tsHost, { h: shareTools.tailscale.host || '' }))
@@ -1264,25 +1254,10 @@ function renderShareForm(body) {
   ready();
 }
 
-function renderCloudflare(form, ready) {
-  const cf = shareTools.cloudflared;
-  if (cf.loggedIn) {
-    form.append(shareField(S.share.hostname, draftInput('hostname', { placeholder: 'demo.example.com', onInput: ready })), h('p', 'meta', S.share.hostnameHint));
-    return;
-  }
-  form.append(h('p', 'meta', share.loggingIn ? S.share.cfWaiting : S.share.cfLoginHint));
-  const acts = h('div', 'share-acts');
-  if (share.loggingIn && cfLoginUrl) acts.append(todoButton(S.share.cfOpenAgain, () => openLink(cfLoginUrl)));
-  if (!share.loggingIn) acts.append(todoButton(S.share.cfLogin, cloudflareLogin));
-  acts.append(todoButton(S.share.recheck, () => loadShare(true)));
-  form.append(acts);
-}
-
 // 公开前说清楚经哪家服务商、公开的是哪个本地服务（先探明回环地址和协议）、有什么风险，用户勾选并点确认后才开始。
 // 取消或关掉弹窗什么都不做。开始请求带上确认过的本地服务地址，隧道进程会再核对一次。
 async function confirmShare(mode, port) {
   const dir = current.id;
-  const hostname = mode === 'cloudflare' ? (shareDraft?.mode === mode ? shareDraft.hostname : share.projects?.[dir]?.hostname)?.trim() : undefined;
   let local;
   try {
     ({ local } = await call('tunnelProbe', { dir, port: Number(port) }));
@@ -1291,7 +1266,7 @@ async function confirmShare(mode, port) {
     return;
   }
   if (current?.id !== dir) return;
-  const text = shareConfirmText(S, { mode, local, hostname });
+  const text = shareConfirmText(S, { mode, local });
   $('share-confirm-title').textContent = text.title;
   $('share-confirm-body').replaceChildren(...text.points.map((point) => h('li', '', point)));
   $('share-confirm-check').checked = false;
@@ -1312,19 +1287,6 @@ async function copyInvite() {
   }
 }
 
-async function cloudflareLogin() {
-  try {
-    const res = await call('tunnelLogin');
-    if (res.url) {
-      cfLoginUrl = res.url;
-      toast(S.share.cfOpened);
-    }
-  } catch (err) {
-    toast(fmt(S.failed, { m: S.share.errors[err.code] || err.message }));
-  }
-  await loadShare(true);
-}
-
 async function startShare(mode, local) {
   const dir = current.id;
   const saved = share.projects?.[dir] || {};
@@ -1334,7 +1296,7 @@ async function startShare(mode, local) {
   renderShare(true);
   try {
     const res = await call('tunnelStart', {
-      dir, mode, port: Number(d.port), hostname: d.hostname?.trim() || undefined, confirmed: true, local,
+      dir, mode, port: Number(d.port), confirmed: true, local,
     });
     if (res.state === 'online') toast(S.share.started);
   } catch (err) {
