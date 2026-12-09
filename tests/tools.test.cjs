@@ -250,7 +250,7 @@ test('allocate_port 给项目分配端口并交回全部端口；重复申请交
 test('ghost.json 声明的工具都有实现，手册目录存在', async () => {
   // 侧栏分区页面和任务菜单专用的工具只对页面可见，AI 看不到；它们在 sidebar-section.test.cjs、extract-knowledge.test.cjs 里测。
   const pageOnly = Object.keys(manifest.mcpApps.ui.tools).filter((name) => manifest.mcpApps.ui.tools[name].visibility.join() === 'app');
-  assert.deepEqual(pageOnly.sort(), ['board_complete', 'board_extract_knowledge', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
+  assert.deepEqual(pageOnly.sort(), ['board_capture', 'board_complete', 'board_extract_knowledge', 'board_panel_allocate_port', 'board_panel_snapshot', 'board_panel_toggle_todo', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
   const modelTools = manifest.tools.filter((t) => !pageOnly.includes(t.name));
   assert.deepEqual(modelTools.map((t) => t.name).sort(), ['add_note', 'add_todo', 'allocate_port', 'list_projects', 'propose_knowledge', 'remove_item']);
   for (const t of modelTools) {
@@ -328,4 +328,101 @@ test('@ 引用最多 8 项，资料和待办各先留 4 个位置，一类不够
   const dir = await project('看板', files);
   assert.deepEqual((await at(dir)).items.map((i) => i.label), ['文档0', '文档1', '文档2', '文档3', '待办0', '待办1', '待办2', '待办3']);
   assert.equal((await at(dir, '文档')).items.length, 6);
+});
+
+const pageCall = (name, args) => tool(name, args).then((r) => r.result);
+const panel = (workdir, local = true) => page('board_panel_snapshot', { session_context: { workdir, workdir_is_local: local } });
+
+test('本项目页：按任务工作目录认出项目，读齐待办、资料、收集的资料、端口；项目下的 worktree 带标记和分支', async () => {
+  registered = [];
+  const dir = await project('看板', {
+    '.cindy/todos.md': '# 待办\n- [ ] 加搜索框\n- [x] 已完成的\n\n## 公开访问\n- [ ] 实测隧道\n',
+    '.cindy/project-knowledge/architecture.md': '# 架构说明\n',
+    '.cindy/project-knowledge/notes.md': '## 2026-12-01 10:00 #abcdef\n\n灵感\n',
+  });
+  const inbox = await project('收集箱');
+  await tool('allocate_port', { project: dir, name: 'web' });
+
+  const snap = await panel(dir);
+  assert.deepEqual(snap.project, { id: dir, label: '看板' });
+  assert.deepEqual(snap.inbox, { id: inbox, label: '收集箱' });
+  assert.equal(snap.worktree, false);
+  assert.equal(snap.branch, null); // 不是 git 仓库
+  assert.deepEqual(snap.todos.map((t) => [t.text, t.group]), [['加搜索框', ''], ['实测隧道', '公开访问']]);
+  assert.equal(snap.todos[0].insertText, `To-do (${dir}/.cindy/todos.md): 加搜索框`);
+  assert.equal(snap.doneCount, 1);
+  assert.deepEqual(snap.knowledge.map((k) => [k.name, k.title, k.insertText]), [['architecture.md', '架构说明', `\`${dir}/.cindy/project-knowledge/architecture.md\``]]);
+  assert.deepEqual(snap.notes.map((n) => [n.at, n.text]), [['2026-12-01 10:00', '灵感']]);
+  assert.equal(snap.noteCount, 1);
+  assert.equal(snap.candidates, 0);
+  assert.deepEqual(snap.ports.map((p) => p.name), ['web']);
+  // 假宿主没有 cindy.observe：任务部分带错误码，其余照常
+  assert.deepEqual(snap.tasks, []);
+  assert.equal(snap.tasksError, 'OBSERVE_UNSUPPORTED');
+
+  const wt = path.join(dir, '.cindy-worktrees', 'feat-a');
+  await fsp.mkdir(wt, { recursive: true });
+  const git = (cwd, ...args) => require('node:child_process').execFileSync('git', args, { cwd, stdio: 'ignore' });
+  git(wt, 'init', '-q', '-b', 'feat-a');
+  git(wt, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init');
+  const inWt = await panel(wt);
+  assert.equal(inWt.project.id, dir);
+  assert.equal(inWt.worktree, true);
+  assert.equal(inWt.branch, 'feat-a');
+});
+
+test('本项目页：认不出项目或远程工作区时只交回收集箱，不读项目文件', async () => {
+  registered = [];
+  const dir = await project('看板', { '.cindy/todos.md': '- [ ] 待办\n' });
+  const inbox = await project('Inbox');
+  for (const snap of [await panel(os.tmpdir()), await panel(dir, false), await page('board_panel_snapshot', {})]) {
+    assert.deepEqual(snap, { project: null, inbox: { id: inbox, label: 'Inbox' }, worktree: false, branch: null });
+  }
+});
+
+test('本项目页勾选完成：行号和原文对得上才改；对不上报 CHANGED、文件不变', async () => {
+  registered = [];
+  const dir = await project('看板', { '.cindy/todos.md': '- [ ] 甲\n- [ ] 乙\n' });
+  assert.deepEqual(await page('board_panel_toggle_todo', { project: dir, line: 2, text: '乙', done: true }), { done: true });
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 甲\n- [x] 乙\n');
+  const stale = await pageCall('board_panel_toggle_todo', { project: dir, line: 1, text: '丙', done: true });
+  assert.equal(stale.isError, true);
+  assert.equal(stale.content[0].text, 'CHANGED');
+  assert.equal(await read(dir, '.cindy/todos.md'), '- [ ] 甲\n- [x] 乙\n');
+  const unknown = await pageCall('board_panel_toggle_todo', { project: '/not-registered', line: 1, text: '甲', done: true });
+  assert.equal(unknown.content[0].text, 'UNKNOWN_PROJECT');
+});
+
+test('本项目页记一条：记成待办或资料，记到本项目或收集箱；未登记的项目和未知类型被拒绝', async () => {
+  registered = [];
+  const dir = await project('看板', { '.cindy/todos.md': '# 待办\n- [ ] 已有\n' });
+  const inbox = await project('收集箱');
+  const todo = await page('board_capture', { kind: 'todo', project: dir, text: '接入 @ 引用' });
+  assert.deepEqual(todo.item, { kind: 'todo', line: 2, text: '接入 @ 引用' });
+  assert.equal(await read(dir, '.cindy/todos.md'), '# 待办\n- [ ] 已有\n- [ ] 接入 @ 引用\n');
+  const note = await page('board_capture', { kind: 'note', project: inbox, text: '一个想法' });
+  assert.equal(note.item.kind, 'note');
+  assert.match(await read(inbox, '.cindy/project-knowledge/notes.md'), /一个想法/);
+  assert.equal((await pageCall('board_capture', { kind: 'todo', project: '/not-registered', text: 'x' })).isError, true);
+  assert.equal((await pageCall('board_capture', { kind: 'other', project: dir, text: 'x' })).content[0].text, 'INVALID_KIND');
+});
+
+test('本项目页分配端口：和 allocate_port 同一份登记', async () => {
+  registered = [];
+  const dir = await project('看板');
+  const r = await page('board_panel_allocate_port', { project: dir, name: 'api' });
+  assert.equal(r.name, 'api');
+  assert.equal((await tool('allocate_port', { project: dir, name: 'api' })).result.port, r.port);
+});
+
+test('本项目页文案：10 种语言的键一致，页面用到的键都有', () => {
+  const html = fs.readFileSync(path.join(PLUGIN, 'ui', 'panel.html'), 'utf8');
+  const block = html.slice(html.indexOf('const STRINGS = {'), html.indexOf('};', html.indexOf('const STRINGS = {')) + 2);
+  const STRINGS = new Function(`${block}; return STRINGS;`)();
+  const keys = Object.keys(STRINGS.en).sort();
+  assert.equal(Object.keys(STRINGS).length, 10);
+  for (const [lang, table] of Object.entries(STRINGS)) assert.deepEqual(Object.keys(table).sort(), keys, lang);
+  const used = new Set([...html.matchAll(/\bS\.(\w+)/g)].map((m) => m[1]));
+  for (const key of used) assert.ok(keys.includes(key), key);
+  for (const key of keys) assert.ok(used.has(key) || ['awaiting', 'error', 'running'].includes(key), `unused ${key}`);
 });

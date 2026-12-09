@@ -946,8 +946,34 @@ async function references({ dir }) {
   };
 }
 
+/** 本项目看板页：未完成的待办、资料库文档、最近 3 条收集的资料、待确认的知识数。只读文件，不跑 git。 */
+async function panel({ dir }) {
+  const [todosDoc, notesDoc, knowledge, candidates] = await Promise.all([
+    readDoc(dir, DOCS.todos), readDoc(dir, DOCS.notes), listKnowledge(dir), readCandidates(dir),
+  ]);
+  const todos = todosDoc ? parseTodos(todosDoc.content) : [];
+  const notes = notesDoc ? parseNotes(notesDoc.content) : [];
+  return {
+    todos: todos.filter((t) => !t.done).map(({ line, text, group }) => ({ line, text, group })),
+    doneCount: todos.filter((t) => t.done).length,
+    knowledge: knowledge.map(({ name, title, mtimeMs }) => ({ name, title, mtimeMs })),
+    notes: notes.slice(0, 3).map(({ id, at, text }) => ({ id, at, text: text.slice(0, 300) })),
+    noteCount: notes.length,
+    candidates: candidates.length,
+  };
+}
+
+/** 任务工作目录的当前分支（本项目看板页标题下显示）。只在登记的项目目录里面跑 git；不是 git 仓库时为 null。 */
+async function branch({ dir, workdir }) {
+  const rel = typeof workdir === 'string' && path.isAbsolute(workdir) ? path.relative(dir, workdir) : null;
+  if (rel === null || rel.startsWith('..') || path.isAbsolute(rel)) return { branch: null };
+  return { branch: (await git(workdir, ['rev-parse', '--abbrev-ref', 'HEAD'])) || null };
+}
+
 const METHODS = {
   'project/references': references,
+  'project/panel': panel,
+  'project/branch': branch,
   'project/snapshot': snapshot,
   'project/summary': summary,
   'project/brief': brief,

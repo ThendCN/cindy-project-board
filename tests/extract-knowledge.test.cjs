@@ -100,3 +100,12 @@ test('没有任务身份或宿主太旧时报错，不发任何消息', async ()
   await wait(20);
   assert.deepEqual(await old.call('board_extract_knowledge', { cindy_ui: { sessionId: 'task-1' } }), { error: 'HOST_TOO_OLD' });
 });
+
+test('任务标题栏「本项目看板」入口的标题也按界面语言发布', async () => {
+  const h = run({ locale: 'zh-CN' });
+  await wait(20);
+  const panelTitles = () => h.titles.filter(([id]) => id === 'panel-header').map(([, title]) => title);
+  assert.equal(panelTitles().at(-1), '本项目看板');
+  h.message({ type: 'host-context-changed', context: { locale: 'de-DE' } });
+  assert.equal(panelTitles().at(-1), 'Dieses Projekt');
+});
