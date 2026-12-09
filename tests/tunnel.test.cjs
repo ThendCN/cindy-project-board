@@ -17,12 +17,13 @@ const DIR = path.join(os.tmpdir(), 'project-board-tunnel-demo'); // 只当项目
 const PUBLIC_HOST = 'demo-tunnel.trycloudflare.com';
 const SESSION = '__Host-cindy_board_session';
 
-// 假 cloudflared：把看板交给它的本机代理端口写进文件，打印快速隧道的地址和「已连上」，然后一直挂着；
-// FAKE_EXIT 文件出现时立刻退出，模拟隧道断开。
+// 假 cloudflared：把看板交给它的本机代理端口写进文件（每次启动的进程号和端口也追加进 FAKE_CF_LOG），
+// 打印快速隧道的地址和「已连上」，然后一直挂着；FAKE_EXIT 文件出现时立刻退出，模拟隧道断开。
 const FAKE_CLOUDFLARED = `#!/usr/bin/env node
 const fs = require('node:fs');
 const url = process.argv[process.argv.indexOf('--url') + 1];
 fs.writeFileSync(process.env.FAKE_PORT_FILE, url.split(':').pop());
+fs.appendFileSync(process.env.FAKE_CF_LOG, process.pid + ' ' + url.split(':').pop() + '\\n');
 console.error('INF |  https://${PUBLIC_HOST}  |');
 console.error('INF Registered tunnel connection connIndex=0');
 setInterval(() => {
@@ -92,6 +93,7 @@ before(async () => {
     PATH: `${bin}${path.delimiter}${process.env.PATH}`,
     PROJECT_BOARD_STATE_DIR: path.join(tmp, 'state'),
     FAKE_PORT_FILE: path.join(tmp, 'port'),
+    FAKE_CF_LOG: path.join(tmp, 'cf-log.txt'),
     FAKE_EXIT: path.join(tmp, 'exit'),
     FAKE_TS_CONFIG: path.join(tmp, 'ts-config.json'),
     FAKE_TS_LOG: path.join(tmp, 'ts-log.txt'),
@@ -123,14 +125,24 @@ async function call(method, params) {
   return res.result;
 }
 
-/** 项目自己的服务：原样报告收到的路径、Host 和 Cookie。 */
+/** 项目自己的服务：原样报告收到的路径、Host 和 Cookie；/cut 发一半就断开；接受 WebSocket 升级并一直开着。 */
 async function localServer() {
   const server = http.createServer((req, res) => {
     if (req.url === '/go') {
       res.writeHead(302, { Location: `http://localhost:${server.address().port}/landing` });
       return res.end();
     }
+    if (req.url === '/cut') {
+      res.writeHead(200, { 'Content-Length': 1000 });
+      res.write('partial');
+      setTimeout(() => res.socket.destroy(), 20);
+      return;
+    }
     res.end(JSON.stringify({ url: req.url, host: req.headers.host, cookie: req.headers.cookie ?? null }));
+  });
+  server.on('upgrade', (req, socket) => {
+    socket.on('error', () => {});
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return server;
@@ -571,4 +583,133 @@ test('上架线不提供 Cloudflare 自有域名：mode=cloudflare 报 BAD_MODE�
   assert.equal((await rpc('tunnel/cloudflare-login', {})).error.message, 'Method not found');
   assert.equal(await fs.access(path.join(tmp, 'port')).then(() => true, () => false), false);
   assert.deepEqual((await call('tunnel/list', {})).tunnels, []);
+});
+
+// ---------- 开始/停止排队、停止后访问作废、坏请求不影响进程 ----------
+const cfLog = async () => (await fs.readFile(path.join(tmp, 'cf-log.txt'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map((line) => line.split(' ').map(Number));
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** 本机这个端口还有没有在收连接。 */
+const accepting = (port) => new Promise((resolve) => {
+  const socket = net.connect(port, '127.0.0.1', () => { socket.destroy(); resolve(true); });
+  socket.on('error', () => resolve(false));
+});
+/** 原样发一段请求，收完整个回复（对方关连接为止）。 */
+const raw = (port, text) => new Promise((resolve) => {
+  const socket = net.connect(port, '127.0.0.1', () => socket.write(text));
+  let data = '';
+  socket.on('data', (chunk) => { data += chunk; });
+  socket.on('error', () => {});
+  socket.on('close', () => resolve(data));
+});
+const proxyPort = async () => Number(await fs.readFile(path.join(tmp, 'port'), 'utf8'));
+
+test('同一项目同时开始两次：依次处理，旧隧道的进程和代理关完才换新的，最后只剩一条', NEEDS_FAKE_TOOL, async () => {
+  await fs.rm(path.join(tmp, 'cf-log.txt'), { force: true });
+  const local = await localServer();
+  const port = local.address().port;
+  const results = await Promise.all([confirmedStart({ dir: DIR, mode: 'cloudflare-quick', port }), confirmedStart({ dir: DIR, mode: 'cloudflare-quick', port })]);
+  assert.deepEqual(results.map((r) => r.result.state), ['online', 'online']);
+  const { tunnels } = await call('tunnel/list', {});
+  assert.equal(tunnels.length, 1);
+  assert.equal(tunnels[0].code, results[1].result.code);
+  const [[oldPid, oldPort], [newPid, newPort]] = await cfLog();
+  assert.equal(pidAlive(oldPid), false);
+  assert.equal(await accepting(oldPort), false);
+  assert.equal(pidAlive(newPid), true);
+  assert.equal(await accepting(newPort), true);
+
+  await call('tunnel/stop', { dir: DIR });
+  assert.equal(pidAlive(newPid), false);
+  assert.equal(await accepting(newPort), false);
+  assert.deepEqual((await call('tunnel/list', {})).tunnels, []);
+  local.close();
+});
+
+test('开始后马上停止：不用等连上，停止返回时进程和代理都已关掉', NEEDS_FAKE_TOOL, async () => {
+  await fs.rm(path.join(tmp, 'cf-log.txt'), { force: true });
+  const local = await localServer();
+  const { local: confirmedLocal } = await call('tunnel/probe', { port: local.address().port });
+  const starting = rpc('tunnel/start', { dir: DIR, mode: 'cloudflare-quick', port: local.address().port, confirmed: true, local: confirmedLocal });
+  await until(async () => (await call('tunnel/list', {})).tunnels.length === 1);
+  await call('tunnel/stop', { dir: DIR });
+  await starting;
+  assert.deepEqual((await call('tunnel/list', {})).tunnels, []);
+  for (const [pid, port] of await cfLog()) {
+    assert.equal(pidAlive(pid), false);
+    assert.equal(await accepting(port), false);
+  }
+  local.close();
+});
+
+test('停止后旧的会话、一次性链接和已连上的 WebSocket 全部作废，重新开始也不认', NEEDS_FAKE_TOOL, async () => {
+  const { local, tunnel } = await startTunnel();
+  const port = await proxyPort();
+  const session = sessionOf(await login(tunnel.code));
+  const { url } = await call('tunnel/invite', { dir: DIR });
+  // 登录后连上的 WebSocket
+  const ws = net.connect(port, '127.0.0.1');
+  ws.on('error', () => {});
+  const upgraded = new Promise((resolve) => ws.once('data', (chunk) => resolve(String(chunk))));
+  ws.write(`GET /ws HTTP/1.1\r\nHost: ${PUBLIC_HOST}\r\nX-Forwarded-Proto: https\r\nCookie: ${session}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`);
+  assert.match(await upgraded, /^HTTP\/1\.1 101/);
+  const wsClosed = new Promise((resolve) => ws.once('close', resolve));
+
+  await call('tunnel/stop', { dir: DIR });
+  await wsClosed;
+  assert.equal(await accepting(port), false);
+
+  const again = await startTunnel();
+  assert.equal((await visit('/', { cookie: session })).status, 401);
+  const reused = await visit(new URL(url).pathname + new URL(url).search);
+  assert.equal(reused.status, 401);
+  assert.equal(reused.headers['set-cookie'], undefined);
+  await stopTunnel(again.local);
+  local.close();
+});
+
+test('一个分享在开时收到各种坏请求：回 400（或照常要求登录），不影响它，也不影响另一个分享', { skip: NEEDS_FAKE_TOOL.skip || NEEDS_FAKE_TS.skip }, async () => {
+  await resetTs({});
+  const { local, tunnel } = await startTunnel();
+  const other = await localServer();
+  const ts = await confirmedStart({ dir: DIR_TS, mode: 'tailscale', port: other.address().port });
+  assert.equal(ts.result.state, 'online');
+  const port = await proxyPort();
+  const head = (target) => `GET ${target} HTTP/1.1\r\nHost: ${PUBLIC_HOST}\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n`;
+
+  // 0.10.0 里 GET // 这类地址会让 new URL 抛错、整个进程退出；现在按本站路径处理，照常要求登录
+  for (const target of ['//', '//[']) assert.match(await raw(port, head(target)), /^HTTP\/1\.1 401/, target);
+  // 不是 / 开头的请求地址
+  for (const target of ['http://[', 'http://evil.example/x', '*']) {
+    assert.match(await raw(port, head(target)), /^HTTP\/1\.1 400/, target);
+  }
+  // 连 HTTP 都不是的
+  assert.match(await raw(port, 'NOT A REQUEST\r\n\r\n'), /^HTTP\/1\.1 400/);
+  assert.match(await raw(port, `GET / HTTP/1.1\r\nHost: ${PUBLIC_HOST}\r\nBad Header Line\r\n\r\n`), /^HTTP\/1\.1 400/);
+  // 坏的 WebSocket 升级请求
+  assert.match(await raw(port, `GET http://[ HTTP/1.1\r\nHost: ${PUBLIC_HOST}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`), /^HTTP\/1\.1 400/);
+  // 访客发一半请求体就走
+  const halfAndLeave = (text) => new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1', () => {
+      socket.write(text);
+      setTimeout(() => { socket.destroy(); resolve(); }, 50);
+    });
+    socket.on('error', () => {});
+  });
+  await halfAndLeave(`POST /__cindy_board/login HTTP/1.1\r\nHost: ${PUBLIC_HOST}\r\nX-Forwarded-Proto: https\r\nContent-Length: 500\r\n\r\ncode=abc`);
+  const session = sessionOf(await login(tunnel.code));
+  await halfAndLeave(`POST /upload HTTP/1.1\r\nHost: ${PUBLIC_HOST}\r\nX-Forwarded-Proto: https\r\nCookie: ${session}\r\nContent-Length: 1000\r\n\r\nhalf`);
+  // 本地服务发一半就断开：访客这边的连接也断开（不会一直等下去），进程照常
+  const cut = await raw(port, `GET /cut HTTP/1.1\r\nHost: ${PUBLIC_HOST}\r\nX-Forwarded-Proto: https\r\nCookie: ${session}\r\n\r\n`);
+  assert.match(cut, /^HTTP\/1\.1 200[\s\S]*partial$/);
+
+  // 两个分享都还在，原来的分享照常工作
+  const { tunnels } = await call('tunnel/list', {});
+  assert.deepEqual(tunnels.map((t) => t.state).sort(), ['online', 'online']);
+  const inside = await visit('/page', { cookie: session });
+  assert.equal(inside.status, 200);
+  assert.equal(JSON.parse(inside.body).url, '/page');
+
+  await call('tunnel/stop', { dir: DIR_TS });
+  await stopTunnel(local);
+  other.close();
 });

@@ -304,12 +304,44 @@ function forwardHeaders(tunnel, req) {
   return headers;
 }
 
+// 访客发来的请求不合格式（请求地址解析不了、不是 / 开头等）：只给这个请求回 400，不影响别的请求和别的分享。
+const BAD_REQUEST = 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n';
+function badRequest(res, status = 400) {
+  if (res.headersSent) return res.destroy();
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'close' });
+  res.end(status === 400 ? 'Bad Request' : 'Bad Gateway');
+}
+
+// 请求地址只收本站路径（/ 开头），拼在固定的本地前缀后面解析，解析不了就是 null。
+function requestUrl(raw) {
+  if (typeof raw !== 'string' || !raw.startsWith('/')) return null;
+  try {
+    return new URL(`https://local${raw}`);
+  } catch {
+    return null;
+  }
+}
+
+// 每个请求的入口：访客中途断开、写回出错、处理时任何意外都只结束这一个请求，不让整个进程退出。
 function handle(tunnel, req, res) {
+  req.on('error', () => res.destroy());
+  res.on('error', () => {});
+  try {
+    route(tunnel, req, res);
+  } catch {
+    badRequest(res);
+  }
+}
+
+function route(tunnel, req, res) {
+  // 已停止的分享：残留的连接什么都拿不到。
+  if (tunnel.closed) return res.destroy();
+  const url = requestUrl(req.url);
+  if (!url) return badRequest(res);
   if (visitorProto(tunnel, req) === 'http') {
     res.writeHead(308, { Location: `https://${req.headers.host}${req.url}` });
     return res.end();
   }
-  const url = new URL(req.url, 'https://local');
   if (url.pathname === LOGIN_PATH) return handleLogin(tunnel, req, res);
   if (url.searchParams.has(INVITE_PARAM)) {
     // 一次性链接：不论成败都作废，打开后跳到去掉链接参数的地址。
@@ -325,27 +357,43 @@ function handle(tunnel, req, res) {
   if (!hasSession(tunnel, req)) return loginPage(res, req.url, 'ask');
   const options = { host: tunnel.localHost, port: tunnel.port, method: req.method, path: req.url, headers: forwardHeaders(tunnel, req) };
   const upstream = (tunnel.localTls ? https : http).request(tunnel.localTls ? { ...options, ...LOCAL_TLS } : options, (up) => {
+    // 本地服务中途断开：访客这边也断开，不留一个永远等不完的响应
+    up.on('error', () => res.destroy());
+    up.on('close', () => { if (!up.complete) res.destroy(); });
     const headers = { ...up.headers, ...HSTS };
     // 应用跳转到 http://localhost:端口/... 时改回公网地址，访客才跳得过去。
     const location = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(\d+)(.*)$/i.exec(headers.location || '');
     if (location && Number(location[1]) === tunnel.port) headers.location = `https://${req.headers.host}${location[2]}`;
-    res.writeHead(up.statusCode, up.statusMessage, headers);
+    try {
+      res.writeHead(up.statusCode, up.statusMessage, headers);
+    } catch {
+      // 本地服务回的状态行或响应头写不出去（含非法字符）
+      up.destroy();
+      return badRequest(res, 502);
+    }
     up.pipe(res);
   });
   upstream.on('error', () => {
-    if (res.headersSent) return res.destroy();
+    if (res.headersSent || res.destroyed) return res.destroy();
     // 用 503：Cloudflare 会把源站的 502 换成它自己的错误页，访客就看不到这里的说明。
     page(res, 503, 'Not running', `<h1>本地服务没有响应 · Not running</h1><p>这台电脑上的 localhost:${tunnel.port} 没有在运行。<br>Nothing is answering on localhost:${tunnel.port} on the shared computer.</p>`);
   });
+  // 访客走了就不再等本地服务。
+  res.on('close', () => { if (!res.writableFinished) upstream.destroy(); });
   req.pipe(upstream);
 }
 
 // WebSocket（开发服务器的热更新等）：鉴权后原样双向转发。
 function upgrade(tunnel, req, socket, head) {
+  socket.on('error', () => socket.destroy());
+  if (tunnel.closed) return socket.destroy();
+  if (!requestUrl(req.url)) return socket.end(BAD_REQUEST);
   if (visitorProto(tunnel, req) !== 'https' || !hasSession(tunnel, req)) {
     socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
     return;
   }
+  // 升级后的连接不归 HTTP 服务器管，自己记着，停止时一并断开。
+  tunnel.sockets.add(socket);
   const send = () => {
     let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;
     for (const [name, value] of Object.entries(forwardHeaders(tunnel, req))) {
@@ -360,11 +408,26 @@ function upgrade(tunnel, req, socket, head) {
   const upstream = tunnel.localTls ? tls.connect({ ...target, ...LOCAL_TLS }, send) : net.connect(target, send);
   upstream.on('error', () => socket.destroy());
   socket.on('error', () => upstream.destroy());
+  socket.once('close', () => {
+    tunnel.sockets.delete(socket);
+    upstream.destroy();
+  });
 }
 
 async function startProxy(tunnel) {
   const server = http.createServer((req, res) => handle(tunnel, req, res));
-  server.on('upgrade', (req, socket, head) => upgrade(tunnel, req, socket, head));
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      upgrade(tunnel, req, socket, head);
+    } catch {
+      socket.destroy();
+    }
+  });
+  // 连 HTTP 都解析不了的请求（请求行或请求头不合格式）：回 400 并断开这个连接。
+  server.on('clientError', (err, socket) => {
+    if (err.code === 'ECONNRESET' || !socket.writable) return socket.destroy();
+    socket.end(BAD_REQUEST);
+  });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
@@ -478,7 +541,7 @@ const PLANS = {
     fail: /failed to (?:request|unmarshal) quick Tunnel[^\n]*/i,
   }),
   tailscale: async (bin, tunnel) => {
-    const used = new Set([...tunnels.values()].filter((t) => t.mode === 'tailscale' && t !== tunnel).map((t) => t.publicPort));
+    const used = new Set([...alive].filter((t) => t.mode === 'tailscale' && t !== tunnel).map((t) => t.publicPort));
     const free = TAILSCALE_PORTS.filter((p) => !used.has(p));
     if (!free.length) throw codeError('TS_PORTS_FULL');
     // 已经有别的 Serve/Funnel 设置的端口不用，不覆盖；三个端口都被占了就不公开。
@@ -504,13 +567,25 @@ const PLANS = {
       // 前台模式退出时自己会撤掉 Funnel；被强杀（Windows）或启动失败时可能撤不掉，核对仍是这条后再关一次。
       // 用 serve off：funnel off 在 tailnet 没开 Funnel 时会一直等开通。
       // 顺带重试以前没收掉的记录；别的项目正在用的不碰。
-      cleanup: () => releaseOwned(bin, (e) => ![...tunnels.values()].some((t) => t !== tunnel && t.state !== 'error' && t.owned?.port === e.port && t.owned?.target === e.target)),
+      cleanup: () => releaseOwned(bin, (e) => ![...alive].some((t) => t !== tunnel && t.state !== 'error' && t.owned?.port === e.port && t.owned?.target === e.target)),
     };
   },
 };
 
 // ---------- 隧道生命周期 ----------
-const tunnels = new Map(); // 项目目录 → 隧道
+const tunnels = new Map(); // 项目目录 → 这个项目当前的隧道（看板上显示的那条）
+// 所有还没完全关掉的隧道：本机代理还开着、隧道程序还在跑或收尾还没做完。关完才从这里去掉，退出时也按这里收。
+const alive = new Set();
+
+// 同一项目的开始和停止排队，一次只处理一个：上一个做完（旧隧道彻底关掉）才开始下一个。
+const projectQueues = new Map();
+function perProject(dir, fn) {
+  const task = (projectQueues.get(dir) || Promise.resolve()).then(fn);
+  const tail = task.catch(() => {});
+  projectQueues.set(dir, tail);
+  tail.then(() => { if (projectQueues.get(dir) === tail) projectQueues.delete(dir); });
+  return task;
+}
 
 function publicTunnel(t) {
   return {
@@ -520,7 +595,7 @@ function publicTunnel(t) {
 }
 
 async function saveRunning() {
-  const list = [...tunnels.values()].filter((t) => t.child?.pid && t.child.exitCode === null && t.child.signalCode === null).map((t) => ({ pid: t.child.pid, bin: path.basename(t.bin), mode: t.mode, publicPort: t.publicPort }));
+  const list = [...alive].filter((t) => t.child?.pid && t.child.exitCode === null && t.child.signalCode === null).map((t) => ({ pid: t.child.pid, bin: path.basename(t.bin), mode: t.mode, publicPort: t.publicPort }));
   await writePrivate(RUNNING_FILE, JSON.stringify(list) + '\n').catch(() => {});
 }
 
@@ -588,6 +663,46 @@ function watchOutput(tunnel, plan, stream) {
   });
 }
 
+/** 关掉本机代理：不再处理任何请求，作废会话和一次性链接，停收新连接并断开已有连接，包括已升级的 WebSocket。 */
+function closeProxy(tunnel) {
+  tunnel.closed = true;
+  tunnel.sessions.clear();
+  tunnel.invites.clear();
+  for (const socket of tunnel.sockets) socket.destroy();
+  const server = tunnel.proxy;
+  tunnel.proxyClosed ||= server?.listening
+    ? new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections?.();
+    })
+    : Promise.resolve();
+  return tunnel.proxyClosed;
+}
+
+/** 隧道程序已经退出（或从没启动）：关代理、做收尾（Tailscale 设置），都完了才从 alive 里去掉。重复调用拿到的是同一次。 */
+function finish(tunnel) {
+  tunnel.finishing ||= (async () => {
+    await closeProxy(tunnel);
+    const cleanup = tunnel.cleanup;
+    tunnel.cleanup = null;
+    await Promise.resolve(cleanup?.()).catch(() => {});
+    alive.delete(tunnel);
+    await saveRunning();
+  })();
+  return tunnel.finishing;
+}
+
+/** 彻底关掉一条隧道：停隧道程序并等它退出，再关代理、收尾。返回时这条隧道的进程、代理和连接都已不在。 */
+async function shutdownTunnel(tunnel) {
+  tunnel.cancelled = true;
+  closeProxy(tunnel); // 先断访客，不等隧道程序退出
+  if (tunnel.child) {
+    stopProcess(tunnel);
+    await tunnel.exited;
+  }
+  await finish(tunnel);
+}
+
 function stopProcess(tunnel) {
   const child = tunnel.child;
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -600,12 +715,16 @@ function stopProcess(tunnel) {
  * 开始公开。只接受用户在确认弹窗里确认过的请求：confirmed 为 true，local 是弹窗里给用户看的本地服务地址；
  * 现在探到的本地服务和它不一样（换了回环地址或协议）就不开始，要重新确认。
  */
-async function start({ dir, mode, port, confirmed, local }) {
+function start(params) {
+  return perProject(params.dir, () => startNow(params));
+}
+
+async function startNow({ dir, mode, port, confirmed, local }) {
   if (!MODES[mode]) throw codeError('BAD_MODE');
   port = checkPort(port);
   if (confirmed !== true || typeof local !== 'string') throw codeError('CONFIRM_REQUIRED');
   await reaped;
-  if (tunnels.has(dir)) await stop({ dir });
+  if (tunnels.has(dir)) await stopNow(dir); // 换新隧道前先等旧的彻底关掉
   const bin = await findTool(MODES[mode]);
   if (!bin) throw codeError('NOT_INSTALLED');
   const localHost = await localAddress(port);
@@ -619,23 +738,30 @@ async function start({ dir, mode, port, confirmed, local }) {
   await writeSettings(settings);
 
   const tunnel = {
-    dir, mode, port, localHost, localTls, bin, code: makeCode(), sessions: new Map(), invites: new Map(), failures: [],
+    dir, mode, port, localHost, localTls, bin, code: makeCode(), sessions: new Map(), invites: new Map(), failures: [], sockets: new Set(),
     state: 'starting', url: null, error: null, log: [], startedAt: Date.now(),
   };
   tunnels.set(dir, tunnel);
+  alive.add(tunnel);
   notify(dir); // 看板先显示「正在连接」，可以随时停止
   try {
     tunnel.proxy = await startProxy(tunnel);
     tunnel.proxyPort = tunnel.proxy.address().port;
     // Tailscale 从选端口到连上整段排队（见 tsSerial）；排到时已被停止就不再开始。
     const launch = async () => {
-      if (tunnels.get(dir) !== tunnel) throw codeError('CANCELLED');
+      if (tunnel.cancelled) throw codeError('CANCELLED');
       const plan = await PLANS[mode](bin, tunnel);
       if (plan.url) tunnel.url = plan.url;
       tunnel.cleanup = plan.cleanup;
-      if (tunnels.get(dir) !== tunnel) throw codeError('CANCELLED');
+      if (tunnel.cancelled) throw codeError('CANCELLED');
       const child = spawn(bin, plan.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
       tunnel.child = child;
+      // 退出了才算关掉；启动就失败（没有进程号）时不会有 exit 事件。
+      tunnel.exited = new Promise((resolve) => {
+        child.once('exit', resolve);
+        child.once('error', () => { if (child.pid === undefined) resolve(); });
+      });
+      tunnel.exited.then(() => finish(tunnel));
       watchOutput(tunnel, plan, child.stdout);
       watchOutput(tunnel, plan, child.stderr);
       child.once('error', (err) => {
@@ -643,11 +769,6 @@ async function start({ dir, mode, port, confirmed, local }) {
       });
       child.once('exit', () => {
         if (tunnel.state !== 'error') settle(tunnel, 'error', { code: tunnel.state === 'online' ? 'EXITED' : 'TOOL_FAILED', message: lastLines(tunnel) });
-        tunnel.proxy?.closeAllConnections?.();
-        tunnel.proxy?.close();
-        Promise.resolve(tunnel.cleanup?.()).catch(() => {});
-        tunnel.cleanup = null;
-        saveRunning();
       });
       saveRunning();
       await new Promise((resolve) => {
@@ -662,29 +783,28 @@ async function start({ dir, mode, port, confirmed, local }) {
     };
     await (mode === 'tailscale' ? tsSerial(launch) : launch());
   } catch (err) {
-    tunnel.proxy?.close();
-    // 准备期间被停止时也要收尾
-    await Promise.resolve(tunnel.cleanup?.()).catch(() => {});
-    tunnel.cleanup = null;
-    if (tunnels.get(dir) === tunnel) settle(tunnel, 'error', { code: err.code || 'TOOL_FAILED', message: err.message });
+    // 隧道程序没起来（准备期间失败或被停止）：关代理、收尾；起来了的由它退出时收。
+    if (!tunnel.child) await finish(tunnel);
+    if (tunnels.get(dir) === tunnel && !tunnel.cancelled) settle(tunnel, 'error', { code: err.code || 'TOOL_FAILED', message: err.message });
   }
   return publicTunnel(tunnel);
 }
 
-async function stop({ dir }) {
+/** 停止：正在建的先叫停（不用等它连上或超时），再排在这个项目的队里彻底关掉。 */
+function stop({ dir }) {
+  const current = tunnels.get(dir);
+  if (current?.state === 'starting') {
+    current.cancelled = true;
+    stopProcess(current);
+  }
+  return perProject(dir, () => stopNow(dir));
+}
+
+async function stopNow(dir) {
   const tunnel = tunnels.get(dir);
   if (!tunnel) return { ok: true };
   tunnels.delete(dir);
-  if (tunnel.child && tunnel.child.exitCode === null && tunnel.child.signalCode === null) {
-    const exited = new Promise((resolve) => tunnel.child.once('exit', resolve));
-    stopProcess(tunnel);
-    await exited;
-  } else {
-    tunnel.proxy?.closeAllConnections?.();
-    tunnel.proxy?.close();
-    await Promise.resolve(tunnel.cleanup?.()).catch(() => {});
-  }
-  await saveRunning();
+  await shutdownTunnel(tunnel);
   notify(dir);
   return { ok: true };
 }
@@ -812,7 +932,7 @@ const NEEDS_DIR = new Set(['tunnel/start', 'tunnel/stop', 'tunnel/invite', 'port
 
 // 宿主停进程时先发 SIGTERM（关 stdin），给 2 秒收尾：把隧道程序一起关掉，不留在后台继续对外开放。
 function shutdown() {
-  for (const tunnel of tunnels.values()) {
+  for (const tunnel of alive) {
     try {
       tunnel.child?.kill(tunnel.mode === 'tailscale' && process.platform !== 'win32' ? 'SIGINT' : 'SIGTERM');
     } catch {
@@ -834,12 +954,16 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     reply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     return;
   }
-  const method = METHODS[request.method];
+  if (!request || typeof request !== 'object') {
+    reply({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+    return;
+  }
+  const method = Object.hasOwn(METHODS, request.method) ? METHODS[request.method] : null;
   if (!method) {
     reply({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } });
     return;
   }
-  const params = request.params || {};
+  const params = request.params && typeof request.params === 'object' ? request.params : {};
   if (NEEDS_DIR.has(request.method) && (typeof params.dir !== 'string' || !path.isAbsolute(params.dir))) {
     reply({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'dir must be an absolute path' } });
     return;
