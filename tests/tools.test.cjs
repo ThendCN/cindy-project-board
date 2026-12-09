@@ -250,7 +250,7 @@ test('allocate_port 给项目分配端口并交回全部端口；重复申请交
 test('ghost.json 声明的工具都有实现，手册目录存在', async () => {
   // 侧栏分区页面和任务菜单专用的工具只对页面可见，AI 看不到；它们在 sidebar-section.test.cjs、extract-knowledge.test.cjs 里测。
   const pageOnly = Object.keys(manifest.mcpApps.ui.tools).filter((name) => manifest.mcpApps.ui.tools[name].visibility.join() === 'app');
-  assert.deepEqual(pageOnly.sort(), ['board_extract_knowledge', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
+  assert.deepEqual(pageOnly.sort(), ['board_complete', 'board_extract_knowledge', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
   const modelTools = manifest.tools.filter((t) => !pageOnly.includes(t.name));
   assert.deepEqual(modelTools.map((t) => t.name).sort(), ['add_note', 'add_todo', 'allocate_port', 'list_projects', 'propose_knowledge', 'remove_item']);
   for (const t of modelTools) {
@@ -277,4 +277,55 @@ test('主视图的全文搜索跨所有已登记项目，只交回有命中的�
     [{ id: a, label: '看板' }, ['todo']],
     [{ id: c, label: '收集箱' }, ['note']],
   ]);
+});
+
+const page = async (name, args) => (await tool(name, args)).result.structuredContent;
+const at = (workdir, query = '', local = true) => page('board_complete', { trigger: '@', query, session_context: { workdir, workdir_is_local: local } });
+
+test('@ 引用：列出当前项目的资料文档和未完成待办，按输入筛选；资料插入绝对路径，待办插入原文和出处', async () => {
+  registered = [];
+  const dir = await project('看板', {
+    '.cindy/todos.md': '# 待办\n- [ ] 加搜索框\n- [x] 已完成的\n\n## 公开访问\n- [ ] 实测隧道\n',
+    '.cindy/project-knowledge/architecture.md': '# 架构说明\n',
+    '.cindy/project-knowledge/notes.md': '## 2026-12-01 10:00 #abcdef\n\n灵感\n',
+  });
+  const wt = path.join(dir, '.cindy-worktrees', 'x');
+  await fsp.mkdir(wt, { recursive: true });
+  const all = (await at(wt)).items;
+  assert.deepEqual(all.map((i) => i.label), ['架构说明', 'Collected notes', '加搜索框', '实测隧道']);
+  assert.equal(all[0].insertText, `\`${dir}/.cindy/project-knowledge/architecture.md\``);
+  assert.equal(all[2].insertText, `To-do (${dir}/.cindy/todos.md): 加搜索框`);
+  assert.equal(all[3].description, 'To-do · 公开访问');
+  assert.ok(all.every((i) => i.id.length <= 64));
+  assert.deepEqual((await at(dir, '隧道')).items.map((i) => i.label), ['实测隧道']);
+});
+
+test('@ 引用：认不出项目、远程工作区或没有会话上下文时不给候选，也不读文件', async () => {
+  registered = [];
+  const dir = await project('看板', { '.cindy/todos.md': '- [ ] 待办\n' });
+  assert.deepEqual(await at(os.tmpdir()), { items: [] });
+  assert.deepEqual(await at(dir, '', false), { items: [] });
+  assert.deepEqual(await page('board_complete', { trigger: '@', query: '' }), { items: [] });
+  // 名字是前缀但不在项目里的目录不算
+  assert.deepEqual(await at(`${dir}-other`), { items: [] });
+});
+
+test('@ 引用：项目嵌套时取最近的一层', async () => {
+  registered = [];
+  const outer = await project('外层', { '.cindy/todos.md': '- [ ] 外层待办\n' });
+  const inner = path.join(outer, 'packages', 'inner');
+  await fsp.mkdir(path.join(inner, '.cindy'), { recursive: true });
+  await fsp.writeFile(path.join(inner, '.cindy', 'todos.md'), '- [ ] 内层待办\n');
+  registered.push({ id: inner, label: '内层' });
+  assert.deepEqual((await at(path.join(inner, 'src'))).items.map((i) => i.label), ['内层待办']);
+  assert.deepEqual((await at(path.join(outer, 'src'))).items.map((i) => i.label), ['外层待办']);
+});
+
+test('@ 引用最多 8 项，资料和待办各先留 4 个位置，一类不够时让给另一类', async () => {
+  registered = [];
+  const files = { '.cindy/todos.md': Array.from({ length: 10 }, (_, i) => `- [ ] 待办${i}`).join('\n') + '\n' };
+  for (let i = 0; i < 6; i++) files[`.cindy/project-knowledge/doc${i}.md`] = `# 文档${i}\n`;
+  const dir = await project('看板', files);
+  assert.deepEqual((await at(dir)).items.map((i) => i.label), ['文档0', '文档1', '文档2', '文档3', '待办0', '待办1', '待办2', '待办3']);
+  assert.equal((await at(dir, '文档')).items.length, 6);
 });

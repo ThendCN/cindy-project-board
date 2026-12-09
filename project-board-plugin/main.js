@@ -326,6 +326,66 @@ async function extractKnowledge(args) {
   return { sent: true, taskId: receipt.taskId, delivery: receipt.delivery };
 }
 
+// ---------- 输入框 @ 引用：列出当前任务所在项目的资料和未完成待办，选中后插入纯文本 ----------
+// 当前任务的工作目录来自宿主注入的 session_context（声明了 sessionContext）；远程工作区不算本机目录。
+const trimDir = (dir) => (dir.length > 1 ? dir.replace(/[\\/]+$/, '') : dir);
+const within = (dir, root) => dir === root || dir.startsWith(`${root}/`) || dir.startsWith(`${root}\\`);
+
+// 工作目录在项目里（含项目下的 .cindy-worktrees/…）就认这个项目，嵌套时取最近的一层；不在任何项目里就没有候选。
+async function projectForCall(args) {
+  const ctx = args.session_context;
+  if (!ctx || ctx.workdir_is_local === false || typeof ctx.workdir !== 'string' || !ctx.workdir) return null;
+  const dir = trimDir(ctx.workdir);
+  const projects = await listProjects();
+  return projects.filter((p) => within(dir, trimDir(p.id))).sort((a, b) => b.id.length - a.id.length)[0] || null;
+}
+
+// 插入的文字：资料写绝对路径（在 worktree 里也指向项目本身），待办写原文和出处，Agent 能直接读到。
+const REF_LABELS = {
+  'zh-CN': { todo: '待办（{file}）：{text}', doc: '项目资料', todos: '待办', notes: '收集的资料' },
+  'zh-TW': { todo: '待辦（{file}）：{text}', doc: '專案資料', todos: '待辦', notes: '收集的資料' },
+  en: { todo: 'To-do ({file}): {text}', doc: 'Project doc', todos: 'To-do', notes: 'Collected notes' },
+  ja: { todo: 'ToDo（{file}）：{text}', doc: 'プロジェクト資料', todos: 'ToDo', notes: '集めたメモ' },
+  ko: { todo: '할 일({file}): {text}', doc: '프로젝트 자료', todos: '할 일', notes: '모은 자료' },
+  es: { todo: 'Pendiente ({file}): {text}', doc: 'Documento del proyecto', todos: 'Pendiente', notes: 'Notas recopiladas' },
+  fr: { todo: 'Tâche ({file}) : {text}', doc: 'Document du projet', todos: 'Tâche', notes: 'Notes recueillies' },
+  de: { todo: 'To-do ({file}): {text}', doc: 'Projektdokument', todos: 'To-do', notes: 'Gesammelte Notizen' },
+  'pt-BR': { todo: 'Pendência ({file}): {text}', doc: 'Documento do projeto', todos: 'Pendência', notes: 'Notas coletadas' },
+  'pt-PT': { todo: 'Tarefa pendente ({file}): {text}', doc: 'Documento do projeto', todos: 'Tarefa pendente', notes: 'Notas recolhidas' },
+};
+const MAX_REFS = 8; // 宿主每个提供者最多显示 8 项
+const joinPath = (dir, rel) => (/^[A-Za-z]:\\/.test(dir) ? `${trimDir(dir)}\\${rel.replaceAll('/', '\\')}` : `${trimDir(dir)}/${rel}`);
+
+async function completeReferences(args) {
+  const query = String(args.query || '').trim().toLowerCase();
+  const project = await projectForCall(args);
+  if (!project) return [];
+  const L = pickFrom(REF_LABELS, uiLocale);
+  const refs = await node('project/references', { dir: project.id });
+  const has = (...texts) => !query || texts.some((t) => String(t || '').toLowerCase().includes(query));
+  const quote = (p) => `\`${p}\``;
+  const docs = refs.knowledge.filter((k) => has(k.name, k.title)).map((k, i) => ({
+    id: `k${i}`,
+    label: (k.title || k.name).slice(0, 200),
+    description: `${L.doc} · ${k.name}`,
+    insertText: quote(joinPath(project.id, `.cindy/project-knowledge/${k.name}`)),
+  }));
+  if (refs.notes && has(L.notes, 'notes.md')) {
+    docs.push({ id: 'notes', label: L.notes, description: `${L.doc} · notes.md`, insertText: quote(joinPath(project.id, '.cindy/project-knowledge/notes.md')) });
+  }
+  const todoFile = joinPath(project.id, '.cindy/todos.md');
+  const todos = refs.todos.filter((t) => has(t.text, t.group)).map((t) => ({
+    id: `t${t.line}`,
+    label: t.text.slice(0, 200),
+    description: t.group ? `${L.todos} · ${t.group}` : L.todos,
+    insertText: L.todo.replace('{file}', todoFile).replace('{text}', t.text),
+  }));
+  // 两类都留位置：各先放 4 项，哪类不够就让给另一类。
+  const half = MAX_REFS / 2;
+  const docCount = Math.min(docs.length, Math.max(half, MAX_REFS - todos.length));
+  return [...docs.slice(0, docCount), ...todos.slice(0, MAX_REFS - docCount)];
+}
+
 // 页面工具按 MCP 结果交卷：数据放 structuredContent，失败用 isError。
 function sendResult(callId, data) {
   cindy.send({ type: 'tool-result', callId, ok: true, result: { content: [{ type: 'text', text: 'ok' }], structuredContent: data } });
@@ -357,6 +417,10 @@ const PAGE_TOOLS = {
   async board_sidebar_open_task({ callId, args }) {
     await cindy.observe.openTask({ taskId: args.taskId });
     sendResult(callId, { opened: true });
+  },
+  // 输入框 @ 引用：宿主只给 2 秒。
+  async board_complete({ callId, args }) {
+    sendResult(callId, { items: await completeReferences(args) });
   },
   async board_extract_knowledge({ callId, args }) {
     sendResult(callId, await extractKnowledge(args));
