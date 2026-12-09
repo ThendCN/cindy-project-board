@@ -934,7 +934,20 @@ function serialized(fn) {
   };
 }
 
+/** 输入框 @ 引用的候选：资料库文档和未完成的待办。只读文件，不跑 git，保证 2 秒内答完。 */
+async function references({ dir }) {
+  const todos = await readDoc(dir, DOCS.todos);
+  const knowledge = await listKnowledge(dir);
+  const notes = await readDoc(dir, DOCS.notes);
+  return {
+    knowledge: knowledge.map(({ name, title }) => ({ name, title })),
+    notes: Boolean(notes?.content.trim()),
+    todos: todos ? parseTodos(todos.content).filter((t) => !t.done).map(({ line, text, group }) => ({ line, text, group })) : [],
+  };
+}
+
 const METHODS = {
+  'project/references': references,
   'project/snapshot': snapshot,
   'project/summary': summary,
   'project/brief': brief,

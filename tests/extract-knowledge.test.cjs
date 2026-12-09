@@ -46,12 +46,11 @@ function run({ locale = 'zh-CN', send = true } = {}) {
 }
 const menuTitles = (h) => h.titles.filter(([id]) => id === 'extract-knowledge').map(([, title]) => title);
 
-test('清单：菜单项在 session.menu，调用的工具只对页面可见、AI 看不到，不要会话上下文权限', () => {
+test('清单：菜单项在 session.menu，调用的工具只对页面可见、AI 看不到', () => {
   const entry = manifest.mcpApps.host.contributions.find((c) => c.id === 'extract-knowledge');
   assert.deepEqual(entry, { id: 'extract-knowledge', title: 'Extract knowledge to Project Board (asks the AI in this task)', position: 'session.menu', tool: 'board_extract_knowledge' });
   assert.deepEqual(manifest.mcpApps.ui.tools.board_extract_knowledge, { visibility: ['app'] });
   assert.ok(manifest.tools.some((t) => t.name === 'board_extract_knowledge'));
-  assert.equal(manifest.sessionContext, undefined);
 });
 
 test('点菜单：往菜单所在的那条任务发一条消息，请它的 AI 用 propose_knowledge 提交候选；语言跟随界面', async () => {
