@@ -443,8 +443,74 @@ async function panelToggleTodo({ project, line, text, done }) {
   await listProjects();
   const result = await node('project/update-todo', { dir: project, line, text, change: { done: done === true } });
   if (result.ok === false) throw codeError('CHANGED');
-  channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+  boardChanged();
   return { done: done === true };
+}
+
+// ---------- 输入框工具栏「待办」按钮：点开是本项目看板页的紧凑模式（弹出层） ----------
+// 标题按任务发布，带上任务所在项目的未完成待办条数。宿主只给任务 ID，所以按项目的任务列表反查任务属于哪个项目。
+const QUICK_ID = 'composer-quick';
+const QUICK_TITLES = {
+  'zh-CN': { title: '待办', count: '待办 {n}' },
+  'zh-TW': { title: '待辦', count: '待辦 {n}' },
+  en: { title: 'To-dos', count: 'To-dos {n}' },
+  ja: { title: 'ToDo', count: 'ToDo {n}' },
+  ko: { title: '할 일', count: '할 일 {n}' },
+  es: { title: 'Pendientes', count: 'Pendientes {n}' },
+  fr: { title: 'Tâches', count: 'Tâches {n}' },
+  de: { title: 'To-dos', count: 'To-dos {n}' },
+  'pt-BR': { title: 'Pendências', count: 'Pendências {n}' },
+  'pt-PT': { title: 'Tarefas', count: 'Tarefas {n}' },
+};
+let quickSessions = [];
+let quickTimer = null;
+let quickRunning = false;
+let quickDirty = false;
+
+// 宿主告诉插件哪些任务正显示着这个按钮（ping 回执和 ui-consumers 消息里的 {id, sessionId}）。
+function setQuickConsumers(consumers) {
+  if (!Array.isArray(consumers)) return;
+  quickSessions = [...new Set(consumers.filter((c) => c?.id === QUICK_ID && typeof c.sessionId === 'string').map((c) => c.sessionId))];
+  scheduleQuickTitles();
+}
+
+function scheduleQuickTitles() {
+  if (quickRunning) { quickDirty = true; return; }
+  if (quickTimer || !quickSessions.length) return;
+  quickTimer = setTimeout(async () => {
+    quickTimer = null;
+    quickRunning = true;
+    await publishQuickTitles().catch(() => {});
+    quickRunning = false;
+    if (quickDirty) { quickDirty = false; scheduleQuickTitles(); }
+  }, 500);
+}
+
+async function publishQuickTitles() {
+  const sessions = new Set(quickSessions);
+  const counts = new Map();
+  if (typeof cindy.observe?.projectTasks === 'function') {
+    // 逐个项目读：单插件的在途 Node 请求有上限。
+    for (const project of await listProjects()) {
+      if (counts.size === sessions.size) break;
+      const mine = (await tasks({ dir: project.id }).catch(() => [])).filter((t) => sessions.has(t.id));
+      if (!mine.length) continue;
+      const refs = await node('project/references', { dir: project.id }).catch(() => ({ todos: [] }));
+      for (const t of mine) counts.set(t.id, refs.todos.length);
+    }
+  }
+  const T = pickFrom(QUICK_TITLES, uiLocale);
+  for (const sessionId of sessions) {
+    const n = counts.get(sessionId) || 0;
+    const title = n > 0 ? T.count.replace('{n}', n) : T.title;
+    cindy.ui?.updateContribution?.(QUICK_ID, () => ({ title }), { sessionId })?.catch(() => {});
+  }
+}
+
+// 看板内容变了：通知完整看板刷新，工具栏按钮上的待办数也重算。
+function boardChanged() {
+  channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+  scheduleQuickTitles();
 }
 
 // 页面工具按 MCP 结果交卷：数据放 structuredContent，失败用 isError。
@@ -516,8 +582,9 @@ async function startSection() {
   const app = await cindy.request({ kind: 'app-context' }).catch(() => null);
   titleLabels = pickTitleLabels(app?.context?.locale);
   uiLocale = app?.context?.locale || 'en';
-  await cindy.ping?.(); // 取回已有的入口需求（侧栏已显示时不会再发 ui-consumers）
+  const pong = await cindy.ping?.(); // 取回已有的入口需求（侧栏已显示时不会再发 ui-consumers）
   publishEntryTitles();
+  setQuickConsumers(pong?.nativeUiConsumers);
   scheduleSection();
 }
 
@@ -534,7 +601,7 @@ async function write(method, project, params) {
   await listProjects();
   const result = await node(method, { dir: project, ...params });
   if (result.ok === false) throw codeError('ITEM_NOT_FOUND');
-  channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+  boardChanged();
   return result;
 }
 
@@ -593,11 +660,13 @@ cindy.onHostMessage((msg) => {
     titleLabels = pickTitleLabels(msg.context.locale);
     uiLocale = msg.context.locale;
     publishEntryTitles();
+    scheduleQuickTitles();
     return publishTitle();
   }
   if (msg?.type === 'ui-consumers') {
     publishTitle();
     publishEntryTitles();
+    setQuickConsumers(msg.consumers);
     return scheduleSection();
   }
   if (msg?.type !== 'event' || msg.name?.startsWith('did-thinking-')) return;
@@ -612,6 +681,7 @@ cindy.onHostMessage((msg) => {
     }
     return;
   }
+  if (msg.name === 'did-turn-end') scheduleQuickTitles(); // AI 可能直接改了 todos.md
   scheduleSection(); // 切换任务不用刷新看板，但看过「刚完成」的任务后侧栏分区要变
   if (msg.name === 'did-session-switched') return;
   channel.postMessage({ type: 'event', name: msg.name, dropped: msg.dropped || 0 });

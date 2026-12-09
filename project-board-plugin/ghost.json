@@ -213,6 +213,7 @@
         { "id": "sidebar-tasks", "title": "Tasks", "position": "sidebar.section", "view": "sidebar" },
         { "id": "reference", "title": "Project Board", "position": "composer.completion", "tool": "board_complete", "trigger": "@" },
         { "id": "panel-header", "title": "This Project", "position": "session.header", "view": "panel" },
+        { "id": "composer-quick", "title": "To-dos", "position": "composer.toolbar", "view": "panel", "presentation": "popover", "arguments": { "mode": "compact" } },
         { "id": "extract-knowledge", "title": "Extract knowledge to Project Board (asks the AI in this task)", "position": "session.menu", "tool": "board_extract_knowledge" }
       ],
       "capabilities": ["draft"],
