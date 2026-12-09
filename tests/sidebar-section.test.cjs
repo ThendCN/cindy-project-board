@@ -37,7 +37,7 @@ function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays
       hasConsumers: (id) => id === 'sidebar-tasks' && host.consumers,
       updateContribution: async (id, build) => {
         if (!host.consumers) return { ok: true, observed: false };
-        titles.push(build().title);
+        if (id === 'sidebar-tasks') titles.push(build().title); // 只看分区标题；菜单项标题在 extract-knowledge.test.cjs 里测
         return { ok: true, observed: true };
       },
     },

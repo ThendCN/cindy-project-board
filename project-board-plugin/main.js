@@ -273,6 +273,59 @@ function scheduleSection() {
   }, 1000);
 }
 
+// ---------- 任务右键「提取知识到项目看板」：往那条任务里发一条消息，请它的 AI 用 propose_knowledge 提交候选 ----------
+// 插件不读任务的对话内容，也不自己判断项目；由那条任务的 AI 按自己的工作目录在 list_projects 里找项目。
+let uiLocale = 'en';
+function pickFrom(table, locale) {
+  const value = String(locale || '');
+  if (table[value]) return table[value];
+  if (/^zh-(Hant|TW|HK|MO)/.test(value)) return table['zh-TW'];
+  const base = value.split('-')[0];
+  const key = Object.keys(table).find((k) => k.split('-')[0] === base);
+  return table[key] || table.en;
+}
+
+// 菜单项标题不能写进 locales，按界面语言发布；菜单没打开时宿主不会执行。
+const EXTRACT_TITLES = {
+  'zh-CN': '提取知识到项目看板（会在这条任务里让 AI 整理）',
+  'zh-TW': '提取知識到專案看板（會在這個任務裡讓 AI 整理）',
+  en: 'Extract knowledge to Project Board (asks the AI in this task)',
+  ja: 'ナレッジをプロジェクトボードに抽出（このタスクの AI が整理します）',
+  ko: '프로젝트 보드로 지식 추출(이 작업의 AI가 정리)',
+  es: 'Extraer conocimiento a Project Board (lo hace la IA de esta sesión)',
+  fr: 'Extraire les connaissances vers Project Board (par l\'IA de cette session)',
+  de: 'Wissen in Project Board übernehmen (die KI dieser Sitzung fasst es zusammen)',
+  'pt-BR': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)',
+  'pt-PT': 'Extrair conhecimento para o Project Board (feito pela IA desta sessão)',
+};
+
+const EXTRACT_PROMPTS = {
+  'zh-CN': '请回顾这条任务里的对话和你做过的改动，找出值得长期保留的项目知识，每条调用项目看板插件（ghost_id: project-board）的 propose_knowledge 工具提交为候选，project 传 list_projects 返回的、包含你当前工作目录的那个项目（找不到就不提交，直接告诉我）。只提交三类：跨需求稳定的业务术语（term）、跨需求有效的架构或系统知识（architecture）、已被代码或测试证实的旧知识修正（correction）。先对照项目 .cindy/project-knowledge/ 里已有的内容，每条都要核对当前的代码、配置或测试，并在 evidence 写明依据；不要写一次性的实现细节、推测、密钥或个人信息。最多 5 条，没有值得保留的就不提交，直接告诉我。不要直接改 .cindy/project-knowledge/，候选由我在项目看板里确认后才写入。',
+  'zh-TW': '請回顧這個任務裡的對話和你做過的變更，找出值得長期保留的專案知識，每條呼叫專案看板外掛（ghost_id: project-board）的 propose_knowledge 工具提交為候選，project 傳 list_projects 回傳的、包含你目前工作目錄的那個專案（找不到就不提交，直接告訴我）。只提交三類：跨需求穩定的業務術語（term）、跨需求有效的架構或系統知識（architecture）、已被程式碼或測試證實的舊知識修正（correction）。先對照專案 .cindy/project-knowledge/ 裡已有的內容，每條都要核對目前的程式碼、設定或測試，並在 evidence 寫明依據；不要寫一次性的實作細節、推測、金鑰或個人資訊。最多 5 條，沒有值得保留的就不提交，直接告訴我。不要直接改 .cindy/project-knowledge/，候選由我在專案看板裡確認後才寫入。',
+  en: 'Look back over the conversation in this task and the changes you made, and find project knowledge worth keeping. Submit each piece as a candidate with the propose_knowledge tool of the Project Board plugin (ghost_id: project-board), passing the project from list_projects that contains your current working directory (if there is none, submit nothing and tell me) as project. Submit only three kinds: stable business terms (term), lasting architecture or system knowledge (architecture), and fixes to existing knowledge that code or tests prove is out of date (correction). First compare with what is already in the project\'s .cindy/project-knowledge/, check each piece against the current code, config or tests, and state the proof in evidence; leave out one-off implementation details, guesses, secrets and personal data. Submit at most 5. If nothing is worth keeping, submit nothing and tell me. Do not edit .cindy/project-knowledge/ directly; candidates are written only after I accept them on the Project Board.',
+  ja: 'このタスクでの会話と行った変更を振り返り、長く残す価値のあるプロジェクトのナレッジを見つけてください。1 件ごとにプロジェクトボードプラグイン（ghost_id: project-board）の propose_knowledge ツールで候補として提出し、project には list_projects が返すプロジェクトのうち、現在の作業ディレクトリを含むもの（見つからなければ提出せずにそう伝えてください） を渡してください。提出するのは次の 3 種類だけです：要件をまたいで安定した業務用語（term）、要件をまたいで有効なアーキテクチャやシステムの知識（architecture）、コードやテストで確認できた既存ナレッジの修正（correction）。まずプロジェクトの .cindy/project-knowledge/ の既存の内容と照らし合わせ、それぞれ現在のコード、設定、テストと照合して根拠を evidence に書いてください。一度きりの実装の詳細、推測、シークレット、個人情報は含めないでください。最大 5 件とし、残す価値のあるものがなければ提出せずにそう伝えてください。.cindy/project-knowledge/ を直接変更しないでください。候補はプロジェクトボードで私が確認してから保存されます。',
+  ko: '이 작업의 대화와 직접 한 변경을 돌아보고 오래 남길 만한 프로젝트 지식을 찾아 주세요. 항목마다 프로젝트 보드 플러그인(ghost_id: project-board)의 propose_knowledge 도구로 후보를 제출하고, project에는 list_projects가 반환한 프로젝트 중 현재 작업 디렉터리를 포함하는 프로젝트(없으면 제출하지 말고 알려 주세요)을 전달하세요. 다음 세 종류만 제출하세요: 요구 사항을 넘어 안정적인 업무 용어(term), 요구 사항을 넘어 유효한 아키텍처나 시스템 지식(architecture), 코드나 테스트로 확인된 기존 지식의 수정(correction). 먼저 프로젝트의 .cindy/project-knowledge/에 있는 기존 내용과 비교하고, 각 항목을 현재 코드, 설정, 테스트와 대조해 근거를 evidence에 적으세요. 일회성 구현 세부 사항, 추측, 비밀 키, 개인 정보는 쓰지 마세요. 최대 5개까지이며, 남길 만한 것이 없으면 제출하지 말고 그렇게 알려 주세요. .cindy/project-knowledge/를 직접 수정하지 마세요. 후보는 제가 프로젝트 보드에서 확인한 뒤에 저장됩니다.',
+  es: 'Repasa la conversación de esta sesión y los cambios que hiciste, y busca el conocimiento del proyecto que valga la pena conservar. Envía cada elemento como candidato con la herramienta propose_knowledge del plugin Project Board (ghost_id: project-board), pasando el proyecto de list_projects que contiene tu directorio de trabajo actual (si no hay ninguno, no envíes nada y dímelo) como project. Envía solo tres tipos: términos de negocio estables (term), conocimiento de arquitectura o del sistema duradero (architecture) y correcciones de conocimiento existente que el código o las pruebas demuestran desactualizado (correction). Primero compáralo con lo que ya hay en .cindy/project-knowledge/ del proyecto, comprueba cada uno con el código, la configuración o las pruebas actuales e indica la prueba en evidence; omite detalles de implementación puntuales, suposiciones, secretos y datos personales. Envía 5 como máximo. Si nada merece conservarse, no envíes nada y dímelo. No edites .cindy/project-knowledge/ directamente; los candidatos se escriben solo cuando los acepto en Project Board.',
+  fr: 'Passez en revue la conversation de cette session et les modifications que vous avez faites, et repérez les connaissances du projet à conserver. Soumettez chacune comme candidat avec l\'outil propose_knowledge du plugin Project Board (ghost_id: project-board), en passant le projet renvoyé par list_projects qui contient votre répertoire de travail actuel (s\'il n\'y en a aucun, ne soumettez rien et dites-le-moi) comme project. Ne soumettez que trois types : termes métier stables (term), connaissances durables d\'architecture ou de système (architecture) et corrections de connaissances existantes dont le code ou les tests prouvent qu\'elles sont obsolètes (correction). Comparez d\'abord avec ce qui existe déjà dans .cindy/project-knowledge/ du projet, vérifiez chacune avec le code, la configuration ou les tests actuels et indiquez la preuve dans evidence ; laissez de côté les détails d\'implémentation ponctuels, les suppositions, les secrets et les données personnelles. Soumettez-en 5 au maximum. Si rien ne mérite d\'être conservé, ne soumettez rien et dites-le-moi. Ne modifiez pas directement .cindy/project-knowledge/ : les candidats ne sont écrits qu\'après ma validation dans Project Board.',
+  de: 'Sieh dir das Gespräch in dieser Sitzung und deine Änderungen an und finde Projektwissen, das sich zu behalten lohnt. Reiche jeden Punkt als Vorschlag mit dem Tool propose_knowledge des Plugins Project Board (ghost_id: project-board) ein und übergib das Projekt aus list_projects, das dein aktuelles Arbeitsverzeichnis enthält (wenn es keines gibt, reiche nichts ein und sag mir das) als project. Reiche nur drei Arten ein: stabile Fachbegriffe (term), dauerhaftes Architektur- oder Systemwissen (architecture) und Korrekturen an bestehendem Wissen, das laut Code oder Tests veraltet ist (correction). Vergleiche zuerst mit dem Inhalt von .cindy/project-knowledge/ im Projekt, prüfe jeden Punkt am aktuellen Code, an der Konfiguration oder an Tests und nenne den Beleg in evidence; lass einmalige Implementierungsdetails, Vermutungen, Geheimnisse und persönliche Daten weg. Reiche höchstens 5 ein. Wenn sich nichts zu behalten lohnt, reiche nichts ein und sag mir das. Ändere .cindy/project-knowledge/ nicht direkt; Vorschläge werden erst geschrieben, wenn ich sie in Project Board übernehme.',
+  'pt-BR': 'Revise a conversa desta sessão e as alterações que você fez, e encontre o conhecimento do projeto que vale a pena manter. Envie cada item como candidato com a ferramenta propose_knowledge do plugin Project Board (ghost_id: project-board), passando o projeto de list_projects que contém seu diretório de trabalho atual (se não houver, não envie nada e me avise) como project. Envie apenas três tipos: termos de negócio estáveis (term), conhecimento duradouro de arquitetura ou de sistema (architecture) e correções de conhecimento existente que o código ou os testes provam estar desatualizado (correction). Primeiro compare com o que já existe em .cindy/project-knowledge/ do projeto, confira cada um com o código, a configuração ou os testes atuais e indique a prova em evidence; deixe de fora detalhes pontuais de implementação, suposições, segredos e dados pessoais. Envie no máximo 5. Se nada valer a pena manter, não envie nada e me avise. Não edite .cindy/project-knowledge/ diretamente; os candidatos só são gravados depois que eu os aceitar no Project Board.',
+  'pt-PT': 'Reveja a conversa desta sessão e as alterações que fez, e encontre o conhecimento do projeto que vale a pena manter. Submeta cada item como candidato com a ferramenta propose_knowledge do plugin Project Board (ghost_id: project-board), indicando o projeto de list_projects que contém o seu diretório de trabalho atual (se não houver, não submeta nada e diga-me) como project. Submeta apenas três tipos: termos de negócio estáveis (term), conhecimento duradouro de arquitetura ou de sistema (architecture) e correções de conhecimento existente que o código ou os testes provam estar desatualizado (correction). Primeiro compare com o que já existe em .cindy/project-knowledge/ do projeto, confirme cada um com o código, a configuração ou os testes atuais e indique a prova em evidence; deixe de fora detalhes pontuais de implementação, suposições, segredos e dados pessoais. Submeta no máximo 5. Se nada valer a pena manter, não submeta nada e diga-me. Não edite .cindy/project-knowledge/ diretamente; os candidatos só são escritos depois de eu os aceitar no Project Board.',
+};
+
+function publishEntryTitles() {
+  const title = pickFrom(EXTRACT_TITLES, uiLocale);
+  cindy.ui?.updateContribution?.('extract-knowledge', () => ({ title }))?.catch(() => {});
+}
+
+async function extractKnowledge(args) {
+  const sessionId = args.cindy_ui?.sessionId; // 宿主填的、菜单所在的那条任务
+  if (typeof sessionId !== 'string' || !sessionId) throw codeError('NO_TASK');
+  if (typeof cindy.targets?.send !== 'function') throw codeError('HOST_TOO_OLD');
+  const text = pickFrom(EXTRACT_PROMPTS, uiLocale);
+  const receipt = await cindy.targets.send({ target: { kind: 'task', id: sessionId }, requestKey: `extract-${sessionId}-${Date.now()}`, text });
+  return { sent: true, taskId: receipt.taskId, delivery: receipt.delivery };
+}
+
 // 页面工具按 MCP 结果交卷：数据放 structuredContent，失败用 isError。
 function sendResult(callId, data) {
   cindy.send({ type: 'tool-result', callId, ok: true, result: { content: [{ type: 'text', text: 'ok' }], structuredContent: data } });
@@ -305,6 +358,9 @@ const PAGE_TOOLS = {
     await cindy.observe.openTask({ taskId: args.taskId });
     sendResult(callId, { opened: true });
   },
+  async board_extract_knowledge({ callId, args }) {
+    sendResult(callId, await extractKnowledge(args));
+  },
 };
 
 async function runPageTool({ callId, tool, args }) {
@@ -319,7 +375,9 @@ async function runPageTool({ callId, tool, args }) {
 async function startSection() {
   const app = await cindy.request({ kind: 'app-context' }).catch(() => null);
   titleLabels = pickTitleLabels(app?.context?.locale);
+  uiLocale = app?.context?.locale || 'en';
   await cindy.ping?.(); // 取回已有的入口需求（侧栏已显示时不会再发 ui-consumers）
+  publishEntryTitles();
   scheduleSection();
 }
 
@@ -393,10 +451,13 @@ cindy.onHostMessage((msg) => {
   if (msg?.type === 'tool-call') return runTool(msg);
   if (msg?.type === 'host-context-changed' && msg.context?.locale) {
     titleLabels = pickTitleLabels(msg.context.locale);
+    uiLocale = msg.context.locale;
+    publishEntryTitles();
     return publishTitle();
   }
   if (msg?.type === 'ui-consumers') {
     publishTitle();
+    publishEntryTitles();
     return scheduleSection();
   }
   if (msg?.type !== 'event' || msg.name?.startsWith('did-thinking-')) return;

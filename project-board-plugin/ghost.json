@@ -5,8 +5,8 @@
   "name": "Project Board",
   "description": "Tasks by status, intro, to-dos, docs and Git status per project, plus an all-projects overview; docs live in .cindy and git. Once you confirm, it can share a local port via a Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to that local service.",
   "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
-  "version": "0.11.9",
-  "releaseNotes": "Reading and writing project files now refuses symbolic links that point outside the project, and previews and uploads check this again on every request. Before public sharing starts, the board names the provider, the exact local service being exposed and the risks, and asks you to confirm. Public sharing offers Cloudflare quick tunnels and Tailscale Funnel; Tailscale only ever removes settings Project Board created. Stopping a share now fully closes it and ends every visitor connection, and malformed requests get an error instead of stopping other shares.",
+  "version": "0.11.10",
+  "releaseNotes": "Right-click a task and choose Extract knowledge to Project Board: it asks that task's AI to propose lasting project knowledge, which you then accept or reject on the board.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "locales": {
@@ -120,6 +120,15 @@
         "required": ["taskId"],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "board_extract_knowledge",
+      "description": "Called by the task menu item Extract knowledge to Project Board only. Sends one message into that task asking its AI to review the conversation and propose lasting knowledge with propose_knowledge.",
+      "parameters": {
+        "type": "object",
+        "properties": { "cindy_ui": { "type": "object", "description": "Filled in by Cindy with the task the menu was opened on." } },
+        "additionalProperties": false
+      }
     }
   ],
   "mcpApps": {
@@ -128,12 +137,16 @@
       "tools": {
         "board_sidebar_snapshot": { "visibility": ["app"] },
         "board_sidebar_wait": { "visibility": ["app"] },
-        "board_sidebar_open_task": { "visibility": ["app"] }
+        "board_sidebar_open_task": { "visibility": ["app"] },
+        "board_extract_knowledge": { "visibility": ["app"] }
       }
     },
     "host": {
       "views": [{ "id": "sidebar", "title": "Tasks", "resourceUri": "ui://project-board/sidebar", "scope": "global" }],
-      "contributions": [{ "id": "sidebar-tasks", "title": "Tasks", "position": "sidebar.section", "view": "sidebar" }],
+      "contributions": [
+        { "id": "sidebar-tasks", "title": "Tasks", "position": "sidebar.section", "view": "sidebar" },
+        { "id": "extract-knowledge", "title": "Extract knowledge to Project Board (asks the AI in this task)", "position": "session.menu", "tool": "board_extract_knowledge" }
+      ],
       "settings": [
         {
           "id": "style",

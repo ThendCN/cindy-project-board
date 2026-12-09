@@ -248,9 +248,9 @@ test('allocate_port 给项目分配端口并交回全部端口；重复申请交
 });
 
 test('ghost.json 声明的工具都有实现，手册目录存在', async () => {
-  // 侧栏分区页面专用的工具只对页面可见，AI 看不到；它们在 sidebar-section.test.cjs 里测。
+  // 侧栏分区页面和任务菜单专用的工具只对页面可见，AI 看不到；它们在 sidebar-section.test.cjs、extract-knowledge.test.cjs 里测。
   const pageOnly = Object.keys(manifest.mcpApps.ui.tools).filter((name) => manifest.mcpApps.ui.tools[name].visibility.join() === 'app');
-  assert.deepEqual(pageOnly.sort(), ['board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
+  assert.deepEqual(pageOnly.sort(), ['board_extract_knowledge', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
   const modelTools = manifest.tools.filter((t) => !pageOnly.includes(t.name));
   assert.deepEqual(modelTools.map((t) => t.name).sort(), ['add_note', 'add_todo', 'allocate_port', 'list_projects', 'propose_knowledge', 'remove_item']);
   for (const t of modelTools) {
