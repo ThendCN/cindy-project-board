@@ -5,8 +5,8 @@
   "name": "Project Board",
   "description": "Tasks by status, intro, to-dos, docs and Git status per project, plus an all-projects overview; docs live in .cindy and git. Once you confirm, it can share a local port via a Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to that local service.",
   "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
-  "version": "0.11.11",
-  "releaseNotes": "Type @ in the chat box to insert a reference to the current project's docs or open to-dos. Project Board reads the task's working folder only to find which registered project it belongs to.",
+  "version": "0.11.12",
+  "releaseNotes": "New This Project page beside the chat, opened from the button at the top of a task. It shows the task's project, branch and a worktree mark, its running tasks and tasks waiting for you, and the next to-dos. You can tick to-dos done, send a to-do or doc reference to the chat box, jot down a to-do or note for the project or the Inbox, and reserve a port. The page asks to add text to the chat box (draft) and does nothing else with your draft.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "locales": {
@@ -122,6 +122,50 @@
       }
     },
     {
+      "name": "board_panel_snapshot",
+      "description": "Called by the This Project page only. Reads the current task's project: open to-dos, docs, notes, reserved ports, its running tasks and the current branch; changes nothing.",
+      "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "name": "board_panel_toggle_todo",
+      "description": "Called by the This Project page only. Marks one to-do in the project's .cindy/todos.md done when the user ticks it; changes nothing if the line no longer matches.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": { "type": "string" },
+          "line": { "type": "integer" },
+          "text": { "type": "string" },
+          "done": { "type": "boolean" }
+        },
+        "required": ["project", "line", "text", "done"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "board_panel_allocate_port",
+      "description": "Called by the This Project page only. Reserves a local port for the project when the user asks, same as allocate_port.",
+      "parameters": {
+        "type": "object",
+        "properties": { "project": { "type": "string" }, "name": { "type": "string" } },
+        "required": ["project", "name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "board_capture",
+      "description": "Called by the This Project page only. Saves what the user typed as a to-do or a note in the project or the Inbox, same as add_todo or add_note.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kind": { "type": "string", "enum": ["todo", "note"] },
+          "project": { "type": "string" },
+          "text": { "type": "string" }
+        },
+        "required": ["kind", "project", "text"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "board_complete",
       "description": "Called by the chat box @ completion only. Lists the current project's docs and open to-dos that match the query; changes nothing.",
       "approval": "auto",
@@ -144,22 +188,34 @@
   ],
   "mcpApps": {
     "ui": {
-      "resources": [{ "uri": "ui://project-board/sidebar", "file": "ui/sidebar.html" }],
+      "resources": [
+        { "uri": "ui://project-board/sidebar", "file": "ui/sidebar.html" },
+        { "uri": "ui://project-board/panel", "file": "ui/panel.html" }
+      ],
       "tools": {
         "board_sidebar_snapshot": { "visibility": ["app"] },
         "board_sidebar_wait": { "visibility": ["app"] },
         "board_sidebar_open_task": { "visibility": ["app"] },
+        "board_panel_snapshot": { "visibility": ["app"] },
+        "board_panel_toggle_todo": { "visibility": ["app"] },
+        "board_panel_allocate_port": { "visibility": ["app"] },
+        "board_capture": { "visibility": ["app"] },
         "board_complete": { "visibility": ["app"] },
         "board_extract_knowledge": { "visibility": ["app"] }
       }
     },
     "host": {
-      "views": [{ "id": "sidebar", "title": "Tasks", "resourceUri": "ui://project-board/sidebar", "scope": "global" }],
+      "views": [
+        { "id": "sidebar", "title": "Tasks", "resourceUri": "ui://project-board/sidebar", "scope": "global" },
+        { "id": "panel", "title": "This Project", "resourceUri": "ui://project-board/panel", "scope": "task" }
+      ],
       "contributions": [
         { "id": "sidebar-tasks", "title": "Tasks", "position": "sidebar.section", "view": "sidebar" },
         { "id": "reference", "title": "Project Board", "position": "composer.completion", "tool": "board_complete", "trigger": "@" },
+        { "id": "panel-header", "title": "This Project", "position": "session.header", "view": "panel" },
         { "id": "extract-knowledge", "title": "Extract knowledge to Project Board (asks the AI in this task)", "position": "session.menu", "tool": "board_extract_knowledge" }
       ],
+      "capabilities": ["draft"],
       "settings": [
         {
           "id": "style",

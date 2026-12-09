@@ -315,6 +315,8 @@ const EXTRACT_PROMPTS = {
 function publishEntryTitles() {
   const title = pickFrom(EXTRACT_TITLES, uiLocale);
   cindy.ui?.updateContribution?.('extract-knowledge', () => ({ title }))?.catch(() => {});
+  const panelTitle = pickFrom(PANEL_TITLES, uiLocale);
+  cindy.ui?.updateContribution?.('panel-header', () => ({ title: panelTitle }))?.catch(() => {});
 }
 
 async function extractKnowledge(args) {
@@ -331,13 +333,20 @@ async function extractKnowledge(args) {
 const trimDir = (dir) => (dir.length > 1 ? dir.replace(/[\\/]+$/, '') : dir);
 const within = (dir, root) => dir === root || dir.startsWith(`${root}/`) || dir.startsWith(`${root}\\`);
 
-// 工作目录在项目里（含项目下的 .cindy-worktrees/…）就认这个项目，嵌套时取最近的一层；不在任何项目里就没有候选。
-async function projectForCall(args) {
+const INBOX_NAME = /^(收集箱|inbox)$/i;
+const baseName = (dir) => dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+const isInbox = (p) => INBOX_NAME.test(String(p.label || '').trim()) || INBOX_NAME.test(baseName(p.id));
+
+// 工作目录在项目里（含项目下的 .cindy-worktrees/…）就认这个项目，嵌套时取最近的一层；不在任何项目里时 project 为 null。
+// 收集箱是名为「收集箱」或 Inbox 的已登记项目，本项目看板页「记一条」可以记到那里。
+async function locate(args) {
   const ctx = args.session_context;
-  if (!ctx || ctx.workdir_is_local === false || typeof ctx.workdir !== 'string' || !ctx.workdir) return null;
-  const dir = trimDir(ctx.workdir);
+  const dir = ctx && ctx.workdir_is_local !== false && typeof ctx.workdir === 'string' && ctx.workdir ? trimDir(ctx.workdir) : null;
   const projects = await listProjects();
-  return projects.filter((p) => within(dir, trimDir(p.id))).sort((a, b) => b.id.length - a.id.length)[0] || null;
+  const project = dir ? projects.filter((p) => within(dir, trimDir(p.id))).sort((a, b) => b.id.length - a.id.length)[0] : null;
+  const inbox = projects.find(isInbox);
+  const pick = (p) => (p ? { id: p.id, label: p.label } : null);
+  return { project: pick(project), inbox: pick(inbox), workdir: dir };
 }
 
 // 插入的文字：资料写绝对路径（在 worktree 里也指向项目本身），待办写原文和出处，Agent 能直接读到。
@@ -358,7 +367,7 @@ const joinPath = (dir, rel) => (/^[A-Za-z]:\\/.test(dir) ? `${trimDir(dir)}\\${r
 
 async function completeReferences(args) {
   const query = String(args.query || '').trim().toLowerCase();
-  const project = await projectForCall(args);
+  const { project } = await locate(args);
   if (!project) return [];
   const L = pickFrom(REF_LABELS, uiLocale);
   const refs = await node('project/references', { dir: project.id });
@@ -384,6 +393,58 @@ async function completeReferences(args) {
   const half = MAX_REFS / 2;
   const docCount = Math.min(docs.length, Math.max(half, MAX_REFS - todos.length));
   return [...docs.slice(0, docCount), ...todos.slice(0, MAX_REFS - docCount)];
+}
+
+// ---------- 聊天旁的「本项目看板」页：一次读齐本项目的待办、资料、端口、任务和当前分支 ----------
+const PANEL_TASKS = 10;
+const PANEL_TITLES = {
+  'zh-CN': '本项目看板', 'zh-TW': '本專案看板', en: 'This Project', ja: 'このプロジェクト', ko: '이 프로젝트',
+  es: 'Este proyecto', fr: 'Ce projet', de: 'Dieses Projekt', 'pt-BR': 'Este projeto', 'pt-PT': 'Este projeto',
+};
+
+async function panelSnapshot(args) {
+  const { project, inbox, workdir } = await locate(args);
+  if (!project) return { project: null, inbox, worktree: false, branch: null };
+  const dir = project.id;
+  // 逐个请求：单插件的在途 Node 请求有上限。
+  const board = await node('project/panel', { dir });
+  const { branch } = await node('project/branch', { dir, workdir });
+  const ports = await tunnelList().then((state) => state.ports[dir] || []).catch(() => []);
+  let taskList = [];
+  let tasksError = null;
+  try {
+    taskList = (await tasks({ dir }))
+      .filter((t) => !t.archived && t.status !== 'idle')
+      .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+      .slice(0, PANEL_TASKS)
+      .map(({ id, title, status, lastActivityAt }) => ({ id, title, status, lastActivityAt }));
+  } catch (err) {
+    tasksError = err.code || (/^[A-Z_]+$/.test(err.message) ? err.message : 'FAILED');
+  }
+  const L = pickFrom(REF_LABELS, uiLocale);
+  const todoFile = joinPath(dir, '.cindy/todos.md');
+  return {
+    project,
+    inbox,
+    worktree: workdir !== trimDir(dir),
+    branch,
+    ...board,
+    // 「发到输入框」写进去的文字，和 @ 引用一样：待办带出处，资料写绝对路径。
+    todos: board.todos.map((t) => ({ ...t, insertText: L.todo.replace('{file}', todoFile).replace('{text}', t.text) })),
+    knowledge: board.knowledge.map((k) => ({ ...k, insertText: `\`${joinPath(dir, `.cindy/project-knowledge/${k.name}`)}\`` })),
+    ports: ports.map(({ name, port }) => ({ name, port })),
+    tasks: taskList,
+    tasksError,
+  };
+}
+
+// 勾选完成：行号和原文都对得上才改，对不上（刚被别处改过）报 CHANGED，页面重读。
+async function panelToggleTodo({ project, line, text, done }) {
+  await listProjects();
+  const result = await node('project/update-todo', { dir: project, line, text, change: { done: done === true } });
+  if (result.ok === false) throw codeError('CHANGED');
+  channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+  return { done: done === true };
 }
 
 // 页面工具按 MCP 结果交卷：数据放 structuredContent，失败用 isError。
@@ -417,6 +478,21 @@ const PAGE_TOOLS = {
   async board_sidebar_open_task({ callId, args }) {
     await cindy.observe.openTask({ taskId: args.taskId });
     sendResult(callId, { opened: true });
+  },
+  async board_panel_snapshot({ callId, args }) {
+    sendResult(callId, await panelSnapshot(args));
+  },
+  async board_panel_toggle_todo({ callId, args }) {
+    sendResult(callId, await panelToggleTodo(args));
+  },
+  async board_panel_allocate_port({ callId, args }) {
+    sendResult(callId, await TOOLS.allocate_port({ project: args.project, name: args.name }));
+  },
+  // 本项目看板页「记一条」：写进本项目或收集箱，复用 add_todo / add_note。
+  async board_capture({ callId, args }) {
+    const tool = args.kind === 'todo' ? 'add_todo' : args.kind === 'note' ? 'add_note' : null;
+    if (!tool) throw codeError('INVALID_KIND');
+    sendResult(callId, await TOOLS[tool]({ project: args.project, text: args.text }));
   },
   // 输入框 @ 引用：宿主只给 2 秒。
   async board_complete({ callId, args }) {
