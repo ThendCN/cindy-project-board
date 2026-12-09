@@ -8,12 +8,13 @@ const PLUGIN = path.join(__dirname, '../project-board-plugin');
 const source = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays = [], observe = true }) {
+function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays = [], observe = true, companions }) {
   let hostMessage;
   const results = new Map(); // callId → 页面工具的交卷
   const titles = [];
   const opened = [];
   const stats = { calls: 0, running: 0, maxRunning: 0 };
+  const lists = { companions: 0, watched: 0 }; // 伙伴接口被调用的次数
   const host = { consumers };
   const cindy = {
     onHostMessage: (fn) => { hostMessage = fn; },
@@ -32,6 +33,13 @@ function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays
         return { tasks: result };
       },
       openTask: async ({ taskId }) => { opened.push(taskId); return { ok: true }; },
+    } : undefined,
+    companions: companions ? {
+      list: async () => { lists.companions += 1; if (companions instanceof Error) throw companions; return { companions, observedAt: 1 }; },
+      open: async ({ companionId }) => { opened.push(`companion:${companionId}`); return { opened: true }; },
+      watch: async () => { lists.watched += 1; return { subscriptionId: 'w1' }; },
+      reply: async () => { throw new Error('reply must not be read'); },
+      history: async () => { throw new Error('history must not be read'); },
     } : undefined,
     ui: {
       hasConsumers: (id) => id === 'sidebar-tasks' && host.consumers,
@@ -61,7 +69,7 @@ function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays
     if (!res) return { pending: true, callId, done: () => results.get(callId)?.result.structuredContent };
     return res.result.isError ? { error: res.result.content[0].text } : res.result.structuredContent;
   }
-  return { titles, opened, stats, host, call, results, kv, event: (name) => hostMessage({ type: 'event', name }), message: (msg) => hostMessage(msg) };
+  return { titles, opened, stats, lists, host, call, results, kv, event: (name) => hostMessage({ type: 'event', name }), message: (msg) => hostMessage(msg) };
 }
 
 const task = (id, status, lastActivityAt = 1, archived = false) => ({ id, title: `T-${id}`, status, lastActivityAt, archived });
@@ -197,4 +205,45 @@ test('宿主拒绝查看任务时，快照带错误码，等用户重试', async
 test('旧的侧栏状态条代码和声明已清除', () => {
   assert.doesNotMatch(source, /sidebar-widget|sidebarWidget/);
   assert.doesNotMatch(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8'), /sidebarWidget/);
+});
+
+const companion = (id, status, lastActivityAt = 1) => ({ id, name: `伙伴-${id}`, status, activity: { lastActivityAt }, lastReplyAt: null, interactions: [] });
+
+test('伙伴也进快照：未读算刚完成，离线和空闲不列；只用名字和状态', async () => {
+  const h = run({
+    projects: { a: [task('a1', 'running', 5)] },
+    companions: [companion('c1', 'awaiting', 9), companion('c2', 'unread', 2), companion('c3', 'idle', 8), companion('c4', 'offline', 7), companion('c5', 'error', 6)],
+  });
+  const snap = await h.call('board_sidebar_snapshot');
+  assert.deepEqual(snap.tasks.map((t) => [t.kind || 'task', t.id, t.status]), [['companion', 'c1', 'awaiting'], ['companion', 'c5', 'error'], ['task', 'a1', 'running'], ['companion', 'c2', 'done']]);
+  assert.deepEqual(snap.counts, { awaiting: 1, error: 1, running: 1, done: 1 });
+  assert.deepEqual(snap.tasks[0], { kind: 'companion', id: 'c1', title: '伙伴-c1', status: 'awaiting', project: { id: '@companions', label: '' }, lastActivityAt: 9 });
+  assert.equal(h.lists.watched, 1);
+});
+
+test('点伙伴打开伙伴对话，点任务照旧打开任务', async () => {
+  const h = run({ projects: { a: [] }, companions: [] });
+  await h.call('board_sidebar_open_task', { taskId: 'c1', kind: 'companion' });
+  await h.call('board_sidebar_open_task', { taskId: 't1' });
+  assert.deepEqual(h.opened, ['companion:c1', 't1']);
+});
+
+test('伙伴读不到或没有伙伴权限时不影响项目任务', async () => {
+  const denied = run({ projects: { a: [task('a1', 'running')] }, companions: Object.assign(new Error('x'), { code: 'PERMISSION_DENIED' }) });
+  assert.deepEqual((await denied.call('board_sidebar_snapshot')).tasks.map((t) => t.id), ['a1']);
+  const none = run({ projects: { a: [task('a1', 'running')] } });
+  assert.deepEqual((await none.call('board_sidebar_snapshot')).tasks.map((t) => t.id), ['a1']);
+});
+
+test('伙伴有变化时重算，心跳（seq 没变）不重算', async () => {
+  const h = run({ projects: { a: [] }, companions: [] });
+  await h.call('board_sidebar_snapshot');
+  await wait(1100);
+  const before = h.lists.companions;
+  h.message({ type: 'companions-changed', subscriptionId: 'w1', seq: 1 });
+  await wait(1100);
+  assert.equal(h.lists.companions, before + 1);
+  h.message({ type: 'companions-changed', subscriptionId: 'w1', seq: 1 });
+  await wait(1100);
+  assert.equal(h.lists.companions, before + 1);
 });

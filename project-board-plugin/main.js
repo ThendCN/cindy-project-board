@@ -237,8 +237,30 @@ async function collectSnapshot() {
     const code = err.code || (/^[A-Z_]+$/.test(err.message) ? err.message : 'FAILED');
     return { style, counts, tasks: [], skipped, error: code };
   }
+  for (const item of await companionItems()) {
+    counts[item.status] += 1;
+    all.push(item);
+  }
   all.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   return { style, counts, tasks: all.slice(0, MAX_TASKS), skipped };
+}
+
+const toMs = (value) => (typeof value === 'number' ? value : Date.parse(value) || 0);
+
+// 伙伴：cindy.companions 的状态和侧边栏同源；有未读回复算「刚完成」。离线、空闲的不列。读不到就当没有。
+// 只用名字和状态，不读伙伴的回复和对话。
+async function companionItems() {
+  if (typeof cindy.companions?.list !== 'function') return [];
+  try {
+    const { companions } = await cindy.companions.list();
+    return (companions || []).flatMap((c) => {
+      const status = c.status === 'unread' ? 'done' : c.status;
+      if (!STATUS_ORDER.includes(status)) return [];
+      return [{ kind: 'companion', id: c.id, title: c.name, status, project: { id: '@companions', label: '' }, lastActivityAt: toMs(c.activity?.lastActivityAt) || toMs(c.lastReplyAt) }];
+    });
+  } catch {
+    return [];
+  }
 }
 
 async function refreshSnapshot() {
@@ -542,7 +564,8 @@ const PAGE_TOOLS = {
     }, WAIT_MS));
   },
   async board_sidebar_open_task({ callId, args }) {
-    await cindy.observe.openTask({ taskId: args.taskId });
+    if (args.kind === 'companion') await cindy.companions.open({ companionId: args.taskId });
+    else await cindy.observe.openTask({ taskId: args.taskId });
     sendResult(callId, { opened: true });
   },
   async board_panel_snapshot({ callId, args }) {
@@ -669,6 +692,12 @@ cindy.onHostMessage((msg) => {
     setQuickConsumers(msg.consumers);
     return scheduleSection();
   }
+  // 伙伴有变化（心跳不带新的 seq）：重算侧栏分区
+  if (msg?.type === 'companions-changed') {
+    if (msg.seq === companionSeq) return;
+    companionSeq = msg.seq;
+    return scheduleSection();
+  }
   if (msg?.type !== 'event' || msg.name?.startsWith('did-thinking-')) return;
   // 隧道连上、断开，或隧道进程停了（插件停用、崩溃）：只让主视图重读隧道状态，不当成任务事件。
   if (msg.name === 'node-notification' && msg.method === 'tunnel/changed') {
@@ -687,4 +716,6 @@ cindy.onHostMessage((msg) => {
   channel.postMessage({ type: 'event', name: msg.name, dropped: msg.dropped || 0 });
 });
 
+let companionSeq;
+cindy.companions?.watch?.()?.catch?.(() => {});
 startSection().catch(() => {});
