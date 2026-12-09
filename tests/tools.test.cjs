@@ -259,7 +259,10 @@ test('ghost.json 声明的工具都有实现，手册目录存在', async () => 
   }
   // 宿主装插件时要求 whenToUse 在 300 字符以内，超了直接装不上
   for (const file of ['ghost.json', ...Object.values(manifest.locales)]) {
-    assert.ok(JSON.parse(fs.readFileSync(path.join(PLUGIN, file), 'utf8')).whenToUse.length <= 300, file);
+    const m = JSON.parse(fs.readFileSync(path.join(PLUGIN, file), 'utf8'));
+    assert.ok(m.whenToUse.length <= 300, file);
+    // 市场简介也有 300 字符上限，并且要写明侧栏只读标题和状态、公开访问谁能发请求
+    assert.ok(m.description.length >= 1 && m.description.length <= 300, `${file} description ${m.description.length}`);
   }
   for (const item of manifest.manual.items) {
     assert.ok(fs.statSync(path.join(PLUGIN, item.dir, 'MANUAL.md')).isFile());

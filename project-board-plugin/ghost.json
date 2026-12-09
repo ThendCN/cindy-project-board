@@ -1,12 +1,12 @@
 {
   "schemaVersion": 3,
-  "minCindyVersion": "0.1.136",
+  "minCindyVersion": "0.1.161",
   "id": "project-board",
   "name": "Project Board",
-  "description": "Tasks by status, intro, to-dos, docs and Git status per project, plus an all-projects overview; docs live in .cindy and git. Once you confirm, it can share a local port via a Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to that local service.",
+  "description": "Per-project tasks, to-dos, docs and Git, plus an overview. Sidebar shows tasks, teammates and chats by status (titles and status only). Once you confirm, it can share a local port via Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to it.",
   "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
   "version": "0.11.12",
-  "releaseNotes": "New This Project page beside the chat, opened from the button at the top of a task: it shows the task's project, branch and a worktree mark, the project's running tasks and tasks waiting for you, and the next to-dos; you can tick to-dos done, send a to-do or doc reference to the message box, jot down a to-do or note for the project or the Inbox, and reserve a port. New To-dos button in the message box toolbar shows how many open to-dos the task's project has and opens a small panel: click a to-do to put it in the message box, mark it done, jot down a to-do or note, save the unsent text in the message box as a to-do, or open This Project. The Tasks section in the left sidebar now also lists teammates that need you, have an error, are running or just finished; click one to open it. Updating asks you to approve the new page and buttons, adding and reading text in the message box (draft; the text stays on this computer), and viewing teammates (agent.companions; the plugin only uses their names and status, never their replies or conversations).",
+  "releaseNotes": "New This Project page beside the chat, opened from the button at the top of a task: it shows the task's project, branch and a worktree mark, the project's running tasks and tasks waiting for you, and the next to-dos; you can tick to-dos done, send a to-do or doc reference to the message box, jot down a to-do or note for the project or the Inbox, and reserve a port. New To-dos button in the message box toolbar shows how many open to-dos the task's project has and opens a small panel: click a to-do to put it in the message box, mark it done, jot down a to-do or note, save the unsent text in the message box as a to-do, or open This Project. The Tasks section in the left sidebar now also lists teammates and standalone conversations that need you, have an error, are running or just finished; click one to open it. Cindy 0.1.161 or later is required. Updating asks you to approve the new page and buttons, adding and reading text in the message box (draft; the text stays on this computer), viewing teammates (agent.companions; only names and status are used, never their replies or conversations) and the history tool group (used only to list conversations active in the last 7 days with their ids, titles and times, plus observe.sessionStatus for their status; it never reads message content, keeps nothing on disk, sends nothing out and gives none of it to the AI).",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "locales": {
@@ -113,12 +113,12 @@
     },
     {
       "name": "board_sidebar_open_task",
-      "description": "Called by the plugin's pages only. Opens the task or teammate the user clicked in the main window.",
+      "description": "Called by the plugin's pages only. Opens the task, conversation or teammate the user clicked in the main window.",
       "parameters": {
         "type": "object",
         "properties": {
-          "taskId": { "type": "string", "description": "Task or teammate id from the snapshot." },
-          "kind": { "type": "string", "enum": ["task", "companion"], "description": "Item kind from the snapshot; defaults to task." }
+          "taskId": { "type": "string", "description": "Task, conversation or teammate id from the snapshot." },
+          "kind": { "type": "string", "enum": ["task", "dialogue", "companion"], "description": "Item kind from the snapshot; defaults to task." }
         },
         "required": ["taskId"],
         "additionalProperties": false
@@ -253,7 +253,8 @@
     "tasks": true,
     "targets": true,
     "observe": true,
-    "companions": true
+    "companions": true,
+    "hostTools": ["history"]
   },
   "sessionContext": true,
   "launch": "resident",
