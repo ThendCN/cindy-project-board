@@ -247,3 +247,29 @@ body.searching #board, body.searching #overview { display: none !important; }
 .pc-health .warn::before { content: "⚠ "; }
 .pc-health .info { color: var(--muted); }
 .pc-health .info::before { content: "ⓘ "; }
+/* 分段按钮（日报时间段、时间线筛选） */
+.seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--hover); }
+.seg button { border: 0; border-radius: 6px; background: transparent; padding: 3px 10px; font-size: 12px; }
+.seg button.on { background: var(--card); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+/* 日报 / 周报 */
+.report-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.report-custom { display: inline-flex; align-items: center; gap: 6px; }
+.report-custom input { font: inherit; font-size: 12px; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
+.report-opts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0; }
+.report-preview { max-height: 50vh; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+/* 项目时间线 */
+.card.timeline { grid-column: 1 / -1; }
+.tl-day { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.tl-day:first-of-type { border-top: 0; }
+.tl-date { display: flex; flex-direction: column; font-size: 13px; }
+.tl-date .meta { font-size: 11px; }
+.tl-items { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tl-item { display: flex; align-items: baseline; gap: 8px; font-size: 13px; min-width: 0; }
+.tl-kind { flex: none; font-size: 11px; padding: 0 6px; border-radius: 4px; background: var(--hover); color: var(--muted); }
+.tl-kind.task { color: var(--accent); }
+.tl-kind.todo { color: var(--ok, #2f855a); }
+.tl-hash { flex: none; font-size: 11px; color: var(--muted); }
+.tl-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-text.link { cursor: pointer; }
+.tl-text.link:hover { text-decoration: underline; }
+.tl-more { display: block; margin: 8px auto 0; }

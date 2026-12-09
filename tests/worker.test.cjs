@@ -1059,3 +1059,56 @@ test('体检：登记的端口在 127.0.0.1 上有没有程序监听；不合法
   server.close();
   assert.deepEqual(res.ports, [{ name: 'web', port: up, listening: true }, { name: 'api', port: free, listening: false }]);
 });
+
+// ---------- 日报和时间线的活动记录 ----------
+const commitAt = (dir, when, email, message) => execFileSync('git', ['-c', 'user.name=t', '-c', `user.email=${email}`, 'commit', '-qam', message], {
+  cwd: dir, env: { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when },
+});
+
+test('活动记录：只算自己在所有本地分支上的提交，按时间段筛', async () => {
+  const dir = await repo();
+  gitIn(dir, 'config', 'user.email', 'me@x');
+  await fs.writeFile(path.join(dir, 'a.txt'), '1\n');
+  commitAt(dir, '2026-12-01T10:00:00', 'me@x', '我的提交');
+  await fs.writeFile(path.join(dir, 'a.txt'), '2\n');
+  commitAt(dir, '2026-12-01T11:00:00', 'other@x', '别人的提交');
+  gitIn(dir, 'checkout', '-qb', 'side');
+  await fs.writeFile(path.join(dir, 'a.txt'), '3\n');
+  commitAt(dir, '2026-12-02T10:00:00', 'ME@x', '分支上的提交');
+  await fs.writeFile(path.join(dir, 'a.txt'), '4\n');
+  commitAt(dir, '2026-12-05T10:00:00', 'me@x', '范围外');
+  gitIn(dir, 'checkout', '-q', '-');
+  const since = new Date('2026-12-01T00:00:00').getTime();
+  const until = new Date('2026-12-03T00:00:00').getTime();
+  const res = await call('project/activity', { dir, since, until });
+  assert.deepEqual(res.commits.map((c) => c.subject), ['分支上的提交', '我的提交']);
+  assert.equal(res.commits[0].hash.length, 7);
+  assert.equal(res.git, true);
+  await assert.rejects(call('project/activity', { dir, since: until, until: since }), /INVALID_RANGE/);
+});
+
+test('活动记录：勾掉的待办按 ✅ 日期；没写日期的从 git 历史里找变成 [x] 的那次提交，还没提交的算今天', async () => {
+  const dir = await repo({ '.cindy/todos.md': '- [ ] 老的\n- [ ] 历史里勾的\n- [ ] 没提交就勾的\n' });
+  await fs.writeFile(path.join(dir, '.cindy/todos.md'), '- [ ] 老的\n- [x] 历史里勾的\n- [ ] 没提交就勾的\n');
+  commitAt(dir, '2026-12-02T09:00:00', 't@t', '勾掉一条');
+  await fs.writeFile(path.join(dir, '.cindy/todos.md'), '- [x] 历史里勾的\n- [ ] 老的\n- [x] 没提交就勾的\n- [x] 标了日期的 ✅ 2026-12-01\n- [x] 范围外 ✅ 2026-11-01\n');
+  commitAt(dir, '2026-12-04T09:00:00', 't@t', '挪了顺序');
+  await fs.writeFile(path.join(dir, '.cindy/todos.md'), '- [x] 历史里勾的\n- [ ] 老的\n- [x] 没提交就勾的\n- [x] 标了日期的 ✅ 2026-12-01\n- [x] 范围外 ✅ 2026-11-01\n- [x] 刚勾的\n');
+  const since = new Date('2026-12-01T00:00:00').getTime();
+  const res = await call('project/activity', { dir, since, until: Date.now() + 86400000 });
+  const byTitle = Object.fromEntries(res.todos.map((t) => [t.title, t]));
+  assert.deepEqual(Object.keys(byTitle).sort(), ['历史里勾的', '刚勾的', '标了日期的', '没提交就勾的'].sort());
+  assert.equal(byTitle['历史里勾的'].from, 'git');
+  assert.equal(byTitle['历史里勾的'].at, new Date('2026-12-02T09:00:00').getTime()); // 不是后来挪顺序那次
+  assert.equal(byTitle['没提交就勾的'].from, 'git'); // 第二次提交里以完成状态出现
+  assert.equal(byTitle['刚勾的'].from, 'today');
+  assert.equal(byTitle['标了日期的'].from, 'mark');
+});
+
+test('活动记录：不是 git 仓库时只看 ✅ 日期，没有提交', async () => {
+  const dir = await project({ '.cindy/todos.md': `- [x] 今天的 ✅ ${new Date().toISOString().slice(0, 10)}\n  - [x] 子项 ✅ ${new Date().toISOString().slice(0, 10)}\n` });
+  const res = await call('project/activity', { dir, since: Date.now() - 2 * 86400000, until: Date.now() + 2 * 86400000 });
+  assert.equal(res.git, false);
+  assert.deepEqual(res.commits, []);
+  assert.deepEqual(res.todos.map((t) => [t.title, t.parent]), [['今天的', null], ['子项', '今天的']]);
+});

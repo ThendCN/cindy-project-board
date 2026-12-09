@@ -530,3 +530,55 @@ test('体检：页面只能查登记的项目，登记的端口一起探测', as
   assert.deepEqual(res.data.ports.map((p) => p.name), ['web']);
   assert.equal((await op('health', { dir: '/not-registered' })).code, 'UNKNOWN_PROJECT');
 });
+
+// ---------- 日报 / 周报 和 时间线 ----------
+test('日报：按项目汇总这段时间勾掉的待办、做完的任务；没内容的项目不出现；归档项目默认不含', async () => {
+  registered = [];
+  const day = new Date();
+  const today = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+  const a = await project('看板', { '.cindy/todos.md': `- [x] 收集箱分拣 ✅ ${today}\n- [x] 很早 ✅ 2020-01-01\n- [ ] 没做完\n` });
+  const b = await project('网站', { '.cindy/todos.md': `- [x] 首页 ✅ ${today}\n` });
+  await project('空项目');
+  const now = Date.now();
+  cindy.observe = { projectTasks: async ({ project: dir }) => ({ tasks: dir === a ? [
+    { id: '1', title: '做完的', status: 'done', lastActivityAt: now - 1000 },
+    { id: '2', title: '还在跑', status: 'running', lastActivityAt: now - 1000 },
+    { id: '3', title: '早就做完', status: 'done', lastActivityAt: now - 30 * 86400000 },
+  ] : [] }) };
+  let kv = { layout: { groups: [], of: {}, archived: { [b]: true } } };
+  globalThis.fetch = async () => ({ ok: true, json: async () => structuredClone(kv) });
+  try {
+    const since = now - 86400000;
+    const until = now + 86400000;
+    const res = (await op('report', { since, until })).data;
+    assert.deepEqual(res.sections.map((s) => s.project.label), ['看板']);
+    assert.deepEqual(res.sections[0].todos.map((t) => t.title), ['收集箱分拣']);
+    assert.deepEqual(res.sections[0].tasks.map((t) => t.title), ['做完的']);
+    const all = (await op('report', { since, until, includeArchived: true, withTasks: false })).data;
+    assert.deepEqual(all.sections.map((s) => s.project.label), ['看板', '网站']);
+    assert.deepEqual(all.sections[0].tasks, []);
+    assert.equal((await op('report', { since: until, until: since })).code, 'INVALID_RANGE');
+  } finally {
+    delete globalThis.fetch;
+    delete cindy.observe;
+  }
+});
+
+test('时间线：提交、任务、勾掉的待办合在一起从新到旧排；只能看登记的项目', async () => {
+  registered = [];
+  const now = Date.now();
+  const day = (offset) => { const d = new Date(now - offset * 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const dir = await project('看板', { '.cindy/todos.md': `- [x] 前天勾的 ✅ ${day(2)}\n- [x] 太早 ✅ ${day(200)}\n` });
+  cindy.observe = { projectTasks: async () => ({ tasks: [
+    { id: '1', title: '刚才的任务', status: 'running', lastActivityAt: now - 60000 },
+    { id: '2', title: '五天前的任务', status: 'done', lastActivityAt: now - 5 * 86400000 },
+  ] }) };
+  try {
+    const res = (await op('timeline', { dir, since: now - 90 * 86400000, until: now + 1000 })).data;
+    assert.deepEqual(res.items.map((i) => [i.kind, i.title]), [['task', '刚才的任务'], ['todo', '前天勾的'], ['task', '五天前的任务']]);
+    assert.equal(res.git, false);
+    assert.equal((await op('timeline', { dir: '/not-registered', since: 0, until: 1 })).code, 'UNKNOWN_PROJECT');
+  } finally {
+    delete cindy.observe;
+  }
+});
