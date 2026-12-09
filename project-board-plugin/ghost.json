@@ -6,7 +6,7 @@
   "description": "Tasks by status, intro, to-dos, docs and Git status per project, plus an all-projects overview; docs live in .cindy and git. Once you confirm, it can share a local port via a Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to that local service.",
   "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
   "version": "0.11.12",
-  "releaseNotes": "New This Project page beside the chat, opened from the button at the top of a task. It shows the task's project, branch and a worktree mark, its running tasks and tasks waiting for you, and the next to-dos. You can tick to-dos done, send a to-do or doc reference to the chat box, jot down a to-do or note for the project or the Inbox, and reserve a port. The page asks to add text to the chat box (draft) and does nothing else with your draft.",
+  "releaseNotes": "New This Project page beside the chat, opened from the button at the top of a task: it shows the task's project, branch and a worktree mark, the project's running tasks and tasks waiting for you, and the next to-dos; you can tick to-dos done, send a to-do or doc reference to the message box, jot down a to-do or note for the project or the Inbox, and reserve a port. New To-dos button in the message box toolbar shows how many open to-dos the task's project has and opens a small panel: click a to-do to put it in the message box, mark it done, jot down a to-do or note, save the unsent text in the message box as a to-do, or open This Project. The Tasks section in the left sidebar now also lists teammates that need you, have an error, are running or just finished; click one to open it. Updating asks you to approve the new page and buttons, adding and reading text in the message box (draft; the text stays on this computer), and viewing teammates (agent.companions; the plugin only uses their names and status, never their replies or conversations).",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "locales": {
@@ -113,10 +113,13 @@
     },
     {
       "name": "board_sidebar_open_task",
-      "description": "Called by the sidebar Tasks section page only. Opens the task the user clicked in the main window.",
+      "description": "Called by the plugin's pages only. Opens the task or teammate the user clicked in the main window.",
       "parameters": {
         "type": "object",
-        "properties": { "taskId": { "type": "string", "description": "Task id from the snapshot." } },
+        "properties": {
+          "taskId": { "type": "string", "description": "Task or teammate id from the snapshot." },
+          "kind": { "type": "string", "enum": ["task", "companion"], "description": "Item kind from the snapshot; defaults to task." }
+        },
         "required": ["taskId"],
         "additionalProperties": false
       }
@@ -249,7 +252,8 @@
   "agent": {
     "tasks": true,
     "targets": true,
-    "observe": true
+    "observe": true,
+    "companions": true
   },
   "sessionContext": true,
   "launch": "resident",
