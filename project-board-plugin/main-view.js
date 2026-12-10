@@ -5,6 +5,8 @@
 const FILES = ['readme', 'agents', 'claude']; // 折叠在资料库底部的配置文件
 const ALL = '__all__'; // 项目下拉框里「全部项目」一项的值
 const LINKS_KEY = 'project-board:links';
+const DISMISS_KEY = 'project-board:tick-dismissed'; // 「这次不勾」的记录，只存本机
+const TODAY = '__today__'; // 项目栏和下拉框里「今天」一项的值
 const AI_FILES = new Set(['agents', 'claude']);
 const RECENT_NOTES = 3; // 资料库默认露出的资料条数，其余折叠
 const UPLOAD_CHUNK = 160 * 1024; // 每次发给工作进程的字节数：base64 后要在宿主单次请求 256 KB 的上限以内
@@ -14,7 +16,7 @@ let S = STRINGS.en;
 let lang = 'en';
 let projects = [];
 let current = null; // { id, label }：正在看的项目（总览时保留上次看的项目）
-let view = 'project'; // 'project' 单个项目 / 'all' 全部项目总览
+let view = 'project'; // 'project' 单个项目 / 'all' 全部项目总览 / 'today' 今天
 let snap = null;
 let taskList = null; // null = 尚未读到；{ error } = 读取失败
 let layout = { groups: [], of: {}, archived: {} }; // 分组和归档（存在这台电脑上）
@@ -551,6 +553,8 @@ function renderTodos() {
       if (meta.length) text.append(' ', ...meta);
       label.append(box, text);
       const chip = linkChip(links[t.text]);
+      const finished = selected ? null : finishedTask(current.id, t, taskList);
+      const tick = finished && tickChip(current.id, t, finished, () => updateTodo(t, { done: true }), () => withKept(renderTodos));
       const acts = document.createElement('span');
       acts.className = 'acts';
       if (selected) {
@@ -571,7 +575,7 @@ function renderTodos() {
           todoButton(S.remove, () => updateTodo(t, { remove: true }), 'ghost danger'),
         );
       }
-      row.append(...[label, chip, acts].filter(Boolean));
+      row.append(...[label, chip, tick, acts].filter(Boolean));
       if (inboxMode() && depth === 0 && !t.done) label.querySelector('.text').append(sortChip(`t:${t.text}`, { kind: 'todo', line: t.line, text: t.text }));
       into.append(row);
       if (children.length) list(children, into, depth + 1);
@@ -1021,13 +1025,16 @@ function render() {
     renderShare();
     renderGit();
   });
+  showFocusedTodo();
 }
 
 // ---------- 操作 ----------
 async function load() {
   if (view === 'all') return loadOverview();
+  if (view === 'today') return loadToday();
   if (!current) return;
   $('overview').hidden = true;
+  $('today').hidden = true;
   $('path').hidden = false;
   $('path').textContent = current.id;
   const dir = current.id;
@@ -1055,6 +1062,7 @@ async function load() {
 // 只重读任务（任务事件触发时用）；资料和 Git 不动，省掉 Node 进程读文件和跑 git。
 async function loadTasks() {
   if (view === 'all') return loadOverview();
+  if (view === 'today') return loadToday();
   if (!current || !snap) return load();
   const dir = current.id;
   let next;
@@ -1577,8 +1585,9 @@ const ATTENTION = new Set(['awaiting', 'error']);
 
 async function loadOverview() {
   $('board').hidden = true;
+  $('today').hidden = true;
   $('path').hidden = true;
-  await Promise.all([loadStats(true), loadShare(false).catch(() => {})]);
+  await Promise.all([loadStats(true), loadShare(false).catch(() => {}), loadReportState()]);
   if (view !== 'all') return;
   notice('');
   redrawOverview();
@@ -1620,7 +1629,7 @@ function renderRail() {
   const item = (id, label, badges, project) => {
     const b = document.createElement('button');
     b.type = 'button';
-    const active = id === ALL ? view === 'all' : view === 'project' && current?.id === id;
+    const active = id === ALL ? view === 'all' : id === TODAY ? view === 'today' : view === 'project' && current?.id === id;
     b.className = `rail-item${active ? ' active' : ''}`;
     if (active) b.setAttribute('aria-current', 'page');
     const name = document.createElement('span');
@@ -1663,7 +1672,13 @@ function renderRail() {
     if (isPublic(p.id)) badges.push(badge('dot public', S.share.badge));
     return item(p.id, p.label, badges, p);
   };
-  const nodes = [item(ALL, S.allProjects, [])];
+  // 「今天」的徽标：已过期和今天到期的待办数（归档的不算），和上次读到的可以勾掉的条数。
+  const today = localDate();
+  const dueN = projects.filter((p) => !isArchived(p)).reduce((n, p) => n + (stats.get(p.id)?.summary?.due || []).filter((t) => t.due <= today).length, 0);
+  const todayBadges = [];
+  if (dueN) todayBadges.push(badge('dot attention', fmt(S.today.badgeDue, { n: dueN })));
+  if (todayTickable) todayBadges.push(badge('dot done', fmt(S.today.badgeTick, { n: todayTickable })));
+  const nodes = [item(TODAY, S.today.title, todayBadges), item(ALL, S.allProjects, [])];
   const live = projects.filter((p) => !isArchived(p));
   // 有分组时按分组顺序排，最后是未分组；没有分组时照旧一列。
   const groups = layout.groups.filter((g) => live.some((p) => layout.of[p.id] === g));
@@ -1754,7 +1769,7 @@ function renderOverview(rows) {
   const cards = rows.map((row) => ({ ...row, ...taskCounts(row.tasks) }));
   // 等你处理的排最前，其次是正在跑的，再按最近活动排。
   cards.sort((a, b) => b.attention - a.attention || b.running - a.running || b.last - a.last);
-  box.replaceChildren(...[dueStrip(rows)].filter(Boolean), ...cards.map(projectCard));
+  box.replaceChildren(...[reportBanner(), dueStrip(rows)].filter(Boolean), ...cards.map(projectCard));
 }
 
 /** 总览顶部「到期」卡：所有项目里今天到期和已过期的待办，过期的在前，同一天按重要程度。没有就不显示。 */
@@ -1920,7 +1935,7 @@ function openReport() {
   opts.append(gitBox, taskBox, archBox);
   const preview = h('div', 'md scroll report-preview');
   const body = h('div');
-  body.append(head, opts, preview, h('p', 'meta', R.note));
+  body.append(head, opts, preview, h('p', 'meta', R.note), scheduleBox());
   const copy = todoButton(R.copy, () => copyText(content, R.copied), 'primary');
   const save = todoButton(R.download, () => saveExport({ name: `${R.file}-${localDate(new Date())}.md`, content }));
   [from, to].forEach((input) => input.addEventListener('change', () => refresh()));
@@ -2176,6 +2191,272 @@ async function openHit(dir, hit) {
 }
 
 // ---------- 切换项目 / 刷新 ----------
+// ---------- 任务做完、待办还没勾：提示勾上，不自动勾 ----------
+// 从待办派出去的任务停下了（刚完成或空闲），待办还没勾，就在这条待办旁亮「✓ 勾上」。
+// 点「这次不勾」记下当时任务的最近活动时间（只存本机），任务再跑、再停下时才再提示。
+const FINISHED_TASK = new Set(['done', 'idle']);
+function readDismissed() {
+  try { return JSON.parse(localStorage.getItem(DISMISS_KEY)) || {}; } catch { return {}; }
+}
+function dismissTick(dir, text, at) {
+  const all = readDismissed();
+  all[dir] = { ...(all[dir] || {}), [text]: at };
+  // 只留还对应着任务的待办，别让记录越攒越多。
+  const links = linksFor(dir);
+  for (const key of Object.keys(all[dir])) if (!links[key]) delete all[dir][key];
+  try { localStorage.setItem(DISMISS_KEY, JSON.stringify(all)); } catch { /* 存不了就不记 */ }
+}
+
+/** 这条待办该不该亮「勾上」：返回那个已停下的任务，否则 null。tasks 是这个项目的任务列表。 */
+function finishedTask(dir, todo, tasks) {
+  if (todo.done || !Array.isArray(tasks)) return null;
+  const id = linksFor(dir)[todo.text];
+  const task = id ? tasks.find((x) => x.id === id) : null;
+  if (!task || task.archived || !FINISHED_TASK.has(task.status)) return null;
+  const seen = readDismissed()[dir]?.[todo.text];
+  return seen && seen >= task.lastActivityAt ? null : task;
+}
+
+function tickChip(dir, todo, task, onTick, onDismiss) {
+  const chip = h('span', 'tick-chip');
+  const ok = h('button', 'tick-ok', S.tick.ok);
+  ok.type = 'button';
+  ok.addEventListener('click', (e) => { e.stopPropagation(); ok.disabled = true; onTick(); });
+  const no = h('button', 'tick-no', '×');
+  no.type = 'button';
+  no.title = S.tick.dismiss;
+  no.setAttribute('aria-label', S.tick.dismiss);
+  no.addEventListener('click', (e) => { e.stopPropagation(); dismissTick(dir, todo.text, task.lastActivityAt); onDismiss(); });
+  chip.append(h('span', '', S.tick.finished), ok, no);
+  return chip;
+}
+
+// ---------- 「今天」页：所有未归档项目里到期的待办、可以勾掉的待办、等你处理、正在跑、刚完成 ----------
+let todayInfo = null; // { today, rows:[{ project, todos, tasks }] }
+let todayTickable = null; // 上次读到的「可以勾掉」条数，项目栏用
+let reportState = null; // 定时日报的设置和最近一份，横幅和弹窗用
+let focusTodo = null; // 从「今天」跳到项目后要定位的待办文字
+
+async function loadReportState() {
+  reportState = await call('reportSettings').catch(() => reportState);
+}
+
+async function loadToday() {
+  $('board').hidden = true;
+  $('overview').hidden = true;
+  $('path').hidden = true;
+  const [data] = await Promise.allSettled([call('todayData'), loadReportState(), loadStats(false)]);
+  if (view !== 'today') return;
+  if (data.status === 'rejected') {
+    notice(fmt(S.failed, { m: data.reason.message }));
+    return;
+  }
+  notice('');
+  todayInfo = data.value;
+  withKept(renderToday);
+}
+
+/** 今天生成的日报 / 周报：总览和「今天」页顶部的横幅。 */
+function reportBanner() {
+  const latest = reportState?.latest;
+  if (!latest || localDate(new Date(latest.at)) !== localDate()) return null;
+  const bar = h('div', 'report-banner');
+  bar.append(h('span', '', `📄 ${fmt(S.sched.banner, { k: S.sched[latest.kind], p: latest.label, f: `.cindy/reports/${latest.name}` })}`));
+  const open = h('button', 'ghost', S.sched.view);
+  open.type = 'button';
+  open.addEventListener('click', async () => {
+    try {
+      const doc = await call('readReport', { dir: latest.dir, name: latest.name });
+      showViewer(latest.name, mdBody(doc), [closeButton(), todoButton(S.report.copy, () => copyText(doc.content, S.report.copied), 'primary')]);
+    } catch (err) {
+      toast(fmt(S.failed, { m: err.message }));
+    }
+  });
+  bar.append(open);
+  return bar;
+}
+
+function jumpToTodo(dir, text) {
+  focusTodo = text;
+  switchTo(dir);
+}
+
+// 跳过来的待办：滚到中间闪一下。
+function showFocusedTodo() {
+  if (!focusTodo) return;
+  const row = [...document.querySelectorAll('#todo-body .todo')].find((el) => el.dataset.todo === focusTodo);
+  focusTodo = null;
+  if (!row) return;
+  row.scrollIntoView({ block: 'center' });
+  row.classList.add('flash');
+  setTimeout(() => row.classList.remove('flash'), 2000);
+}
+
+async function tickTodo(dir, todo) {
+  try {
+    const res = await call('updateTodo', { dir, line: todo.line, text: todo.text, change: { done: true } });
+    if (!res.ok) toast(S.changed);
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+  }
+}
+
+function renderToday() {
+  const box = $('today');
+  box.hidden = false;
+  const T = S.today;
+  const today = todayInfo.today;
+  const tomorrow = localDate(addDays(new Date(`${today}T12:00:00`), 1));
+  const rows = todayInfo.rows;
+  const section = (title, count, extra) => {
+    const head = h('div', 'today-head');
+    head.append(h('span', '', title), h('span', 'count', count));
+    if (extra) head.append(extra);
+    return head;
+  };
+  const card = h('section', 'card today-card');
+
+  // 到期待办：已过期、今天、明天，过期的在前，同一天按重要程度。
+  const due = rows.flatMap((r) => (r.todos || []).filter((t) => t.due && t.due <= tomorrow).map((t) => ({ ...t, project: r.project })));
+  due.sort((a, b) => a.due.localeCompare(b.due) || (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3));
+  if (due.length) {
+    const over = due.filter((t) => t.due < today).length;
+    const now = due.filter((t) => t.due === today).length;
+    card.append(section(T.due, fmt(T.dueCount, { over, today: now, tomorrow: due.length - over - now })));
+    for (const t of due) {
+      const row = h('div', `today-row${t.due > today ? ' later' : ''}`);
+      const box2 = document.createElement('input');
+      box2.type = 'checkbox';
+      box2.title = S.tick.ok;
+      box2.addEventListener('change', async () => { box2.disabled = true; await tickTodo(t.project.id, t); loadToday(); });
+      const badge = t.due > today ? h('span', 'due', T.tomorrow) : dueBadge(t.due, false);
+      const title = h('button', 'today-title', todoTitle(t));
+      title.type = 'button';
+      title.title = S.openProject;
+      title.addEventListener('click', () => jumpToTodo(t.project.id, t.text));
+      row.append(...[box2, badge, priorityBadge(t.priority), title, h('small', 'today-project', t.project.label)].filter(Boolean));
+      card.append(row);
+    }
+  }
+
+  // 可以勾掉：派出去的任务已停下，待办还没勾。
+  const tickable = rows.flatMap((r) => (r.todos || []).map((t) => ({ todo: t, project: r.project, task: finishedTask(r.project.id, t, r.tasks) })).filter((x) => x.task));
+  todayTickable = tickable.length;
+  if (tickable.length) {
+    let all = null;
+    if (tickable.length > 1) {
+      all = todoButton(fmt(T.tickAll, { n: tickable.length }), async () => {
+        all.disabled = true;
+        for (const x of tickable) await tickTodo(x.project.id, x.todo); // 同一个文件逐条改，别并发
+        loadToday();
+      });
+    }
+    card.append(section(T.tickable, T.tickableHint, all));
+    for (const x of tickable) {
+      const row = h('div', 'today-row');
+      const text = h('button', 'today-title', '');
+      text.type = 'button';
+      text.title = S.openProject;
+      text.append(h('span', '', todoTitle(x.todo)), h('small', 'today-sub', `${fmt(T.task, { t: x.task.title })} · ${S.link[x.task.status] || ''} · ${ago(x.task.lastActivityAt)}`));
+      text.addEventListener('click', () => jumpToTodo(x.project.id, x.todo.text));
+      row.append(h('span', 'dot done', ''), text, h('small', 'today-project', x.project.label),
+        tickChip(x.project.id, x.todo, x.task, async () => { await tickTodo(x.project.id, x.todo); loadToday(); }, () => withKept(renderToday)));
+      card.append(row);
+    }
+  }
+
+  // 任务：等你处理、正在跑、刚完成，各按最近活动排。
+  const tasks = rows.flatMap((r) => r.tasks.map((t) => ({ ...t, project: r.project }))).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  for (const [key, statuses, dot] of [['attention', ['awaiting', 'error'], 'attention'], ['running', ['running'], 'running'], ['done', ['done'], 'done']]) {
+    const list = tasks.filter((t) => statuses.includes(t.status));
+    if (!list.length) continue;
+    card.append(section(T[key], String(list.length)));
+    for (const t of list) {
+      const row = h('button', 'today-row today-task', '');
+      row.type = 'button';
+      row.title = S.link.open;
+      row.append(h('span', `dot ${dot}`, ''), h('span', 'today-title', t.title), h('small', 'today-project', t.project.label),
+        h('small', 'today-when', `${t.status === 'error' ? `${S.errored} · ` : t.status === 'awaiting' ? `${S.link.awaiting} · ` : ''}${ago(t.lastActivityAt)}`));
+      row.addEventListener('click', () => openTask(t.id));
+      card.append(row);
+    }
+  }
+
+  if (!card.children.length) card.append(h('p', 'empty', T.empty));
+  box.replaceChildren(...[reportBanner(), card, h('p', 'meta', T.hint)].filter(Boolean));
+  renderRail();
+}
+
+// ---------- 日报 / 周报弹窗底部：定时生成（默认关） ----------
+function scheduleBox() {
+  const C = S.sched;
+  const box = h('div', 'sched');
+  const status = h('p', 'meta');
+  const hint = h('p', 'meta');
+  const make = (kind) => {
+    const on = document.createElement('input');
+    on.type = 'checkbox';
+    const time = document.createElement('input');
+    time.type = 'time';
+    const line = h('label', 'sched-line');
+    const name = h('span', 'sched-name', C[kind]);
+    const parts = [on, name, h('span', '', kind === 'daily' ? C.every : C.everyWeek)];
+    let day = null;
+    if (kind === 'weekly') {
+      day = document.createElement('select');
+      // 周一排最前
+      for (const i of [1, 2, 3, 4, 5, 6, 0]) day.append(new Option(C.days[i], String(i)));
+      parts.push(day);
+    }
+    parts.push(time, h('span', 'sched-range', kind === 'daily' ? C.dailyRange : C.weeklyRange));
+    line.append(...parts);
+    return { line, on, time, day };
+  };
+  const daily = make('daily');
+  const weekly = make('weekly');
+  const inputs = [daily.on, daily.time, weekly.on, weekly.time, weekly.day];
+  box.append(h('div', 'sched-title', C.title), daily.line, weekly.line, status, hint);
+
+  const fill = (st) => {
+    daily.on.checked = st.daily.on;
+    daily.time.value = st.daily.time;
+    weekly.on.checked = st.weekly.on;
+    weekly.day.value = String(st.weekly.day);
+    weekly.time.value = st.weekly.time;
+    // 没有收集箱时打不开（已经开着的还能关）
+    daily.on.disabled = !st.inbox && !st.daily.on;
+    weekly.on.disabled = !st.inbox && !st.weekly.on;
+    hint.textContent = st.inbox ? fmt(C.hint, { p: st.inbox.label }) : C.noInbox;
+    const lines = [];
+    if (st.latest) lines.push(fmt(C.last, { t: `${localDate(new Date(st.latest.at))} ${new Date(st.latest.at).toTimeString().slice(0, 5)}`, f: st.latest.name }));
+    if (st.error) lines.push(st.error.code === 'NO_INBOX' ? C.errors.NO_INBOX : fmt(C.errors.FAILED, { c: st.error.code }));
+    status.textContent = lines.join('\n');
+    status.hidden = !lines.length;
+  };
+  const save = async () => {
+    inputs.forEach((x) => { x.disabled = true; });
+    try {
+      reportState = await call('setReportSettings', {
+        daily: { on: daily.on.checked, time: daily.time.value || '18:30' },
+        weekly: { on: weekly.on.checked, day: Number(weekly.day.value), time: weekly.time.value || '18:30' },
+      });
+    } catch (err) {
+      toast(err.code === 'NO_INBOX' ? C.noInbox : fmt(S.failed, { m: err.message }));
+      await loadReportState();
+    }
+    inputs.forEach((x) => { x.disabled = false; });
+    if (reportState) fill(reportState);
+  };
+  for (const x of inputs) x.addEventListener('change', save);
+  inputs.forEach((x) => { x.disabled = true; });
+  loadReportState().then(() => {
+    if (!reportState) return;
+    inputs.forEach((x) => { x.disabled = false; });
+    fill(reportState);
+  });
+  return box;
+}
+
 function switchTo(id) {
   $('project').value = id;
   kept.clear();
@@ -2184,16 +2465,17 @@ function switchTo(id) {
   selected = null;
   shareDraft = null;
   if (id === ALL) view = 'all';
+  else if (id === TODAY) view = 'today';
   else {
     view = 'project';
     if (current?.id !== id) { snap = null; taskList = null; suggestions = new Map(); suggestedKeys = ''; picks.clear(); checked.clear(); }
     current = projects.find((p) => p.id === id);
   }
   remember(id);
-  $('export').hidden = view === 'all';
-  $('report').hidden = view !== 'all';
+  $('export').hidden = view !== 'project';
+  $('report').hidden = view === 'project';
   $('portfolio-all').hidden = view !== 'all';
-  $('title').textContent = view === 'all' ? S.allProjects : current.label;
+  $('title').textContent = view === 'all' ? S.allProjects : view === 'today' ? S.today.title : current.label;
   renderRail();
   return load();
 }
@@ -2295,13 +2577,14 @@ async function init() {
     return;
   }
   const select = $('project');
+  select.append(new Option(S.today.title, TODAY));
   if (projects.length > 1) select.append(new Option(S.allProjects, ALL));
   for (const p of projects) select.append(new Option(p.label, p.id));
   select.addEventListener('change', () => switchTo(select.value));
   const last = recalled();
   current = projects.find((p) => p.id === last) || projects[0];
   // 多个项目时默认先看总览。
-  switchTo(last === ALL || (!projects.some((p) => p.id === last) && projects.length > 1) ? ALL : current.id);
+  switchTo(last === TODAY ? TODAY : last === ALL || (!projects.some((p) => p.id === last) && projects.length > 1) ? ALL : current.id);
   // 任务事件到达时会立即刷新（见 channel.onmessage）；这里是兜底：
   // 自动化等不推送事件的任务每 30 秒重读一次，AI 在后台改的文件每 60 秒整体重读一次。
   document.addEventListener('visibilitychange', () => { if (idle()) load(); });
