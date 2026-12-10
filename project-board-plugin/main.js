@@ -295,6 +295,13 @@ async function portfolioSources() {
   return { inbox: inbox && { id: inbox.id, label: inbox.label }, cases };
 }
 
+// 在主视图里改了待办：到期提醒和工具栏按钮的数字跟着重算（主视图自己会重读）。
+function todosTouched(result) {
+  scheduleDue();
+  scheduleQuickTitles();
+  return result;
+}
+
 const OPS = {
   projects: () => listProjects(),
   timelineDigest,
@@ -306,12 +313,12 @@ const OPS = {
   setArchived,
   health,
   inboxSuggest,
-  moveItem,
+  moveItem: (args) => moveItem(args).then(todosTouched),
   snapshot: ({ dir }) => node('project/snapshot', { dir }),
   summary: ({ dir }) => node('project/summary', { dir }),
   search,
-  updateTodo: (args) => node('project/update-todo', args),
-  addTodo: (args) => node('project/add-todo', args),
+  updateTodo: (args) => node('project/update-todo', args).then(todosTouched),
+  addTodo: (args) => node('project/add-todo', args).then(todosTouched),
   addNote: (args) => node('project/add-note', args),
   removeNote: (args) => node('project/remove-note', args),
   readKnowledge: (args) => node('project/read-knowledge', args),
@@ -385,16 +392,16 @@ const MAX_TASKS = 300;
 const WAIT_MS = 25000;
 // 分区标题：只列不为 0 的状态，全为 0 时显示 empty。宿主会在后面拼上插件名。
 const TITLE_LABELS = {
-  'zh-CN': { awaiting: '待处理', error: '出错', running: '运行中', done: '刚完成', empty: '任务', sep: ' ' },
-  'zh-TW': { awaiting: '待處理', error: '出錯', running: '執行中', done: '剛完成', empty: '任務', sep: ' ' },
-  en: { awaiting: 'need you', error: 'error', running: 'running', done: 'done', empty: 'Tasks', sep: ' ' },
-  ja: { awaiting: '要対応', error: 'エラー', running: '実行中', done: '完了', empty: 'タスク', sep: ' ' },
-  ko: { awaiting: '확인 필요', error: '오류', running: '실행 중', done: '완료', empty: '작업', sep: ' ' },
-  es: { awaiting: 'pendientes', error: 'con error', running: 'en curso', done: 'listas', empty: 'Tareas', sep: ' ' },
-  fr: { awaiting: 'à valider', error: 'en erreur', running: 'en cours', done: 'terminées', empty: 'Tâches', sep: ' ' },
-  de: { awaiting: 'offen', error: 'Fehler', running: 'läuft', done: 'fertig', empty: 'Aufgaben', sep: ' ' },
-  'pt-BR': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ' },
-  'pt-PT': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ' },
+  'zh-CN': { awaiting: '待处理', error: '出错', running: '运行中', done: '刚完成', empty: '任务', sep: ' ', due: '到期' },
+  'zh-TW': { awaiting: '待處理', error: '出錯', running: '執行中', done: '剛完成', empty: '任務', sep: ' ', due: '到期' },
+  en: { awaiting: 'need you', error: 'error', running: 'running', done: 'done', empty: 'Tasks', sep: ' ', due: 'due' },
+  ja: { awaiting: '要対応', error: 'エラー', running: '実行中', done: '完了', empty: 'タスク', sep: ' ', due: '期限' },
+  ko: { awaiting: '확인 필요', error: '오류', running: '실행 중', done: '완료', empty: '작업', sep: ' ', due: '마감' },
+  es: { awaiting: 'pendientes', error: 'con error', running: 'en curso', done: 'listas', empty: 'Tareas', sep: ' ', due: 'vencen' },
+  fr: { awaiting: 'à valider', error: 'en erreur', running: 'en cours', done: 'terminées', empty: 'Tâches', sep: ' ', due: 'à échéance' },
+  de: { awaiting: 'offen', error: 'Fehler', running: 'läuft', done: 'fertig', empty: 'Aufgaben', sep: ' ', due: 'fällig' },
+  'pt-BR': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ', due: 'vencem' },
+  'pt-PT': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ', due: 'a vencer' },
 };
 let titleLabels = TITLE_LABELS.en;
 let snapshot = null;
@@ -413,8 +420,11 @@ function pickTitleLabels(locale) {
   return TITLE_LABELS[key] || TITLE_LABELS.en;
 }
 
-function sectionTitle(counts) {
+// 有已过期或今天到期的待办时，最前面加「N 到期」。
+function sectionTitle(counts, due) {
+  const n = (due?.overdue || 0) + (due?.today || 0);
   const parts = STATUS_ORDER.filter((s) => counts[s] > 0).map((s) => `${counts[s]}${titleLabels.sep}${titleLabels[s]}`);
+  if (n) parts.unshift(`${n}${titleLabels.sep}${titleLabels.due}`);
   return parts.length ? parts.join(' · ') : titleLabels.empty;
 }
 
@@ -422,7 +432,7 @@ const hasTitleConsumer = () => cindy.ui?.hasConsumers?.(SECTION_ID) === true;
 
 function publishTitle() {
   if (!snapshot || snapshot.error) return;
-  cindy.ui?.updateContribution?.(SECTION_ID, () => ({ title: sectionTitle(snapshot.counts) }))?.catch(() => {});
+  cindy.ui?.updateContribution?.(SECTION_ID, () => ({ title: sectionTitle(snapshot.counts, snapshot.due?.counts) }))?.catch(() => {});
 }
 
 // 样式存在插件 /kv 的 style 键（Cindy 统一设置登记的同名字段），缺省 b。
@@ -436,6 +446,10 @@ async function readStyle() {
 }
 
 async function collectSnapshot() {
+  return { ...await collectTasks(), due: { counts: dueState.counts, items: dueState.items } };
+}
+
+async function collectTasks() {
   const style = await readStyle();
   const counts = { awaiting: 0, error: 0, running: 0, done: 0 };
   if (typeof cindy.observe?.projectTasks !== 'function') return { style, counts, tasks: [], skipped: [], error: 'OBSERVE_UNSUPPORTED' };
@@ -730,16 +744,16 @@ async function panelToggleTodo({ project, line, text, done }) {
 // 标题按任务发布，带上任务所在项目的未完成待办条数。宿主只给任务 ID，所以按项目的任务列表反查任务属于哪个项目。
 const QUICK_ID = 'composer-quick';
 const QUICK_TITLES = {
-  'zh-CN': { title: '待办', count: '待办 {n}' },
-  'zh-TW': { title: '待辦', count: '待辦 {n}' },
-  en: { title: 'To-dos', count: 'To-dos {n}' },
-  ja: { title: 'ToDo', count: 'ToDo {n}' },
-  ko: { title: '할 일', count: '할 일 {n}' },
-  es: { title: 'Pendientes', count: 'Pendientes {n}' },
-  fr: { title: 'Tâches', count: 'Tâches {n}' },
-  de: { title: 'To-dos', count: 'To-dos {n}' },
-  'pt-BR': { title: 'Pendências', count: 'Pendências {n}' },
-  'pt-PT': { title: 'Tarefas', count: 'Tarefas {n}' },
+  'zh-CN': { title: '待办', count: '待办 {n}', due: '{n} 到期' },
+  'zh-TW': { title: '待辦', count: '待辦 {n}', due: '{n} 到期' },
+  en: { title: 'To-dos', count: 'To-dos {n}', due: '{n} due' },
+  ja: { title: 'ToDo', count: 'ToDo {n}', due: '期限 {n}' },
+  ko: { title: '할 일', count: '할 일 {n}', due: '마감 {n}' },
+  es: { title: 'Pendientes', count: 'Pendientes {n}', due: '{n} vencen' },
+  fr: { title: 'Tâches', count: 'Tâches {n}', due: '{n} à échéance' },
+  de: { title: 'To-dos', count: 'To-dos {n}', due: '{n} fällig' },
+  'pt-BR': { title: 'Pendências', count: 'Pendências {n}', due: '{n} vencem' },
+  'pt-PT': { title: 'Tarefas', count: 'Tarefas {n}', due: '{n} a vencer' },
 };
 let quickSessions = [];
 let quickTimer = null;
@@ -775,13 +789,15 @@ async function publishQuickTitles() {
       const mine = (await tasks({ dir: project.id }).catch(() => [])).filter((t) => sessions.has(t.id));
       if (!mine.length) continue;
       const refs = await node('project/references', { dir: project.id }).catch(() => ({ todos: [] }));
-      for (const t of mine) counts.set(t.id, refs.todos.length);
+      const today = localDay();
+      const due = refs.todos.filter((t) => typeof t.due === 'string' && t.due <= today).length;
+      for (const t of mine) counts.set(t.id, { n: refs.todos.length, due });
     }
   }
   const T = pickFrom(QUICK_TITLES, uiLocale);
   for (const sessionId of sessions) {
-    const n = counts.get(sessionId) || 0;
-    const title = n > 0 ? T.count.replace('{n}', n) : T.title;
+    const { n = 0, due = 0 } = counts.get(sessionId) || {};
+    const title = n > 0 ? (due ? `${T.count.replace('{n}', n)} · ${T.due.replace('{n}', due)}` : T.count.replace('{n}', n)) : T.title;
     cindy.ui?.updateContribution?.(QUICK_ID, () => ({ title }), { sessionId })?.catch(() => {});
   }
 }
@@ -790,6 +806,7 @@ async function publishQuickTitles() {
 function boardChanged() {
   channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
   scheduleQuickTitles();
+  scheduleDue();
 }
 
 // 页面工具按 MCP 结果交卷：数据放 structuredContent，失败用 isError。
@@ -968,12 +985,286 @@ cindy.onHostMessage((msg) => {
     }
     return;
   }
-  if (msg.name === 'did-turn-end') scheduleQuickTitles(); // AI 可能直接改了 todos.md
+  if (msg.name === 'did-turn-end') { scheduleQuickTitles(); scheduleDue(); } // AI 可能直接改了 todos.md
   scheduleSection(); // 切换任务不用刷新看板，但看过「刚完成」的任务后侧栏分区要变
   if (msg.name === 'did-session-switched') return;
   channel.postMessage({ type: 'event', name: msg.name, dropped: msg.dropped || 0 });
 });
 
+// ---------- 截止日期提醒：所有未归档项目里已过期、今天、明天到期的待办 ----------
+// 侧栏分区标题和展开的分区、输入框工具栏的「待办」按钮、主视图「今天」页都用这一份。
+// 后台每 10 分钟、看板里改了待办、AI 一轮结束、过了零点时各重算一次。不弹窗、不出声。
+const DUE_REFRESH_MS = 10 * 60 * 1000;
+const DUE_LIST_MAX = 20;
+const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
+let dueState = { today: '', counts: { overdue: 0, today: 0, tomorrow: 0 }, items: [], byProject: {} };
+let dueTimer = null;
+let dueRunning = false;
+let dueDirty = false;
+
+const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function nextDay(day) {
+  const [y, m, d] = day.split('-').map(Number);
+  return localDay(new Date(y, m - 1, d + 1));
+}
+
+/** rows：[{ project:{id,label}, todos:[{line,text,title,due,priority}] }]。「到期」= 已过期 + 今天；明天的只列出来，不进数字。 */
+function dueSummary(rows, today) {
+  const tomorrow = nextDay(today);
+  const items = [];
+  const byProject = {};
+  for (const { project, todos } of rows) {
+    for (const t of todos || []) {
+      if (typeof t.due !== 'string' || t.due > tomorrow) continue;
+      const when = t.due < today ? 'overdue' : t.due === today ? 'today' : 'tomorrow';
+      if (when !== 'tomorrow') byProject[project.id] = (byProject[project.id] || 0) + 1;
+      items.push({ project, line: t.line, text: t.text, title: t.title || t.text, due: t.due, priority: t.priority || null, when });
+    }
+  }
+  items.sort((a, b) => a.due.localeCompare(b.due) || (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3));
+  const counts = { overdue: 0, today: 0, tomorrow: 0 };
+  for (const t of items) counts[t.when] += 1;
+  return { today, counts, items: items.slice(0, DUE_LIST_MAX), byProject };
+}
+
+async function refreshDue() {
+  const [all, layout] = await Promise.all([listProjects(), readLayout().catch(() => ({ archived: {} }))]);
+  const rows = [];
+  // 逐个项目读：单插件的在途 Node 请求有上限。读不到的项目跳过。
+  for (const p of all.filter((x) => !layout.archived[x.id])) {
+    const refs = await node('project/references', { dir: p.id }).catch(() => null);
+    if (refs) rows.push({ project: { id: p.id, label: p.label }, todos: refs.todos });
+  }
+  const next = dueSummary(rows, localDay());
+  if (JSON.stringify(next) === JSON.stringify(dueState)) return;
+  dueState = next;
+  scheduleSection();
+  scheduleQuickTitles();
+  channel.postMessage({ type: 'event', name: 'due-changed', dropped: 0 });
+}
+
+// 串行，一批改动只算一次。
+function scheduleDue(delay = 1500) {
+  if (dueRunning) { dueDirty = true; return; }
+  if (dueTimer) return;
+  dueTimer = setTimeout(async () => {
+    dueTimer = null;
+    dueRunning = true;
+    await refreshDue().catch(() => {});
+    dueRunning = false;
+    if (dueDirty) { dueDirty = false; scheduleDue(); }
+  }, delay);
+}
+
+// 过了零点「今天」「明天」都变了，重算一次（多等 5 秒，免得卡在零点前后）。
+function scheduleMidnight() {
+  const now = new Date();
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5);
+  background(setTimeout(() => { scheduleDue(0); scheduleMidnight(); }, next - now));
+}
+
+// ---------- 「今天」页：所有未归档项目的未完成待办（判断到期和可以勾掉）和没归档的任务 ----------
+async function todayData() {
+  const [all, layout] = await Promise.all([listProjects(), readLayout().catch(() => ({ archived: {} }))]);
+  const rows = [];
+  for (const p of all.filter((x) => !layout.archived[x.id])) {
+    const [refs, list] = await Promise.all([node('project/references', { dir: p.id }).catch(() => null), taskList(p.id)]);
+    rows.push({
+      project: { id: p.id, label: p.label },
+      todos: refs ? refs.todos : null,
+      tasks: list.filter((t) => !t.archived).map(({ id, title, status, lastActivityAt }) => ({ id, title, status, lastActivityAt })),
+    });
+  }
+  return { today: localDay(), rows };
+}
+
+// ---------- 定时日报 / 周报：到点在后台现算，存进收集箱项目的 .cindy/reports/ ----------
+// 设置存插件 /kv 的 reports 键（只在这台电脑上），默认都关。不开任务、不调 AI。
+// 当天（这周）没有内容就不生成文件；同名文件已存在不覆盖；Cindy 没开错过了，下次启动只补最近错过的那一份。
+const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
+const REPORT_KINDS = ['daily', 'weekly'];
+const REPORT_CHECK_MS = 60 * 1000;
+// 文件名的类型和标题、列表的说法；列表的说法和主视图「日报 / 周报」弹窗一致（main-view-i18n.js 的 report）。
+const REPORT_LABELS = {
+  'zh-CN': { dailyFile: '日报', weeklyFile: '周报', daily: '日报 {d}', weekly: '周报 {d}', doneTodos: '完成待办（{n}）：{list}', doneTasks: '完成任务（{n}）：{list}', commitsN: '提交（{n}）：{list}', sep: '；' },
+  'zh-TW': { dailyFile: '日報', weeklyFile: '週報', daily: '日報 {d}', weekly: '週報 {d}', doneTodos: '完成待辦（{n}）：{list}', doneTasks: '完成任務（{n}）：{list}', commitsN: '提交（{n}）：{list}', sep: '；' },
+  en: { dailyFile: 'daily-report', weeklyFile: 'weekly-report', daily: 'Daily report {d}', weekly: 'Weekly report {d}', doneTodos: 'Todos done ({n}): {list}', doneTasks: 'Tasks done ({n}): {list}', commitsN: 'Commits ({n}): {list}', sep: '; ' },
+  ja: { dailyFile: '日報', weeklyFile: '週報', daily: '日報 {d}', weekly: '週報 {d}', doneTodos: '完了した ToDo（{n}）：{list}', doneTasks: '完了したタスク（{n}）：{list}', commitsN: 'コミット（{n}）：{list}', sep: '、' },
+  ko: { dailyFile: '일간보고', weeklyFile: '주간보고', daily: '일간 보고 {d}', weekly: '주간 보고 {d}', doneTodos: '완료한 할 일({n}): {list}', doneTasks: '완료한 작업({n}): {list}', commitsN: '커밋({n}): {list}', sep: ', ' },
+  es: { dailyFile: 'informe-diario', weeklyFile: 'informe-semanal', daily: 'Informe diario {d}', weekly: 'Informe semanal {d}', doneTodos: 'Pendientes hechos ({n}): {list}', doneTasks: 'Tareas hechas ({n}): {list}', commitsN: 'Commits ({n}): {list}', sep: '; ' },
+  fr: { dailyFile: 'rapport-du-jour', weeklyFile: 'rapport-de-la-semaine', daily: 'Rapport du jour {d}', weekly: 'Rapport de la semaine {d}', doneTodos: 'À faire terminés ({n}): {list}', doneTasks: 'Tâches terminées ({n}): {list}', commitsN: 'Commits ({n}): {list}', sep: ' ; ' },
+  de: { dailyFile: 'Tagesbericht', weeklyFile: 'Wochenbericht', daily: 'Tagesbericht {d}', weekly: 'Wochenbericht {d}', doneTodos: 'Erledigte To-dos ({n}): {list}', doneTasks: 'Erledigte Aufgaben ({n}): {list}', commitsN: 'Commits ({n}): {list}', sep: '; ' },
+  'pt-BR': { dailyFile: 'relatorio-diario', weeklyFile: 'relatorio-semanal', daily: 'Relatório diário {d}', weekly: 'Relatório semanal {d}', doneTodos: 'Pendências concluídas ({n}): {list}', doneTasks: 'Tarefas concluídas ({n}): {list}', commitsN: 'Commits ({n}): {list}', sep: '; ' },
+  'pt-PT': { dailyFile: 'relatorio-diario', weeklyFile: 'relatorio-semanal', daily: 'Relatório diário {d}', weekly: 'Relatório semanal {d}', doneTodos: 'Pendentes concluídos ({n}): {list}', doneTasks: 'Tarefas concluídas ({n}): {list}', commitsN: 'Commits ({n}): {list}', sep: '; ' },
+};
+
+function normalReports(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const time = (v) => (typeof v === 'string' && TIME_OF_DAY.test(v) ? v : '18:30');
+  const key = (v) => (typeof v === 'string' && DAY_KEY.test(v) ? v : null);
+  const latest = r.latest && REPORT_KINDS.includes(r.latest.kind) && typeof r.latest.name === 'string' && typeof r.latest.dir === 'string' && Number.isFinite(r.latest.at)
+    ? { kind: r.latest.kind, name: r.latest.name, dir: r.latest.dir, label: String(r.latest.label || ''), at: r.latest.at } : null;
+  const error = r.error && REPORT_KINDS.includes(r.error.kind) && typeof r.error.code === 'string' && Number.isFinite(r.error.at)
+    ? { kind: r.error.kind, code: r.error.code, at: r.error.at } : null;
+  return {
+    daily: { on: r.daily?.on === true, time: time(r.daily?.time) },
+    weekly: { on: r.weekly?.on === true, day: Number.isInteger(r.weekly?.day) && r.weekly.day >= 0 && r.weekly.day <= 6 ? r.weekly.day : 5, time: time(r.weekly?.time) },
+    done: { daily: key(r.done?.daily), weekly: key(r.done?.weekly) },
+    latest,
+    error,
+  };
+}
+
+function changeReports(change) {
+  const run = layoutQueue.then(async () => {
+    const kv = await readKv();
+    const reports = normalReports(kv.reports);
+    change(reports);
+    const res = await fetch('/kv', { method: 'PUT', body: JSON.stringify({ ...kv, reports }) });
+    if (!res.ok) throw codeError('SAVE_FAILED', `HTTP ${res.status}`);
+    return reports;
+  });
+  layoutQueue = run.catch(() => {});
+  return run;
+}
+
+/**
+ * 最近一次到点（不晚于 now）的时段。key：日报是那天的日期，周报是那周周一的日期；
+ * 统计范围 [since, until)：那天（那周）整段。生成时还没到的部分本来就没有提交和任务活动；
+ * 用整段是因为勾掉的待办只记到日期（按当天中午算），上午生成的日报也要算上今天勾掉的。
+ */
+function reportSlot(kind, settings, now) {
+  const [hh, mm] = settings[kind].time.split(':').map(Number);
+  const d = new Date(now);
+  let slot = new Date(d.getFullYear(), d.getMonth(), d.getDate(), hh, mm);
+  const shift = (days) => new Date(slot.getFullYear(), slot.getMonth(), slot.getDate() + days, hh, mm);
+  let start;
+  let end;
+  if (kind === 'daily') {
+    if (slot.getTime() > now) slot = shift(-1);
+    start = new Date(slot.getFullYear(), slot.getMonth(), slot.getDate());
+    end = new Date(slot.getFullYear(), slot.getMonth(), slot.getDate() + 1);
+  } else {
+    slot = shift(-((slot.getDay() - settings.weekly.day + 7) % 7));
+    if (slot.getTime() > now) slot = shift(-7);
+    start = new Date(slot.getFullYear(), slot.getMonth(), slot.getDate() - ((slot.getDay() + 6) % 7));
+    end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
+  }
+  return { key: localDay(start), at: slot.getTime(), since: start.getTime(), until: end.getTime() };
+}
+
+/** 和主视图弹窗「复制」出来的一样：每个项目一节，每类一行。 */
+function reportText(kind, slot, res, L) {
+  const first = new Date(slot.since);
+  const last = new Date(slot.until - 1);
+  const d = kind === 'daily' || localDay(first) === localDay(last) ? localDay(first)
+    : `${localDay(first)} ~ ${first.getFullYear() === last.getFullYear() ? localDay(last).slice(5) : localDay(last)}`;
+  const fill = (s, vars) => s.replace(/\{(\w+)\}/g, (_, k) => vars[k]);
+  const out = [`## ${fill(L[kind], { d })}`, ''];
+  for (const sec of res.sections) {
+    out.push(`### ${sec.project.label}`);
+    const line = (key, rows) => { if (rows.length) out.push(`- ${fill(L[key], { n: rows.length, list: rows.join(L.sep) })}`); };
+    line('doneTodos', sec.todos.map((t) => (t.parent ? `${t.parent} / ${t.title}` : t.title)));
+    line('doneTasks', sec.tasks.map((t) => t.title));
+    line('commitsN', sec.commits.map((c) => `\`${c.hash}\` ${c.subject}`));
+    out.push('');
+  }
+  return out.join('\n').trim() + '\n';
+}
+
+async function generateReport(kind, slot) {
+  const inbox = (await listProjects()).find(isInbox);
+  if (!inbox) throw codeError('NO_INBOX');
+  const res = await report({ since: slot.since, until: slot.until });
+  if (!res.sections.length) return { empty: true };
+  const L = pickFrom(REPORT_LABELS, uiLocale);
+  const name = `${L[`${kind}File`]}-${slot.key}.md`;
+  const written = await node('project/write-report', { dir: inbox.id, name, content: reportText(kind, slot, res, L) });
+  return { name, dir: inbox.id, label: inbox.label, existed: written.existed };
+}
+
+let reportsRunning = false;
+async function checkReports(now = Date.now()) {
+  if (reportsRunning) return;
+  reportsRunning = true;
+  try {
+    const settings = normalReports((await readKv()).reports);
+    for (const kind of REPORT_KINDS) {
+      if (!settings[kind].on) continue;
+      const slot = reportSlot(kind, settings, now);
+      if (settings.done[kind] && settings.done[kind] >= slot.key) continue;
+      let result;
+      try {
+        result = await generateReport(kind, slot);
+      } catch (err) {
+        result = { error: err.code || (/^[A-Z_]+$/.test(err.message) ? err.message : 'FAILED') };
+      }
+      // 出错也记下这个时段已处理，不每分钟重试；错误显示在弹窗里。
+      await changeReports((r) => {
+        r.done[kind] = slot.key;
+        if (result.error) r.error = { kind, code: result.error, at: now };
+        else {
+          if (r.error?.kind === kind) r.error = null;
+          if (result.name) r.latest = { kind, name: result.name, dir: result.dir, label: result.label, at: now };
+        }
+      });
+      if (result.name) channel.postMessage({ type: 'event', name: 'report-generated', dropped: 0 });
+    }
+  } finally {
+    reportsRunning = false;
+  }
+}
+
+async function reportSettings() {
+  const [kv, all] = await Promise.all([readKv(), listProjects()]);
+  const inbox = all.find(isInbox);
+  const { daily, weekly, latest, error } = normalReports(kv.reports);
+  return { daily, weekly, latest, error, inbox: inbox ? { id: inbox.id, label: inbox.label } : null };
+}
+
+/** 改开关和时间。刚打开时把当前时段记为已处理：从下一次到点开始生成，不在打开的这一刻补一份。 */
+async function setReportSettings(args) {
+  const want = {};
+  for (const kind of REPORT_KINDS) {
+    const v = args?.[kind];
+    if (!v || typeof v.on !== 'boolean' || !TIME_OF_DAY.test(v.time)) throw codeError('INVALID_SETTINGS');
+    if (kind === 'weekly' && !(Number.isInteger(v.day) && v.day >= 0 && v.day <= 6)) throw codeError('INVALID_SETTINGS');
+    want[kind] = kind === 'weekly' ? { on: v.on, day: v.day, time: v.time } : { on: v.on, time: v.time };
+  }
+  if ((want.daily.on || want.weekly.on) && !(await listProjects()).some(isInbox)) throw codeError('NO_INBOX');
+  const now = Date.now();
+  await changeReports((r) => {
+    for (const kind of REPORT_KINDS) {
+      const was = r[kind].on;
+      r[kind] = want[kind];
+      if (want[kind].on && !was) r.done[kind] = reportSlot(kind, r, now).key;
+    }
+  });
+  return reportSettings();
+}
+
+async function readReportFile({ dir, name }) {
+  await requireProject(dir);
+  const doc = await node('project/read-report', { dir, name });
+  if (!doc) throw codeError('NOT_FOUND');
+  return doc;
+}
+
+Object.assign(OPS, { todayData, dueState: () => dueState, reportSettings, setReportSettings, readReport: readReportFile });
+
+// 后台定时器。unref 只在 Node（测试）里有：不让这些定时器拖住进程退出；插件运行时没有这个方法，照常计时。
+const background = (timer) => { timer?.unref?.(); return timer; };
+
+function startReminders() {
+  scheduleDue(3000);
+  background(setInterval(() => scheduleDue(0), DUE_REFRESH_MS));
+  scheduleMidnight();
+  background(setTimeout(() => checkReports().catch(() => {}), 15000));
+  background(setInterval(() => checkReports().catch(() => {}), REPORT_CHECK_MS));
+}
+
 let companionSeq;
 cindy.companions?.watch?.()?.catch?.(() => {});
 startSection().catch(() => {});
+startReminders();

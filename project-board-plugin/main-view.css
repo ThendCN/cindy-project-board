@@ -273,3 +273,41 @@ body.searching #board, body.searching #overview { display: none !important; }
 .tl-text.link { cursor: pointer; }
 .tl-text.link:hover { text-decoration: underline; }
 .tl-more { display: block; margin: 8px auto 0; }
+
+/* 「今天」页 */
+.today-page { padding: 16px 24px 32px; display: flex; flex-direction: column; gap: 12px; max-width: 1100px; }
+.today-card { display: flex; flex-direction: column; }
+.today-head { display: flex; align-items: center; gap: 8px; margin: 14px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.today-head:first-child { margin-top: 0; }
+.today-head .count { font-weight: 400; }
+.today-head button { margin-left: auto; padding: 1px 10px; font-size: 12px; }
+.today-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--hover); border-radius: 0; background: transparent; padding: 5px 4px; }
+.today-row:last-child { border-bottom: 0; }
+.today-row.later { opacity: .75; }
+.today-task:hover, .today-title:hover { background: var(--hover); }
+.today-title { flex: 1; min-width: 0; display: flex; flex-direction: column; text-align: left; border: 0; border-radius: 6px; background: transparent; padding: 0 4px; overflow-wrap: anywhere; }
+.today-sub, .today-project, .today-when { color: var(--muted); font-size: 11.5px; }
+.today-project { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.today-when { flex: none; }
+.today-row .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.today-row .dot.attention { background: #d69e2e; }
+.today-row .dot.running { background: var(--accent); }
+.today-row .dot.done { background: #2f855a; }
+.report-banner { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); overflow-wrap: anywhere; }
+.report-banner span { flex: 1; min-width: 0; }
+.report-banner button { flex: none; padding: 1px 10px; }
+/* 任务做完、待办还没勾 */
+.tick-chip { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 3px 0 8px; font-size: 11.5px; line-height: 20px; border-radius: 9999px; color: #256a43; background: color-mix(in srgb, #2f855a 14%, transparent); border: 1px solid color-mix(in srgb, #2f855a 35%, transparent); white-space: nowrap; }
+.tick-chip button { padding: 0 8px; font-size: 11.5px; line-height: 18px; border: 0; }
+.tick-chip .tick-ok { background: var(--card); font-weight: 600; }
+.tick-chip .tick-no { background: transparent; color: inherit; padding: 0 5px; }
+.todo.flash { animation: flash 2s ease-out; }
+@keyframes flash { from { background: color-mix(in srgb, #d69e2e 30%, transparent); } to { background: transparent; } }
+/* 日报弹窗的定时生成 */
+.sched { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
+.sched-title { font-weight: 600; margin-bottom: 4px; }
+.sched-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 3px 0; }
+.sched-name { font-weight: 600; min-width: 56px; }
+.sched-line input[type="time"], .sched-line select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 1px 6px; }
+.sched-range { color: var(--muted); font-size: 12px; }
+.sched .meta { white-space: pre-line; word-break: normal; }

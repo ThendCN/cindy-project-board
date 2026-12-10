@@ -1269,8 +1269,45 @@ async function references({ dir }) {
   return {
     knowledge: knowledge.map(({ name, title }) => ({ name, title })),
     notes: Boolean(notes?.content.trim()),
-    todos: todos ? parseTodos(todos.content).filter((t) => !t.done).map(({ line, text, group }) => ({ line, text, group })) : [],
+    todos: todos ? parseTodos(todos.content).filter((t) => !t.done).map(({ line, text, group, title, due, priority }) => ({ line, text, group, title, due, priority })) : [],
   };
+}
+
+// ---------- 定时日报 / 周报：写进收集箱的 .cindy/reports/，不放进资料库 ----------
+const REPORTS_DIR = '.cindy/reports';
+// 文件名：类型-日期.md，类型是界面语言的「日报」「周报」等（字母、数字、空格、下划线、连字符），日期是 YYYY-MM-DD。
+const REPORT_NAME = /^[\p{L}\p{N}_ -]{1,30}-\d{4}-\d{2}-\d{2}\.md$/u;
+const MAX_REPORT = 512 * 1024;
+
+function reportFile(name) {
+  if (typeof name !== 'string' || !REPORT_NAME.test(name) || name !== name.trim()) throw new Error('name must look like daily-2026-12-10.md');
+  return path.join(REPORTS_DIR, name);
+}
+
+/**
+ * 写一份报告。同名文件已存在就不写（用户可能改过），返回 existed:true。
+ * 每一步都重新核对路径：reports 目录建好后再算一次真实路径，确认仍在项目里；文件本身独占新建，名字上已有文件或软链接都不覆盖。
+ */
+async function writeReport({ dir, name, content }) {
+  const rel = reportFile(name);
+  if (typeof content !== 'string' || !content || Buffer.byteLength(content) > MAX_REPORT) throw new Error('content must be 1 byte to 512 KB');
+  await fs.mkdir(await projectPath(dir, REPORTS_DIR), { recursive: true });
+  const folder = await projectPath(dir, REPORTS_DIR);
+  const file = await projectPath(dir, rel);
+  if (path.dirname(file) !== folder) throw outsideProject(rel);
+  try {
+    await createExclusive(file, content, { encoding: 'utf8' });
+  } catch (err) {
+    if (err.code === 'EEXIST') return { ok: true, existed: true };
+    throw err;
+  }
+  return { ok: true, existed: false };
+}
+
+/** 读一份报告；不存在返回 null。 */
+async function readReport({ dir, name }) {
+  const doc = await readDoc(dir, reportFile(name));
+  return doc && { content: doc.content, truncated: doc.truncated };
 }
 
 /** 本项目看板页：未完成的待办、资料库文档、最近 3 条收集的资料、待确认的知识数。只读文件，不跑 git。 */
@@ -1328,6 +1365,8 @@ const METHODS = {
   'project/accept-candidate': serialized(acceptCandidate),
   'project/reject-candidate': serialized(rejectCandidate),
   'project/create-worktree': serialized(createWorktree),
+  'project/write-report': serialized(writeReport),
+  'project/read-report': readReport,
   'project/remove-worktree': serialized(removeWorktree),
 };
 
