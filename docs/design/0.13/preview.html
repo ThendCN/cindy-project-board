@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<title>项目看板 0.13 关键界面预览（示意数据）</title>
+<style>
+:root{--bg:#f7f7f5;--card:#fff;--fg:#262626;--muted:#7a7a76;--line:#d7d7d4;--hover:#ececea;--accent:#262626;--accent-fg:#fff;--danger:#d14343;--warn:#b7791f;--ok:#2f855a;--run:#2b6cb0}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#9a9a96;font:13px/1.55 system-ui,"Noto Sans CJK SC",sans-serif;color:var(--fg)}
+.frame{background:var(--bg);margin:20px;border-radius:12px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.15)}
+.cap{background:#2d2d2b;color:#eee;padding:8px 16px;font-size:12.5px}
+.cap b{font-size:14px;margin-right:8px}
+.shell{display:grid;grid-template-columns:220px 1fr}
+.rail{border-right:1px solid var(--line);padding:14px 8px;display:flex;flex-direction:column;gap:2px;min-height:560px}
+.ri{border-radius:8px;padding:6px 10px}
+.ri.on{background:var(--hover)}
+.ri .n{display:block;font-weight:500}
+.ri .b{font-size:11.5px;color:var(--muted)}
+.grp{font-size:11.5px;color:var(--muted);font-weight:600;margin:12px 10px 4px;display:flex;justify-content:space-between}
+.arch{margin-top:auto;border-top:1px solid var(--line);padding:8px 10px 0;color:var(--muted);font-size:12px}
+.top{padding:14px 22px 10px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
+.top h1{font-size:16px;margin:0 auto 0 0}
+button,.btn{font:inherit;border-radius:999px;border:1px solid var(--line);background:var(--card);padding:3px 12px;color:var(--fg);white-space:nowrap}
+.btn.ghost{background:transparent}
+.btn.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.btn.ai::before{content:"✦ "}
+.btn.sm{font-size:12px;padding:1px 10px}
+.main{padding:16px 22px 26px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.card h2{font-size:14px;margin:0 0 8px;display:flex;align-items:center;gap:6px}
+.card h2 .acts{margin-left:auto;display:flex;gap:6px;font-weight:400}
+.count{color:var(--muted);font-weight:400}
+.grid2{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.pc strong{display:block}
+.pc small{color:var(--muted)}
+.badges{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
+.bd{font-size:11.5px;border-radius:999px;padding:0 8px;background:var(--hover)}
+.bd.att{background:#fdecc8;color:#8a5a00}.bd.run{background:#dbe9fb;color:#1f4f8a}.bd.err{background:#fbe0e0;color:#a12d2d}.bd.done{background:#dcefe2;color:#256a43}
+.health{margin-top:8px;border-top:1px dashed var(--line);padding-top:6px;font-size:12px;color:var(--warn)}
+.health div::before{content:"⚠ "}
+.health div.info{color:var(--muted)}
+.health div.info::before{content:"ⓘ "}
+.strip{margin-bottom:12px}
+.due{display:flex;align-items:center;gap:8px;padding:5px 4px;border-bottom:1px solid var(--hover)}
+.due:last-child{border:0}
+.due .p{font-size:11.5px;color:var(--muted);min-width:70px}
+.due .t{flex:1}
+.dl{font-size:11.5px;border-radius:6px;padding:0 6px;border:1px solid var(--line);color:var(--muted)}
+.dl.over{border-color:#e9a5a5;color:var(--danger);background:#fdf0f0}
+.dl.today{border-color:#e7c37a;color:#8a5a00;background:#fff7e6}
+.pri{font-size:11.5px;color:var(--danger);font-weight:600}
+.pri.mid{color:var(--warn)}
+.todo{display:flex;align-items:flex-start;gap:8px;padding:5px 2px}
+.todo.sub{padding-left:26px}
+.todo input{margin-top:3px}
+.todo .t{flex:1}
+.todo .t small{color:var(--muted)}
+.prog{font-size:11.5px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:0 7px}
+.bar{height:4px;background:var(--hover);border-radius:4px;width:60px;display:inline-block;vertical-align:middle;margin-left:4px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--ok)}
+.sug{display:inline-flex;align-items:center;gap:4px;font-size:12px;border:1px solid var(--line);border-radius:999px;padding:0 4px 0 9px;background:var(--bg)}
+.sug .why{color:var(--muted);font-size:11px}
+.sug select{font:inherit;border:0;background:transparent}
+.selbar{display:flex;align-items:center;gap:8px;margin-top:10px;padding:8px 10px;border-radius:10px;background:var(--hover);font-size:12.5px}
+.dlg{width:640px;margin:24px auto;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+.dlg h3{margin:0 0 4px;font-size:15px}
+.seg{display:inline-flex;gap:2px;padding:2px;background:var(--hover);border-radius:9px}
+.seg span{padding:2px 10px;border-radius:7px;font-size:12.5px}
+.seg .on{background:var(--card);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.1)}
+.md{border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-top:10px;background:var(--bg);font-size:12.5px;max-height:330px;overflow:hidden}
+.md h4{margin:6px 0 2px;font-size:13px}
+.md ul{margin:2px 0 6px;padding-left:18px}
+.md code{font-size:11.5px;color:var(--muted)}
+.foot{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;align-items:center}
+.foot .note{margin-right:auto;font-size:12px;color:var(--muted)}
+.tl-day{display:grid;grid-template-columns:90px 1fr;gap:10px;padding:8px 0;border-bottom:1px solid var(--hover)}
+.tl-day .d{font-weight:600;font-size:12.5px}
+.tl-day .d small{display:block;color:var(--muted);font-weight:400}
+.ev{display:flex;gap:8px;align-items:baseline;padding:1px 0}
+.ev .k{font-size:11px;border-radius:5px;padding:0 6px;min-width:44px;text-align:center}
+.k.c{background:#ececf8;color:#4a4a8a}.k.t{background:#dbe9fb;color:#1f4f8a}.k.x{background:#dcefe2;color:#256a43}
+.ev code{color:var(--muted);font-size:11.5px}
+textarea{width:100%;font:inherit;font-size:12.5px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--bg);resize:none;color:var(--fg)}
+.hint{font-size:12px;color:var(--muted);margin:2px 0 8px}
+.row{display:flex;gap:16px;align-items:flex-start}
+.menu{position:absolute;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.15);padding:4px;font-size:12.5px;width:170px}
+.menu div{padding:5px 10px;border-radius:6px}.menu div.h{background:var(--hover)}
+.menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin-top:6px}
+</style>
+<style>
+.sec{font-size:12px;font-weight:600;color:var(--muted);margin:14px 0 4px;display:flex;gap:6px;align-items:center}
+.sec:first-child{margin-top:0}
+.sec .count{font-weight:400}
+.tk{display:flex;align-items:center;gap:8px;padding:5px 4px;border-bottom:1px solid var(--hover)}
+.tk:last-child{border:0}
+.tk .t{flex:1}
+.tk .p{font-size:11.5px;color:var(--muted);min-width:80px}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.dot.run{background:var(--run)}.dot.done{background:var(--ok)}.dot.att{background:#d69e2e}.dot.err{background:var(--danger)}
+.donechip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;border-radius:999px;padding:0 4px 0 8px;background:#dcefe2;color:#256a43;border:1px solid #b9dcc5;white-space:nowrap}
+.donechip b{font-weight:600;cursor:pointer;padding:0 6px;border-radius:999px;background:#fff}
+.donechip i{font-style:normal;color:#5a8a6d;padding:0 4px;cursor:pointer}
+.banner{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;background:#eef4ff;border:1px solid #cddcf5;margin-bottom:12px;font-size:12.5px}
+.banner .btn{margin-left:auto}
+.sb{width:280px;background:#efefed;border-right:1px solid var(--line);padding:10px 8px;font-size:12.5px}
+.sb .nav{padding:5px 10px;border-radius:7px;color:var(--fg)}
+.sb .sh{display:flex;align-items:center;gap:6px;padding:6px 10px;margin-top:8px;font-weight:600}
+.sb .sh small{font-weight:400;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb .grph{font-size:11.5px;color:var(--muted);margin:8px 10px 2px;display:flex;justify-content:space-between}
+.sb .it{display:flex;gap:6px;align-items:center;padding:3px 10px 3px 14px}
+.sb .it .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb .it small{color:var(--muted);font-size:11px}
+.sb .hint{margin:6px 10px 0;font-size:11px}
+.composer{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:10px 12px;width:520px}
+.composer .ph{color:var(--muted);min-height:40px}
+.composer .bar2{display:flex;gap:8px;align-items:center;margin-top:6px}
+.switch{display:inline-block;width:30px;height:17px;border-radius:999px;background:var(--line);position:relative;vertical-align:middle}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#fff}
+.switch.on{background:var(--ok)}.switch.on::after{left:15px}
+.sched{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}
+.sched .line{display:flex;align-items:center;gap:10px;padding:4px 0;font-size:12.5px}
+.sched .line .lbl{width:52px;font-weight:600}
+.sched .sel{border:1px solid var(--line);border-radius:7px;padding:1px 8px;background:var(--bg)}
+.sched .off{color:var(--muted)}
+.files{font-family:ui-monospace,monospace;font-size:12px;line-height:1.7;margin:0}
+</style>
+
+<!-- ① 今天视图 -->
+<section class="frame" id="f-today">
+  <div class="cap"><b>① 「今天」视图</b>左栏最上面新增「今天」：所有项目里到期的待办、可以勾掉的待办、等你处理、正在跑、刚完成，一页看完（功能 6，含 4、5、7 的入口）</div>
+  <div class="shell">
+    <nav class="rail">
+      <div class="ri on"><span class="n">今天</span><span class="b">3 到期 · 2 可勾掉</span></div>
+      <div class="ri"><span class="n">全部项目</span></div>
+      <div class="grp"><span>软件</span><span>3</span></div>
+      <div class="ri"><span class="n">项目看板</span><span class="b">● 1 运行中</span></div>
+      <div class="ri"><span class="n">冒险者公会</span><span class="b">● 1 等你确认</span></div>
+      <div class="ri"><span class="n">个人网站</span><span class="b">4 条待办</span></div>
+      <div class="grp"><span>硬件</span><span>2</span></div>
+      <div class="ri"><span class="n">桌面机械臂</span><span class="b">7 条待办</span></div>
+      <div class="ri"><span class="n">3D 打印收纳盒</span><span class="b">● 1 刚完成</span></div>
+      <div class="grp"><span>未分组</span><span>1</span></div>
+      <div class="ri"><span class="n">收集箱</span><span class="b">3 条待分拣</span></div>
+    </nav>
+    <div>
+      <div class="top"><h1>今天 <span class="count" style="font-size:13px;font-weight:400">12-10 周四</span></h1><span class="btn ghost">日报 / 周报</span><span class="btn ghost">刷新</span></div>
+      <div class="main">
+        <div class="banner">📄 今天的日报已生成：收集箱 / .cindy/reports/日报-2026-12-10.md<span class="btn sm">查看</span></div>
+        <div class="card">
+          <div class="sec">到期待办 <span class="count">已过期 1 · 今天 2 · 明天 1</span></div>
+          <div class="due"><input type="checkbox"><span class="dl over">已过期 12-07</span><span class="pri">⏫</span><span class="t">给机械臂底座换 M4 螺丝孔</span><span class="p">桌面机械臂</span></div>
+          <div class="due"><input type="checkbox"><span class="dl today">今天</span><span class="pri mid">🔼</span><span class="t">0.13 设计稿给闹总确认</span><span class="p">项目看板</span></div>
+          <div class="due"><input type="checkbox"><span class="dl today">今天</span><span class="t">公会第三章任务文案</span><span class="p">冒险者公会</span></div>
+          <div class="due" style="opacity:.75"><input type="checkbox"><span class="dl">明天</span><span class="t">收纳盒卡扣改 0.2 mm 间隙</span><span class="p">3D 打印收纳盒</span></div>
+
+          <div class="sec">可以勾掉 <span class="count">任务已完成，待办还没勾</span><span style="margin-left:auto" class="btn sm">全部勾上（2）</span></div>
+          <div class="tk"><span class="dot done"></span><span class="t">侧栏加「到期」分组<br><small style="color:var(--muted)">任务：侧栏加「到期」分组 · 刚完成 · 分支 cindy/todo-a1b2 未合并</small></span><span class="p">项目看板</span><span class="donechip">✓ 勾上 <i>×</i></span></div>
+          <div class="tk"><span class="dot done"></span><span class="t">导出 STL 给打印店<br><small style="color:var(--muted)">任务：导出 STL 给打印店 · 20 分钟前</small></span><span class="p">3D 打印收纳盒</span><span class="donechip">✓ 勾上 <i>×</i></span></div>
+
+          <div class="sec">等你处理 <span class="count">1</span></div>
+          <div class="tk"><span class="dot att"></span><span class="t">公会 0.3 章节结构：要你选 A / B</span><span class="p">冒险者公会</span><small style="color:var(--muted)">等你确认 · 5 分钟前</small></div>
+
+          <div class="sec">正在跑 <span class="count">1</span></div>
+          <div class="tk"><span class="dot run"></span><span class="t">0.13：今天视图</span><span class="p">项目看板</span><small style="color:var(--muted)">运行中 · 刚刚</small></div>
+
+          <div class="sec">刚完成 <span class="count">1</span></div>
+          <div class="tk"><span class="dot done"></span><span class="t">收纳盒卡扣第二版切片</span><span class="p">3D 打印收纳盒</span><small style="color:var(--muted)">1 小时前</small></div>
+        </div>
+        <p class="hint" style="margin-top:8px">点待办 → 跳到那个项目并定位到这一条；点任务 → 打开任务。归档的项目不算。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ② 待办卡上的提示 -->
+<section class="frame" id="f-todo-done">
+  <div class="cap"><b>② 任务做完 → 提示勾待办</b>从待办派出去的任务停下了、待办还没勾，就在这一行亮出「✓ 勾上」；点了写 ✅ 日期，点 × 这次不勾（功能 4，推荐方案 A）</div>
+  <div class="main row">
+    <div class="card" style="flex:1.2">
+      <h2>待办 <span class="count">9</span><span class="acts"><span class="btn sm ghost">选择</span><span class="btn sm ai">让 AI 整理</span></span></h2>
+      <div class="todo"><input type="checkbox"><span class="t">侧栏加「到期」分组 <span class="donechip">任务已完成 · <b>✓ 勾上</b><i title="这次不勾">×</i></span></span></div>
+      <div class="todo"><input type="checkbox"><span class="t">「今天」视图 <span class="bd run" style="font-size:11.5px">● 运行中</span></span></div>
+      <div class="todo"><input type="checkbox"><span class="t">修 Windows 上路径显示 <span class="dl over">已过期 12-07</span> <span class="pri">⏫</span></span></div>
+      <div class="todo"><input type="checkbox" checked><span class="t" style="color:var(--muted);text-decoration:line-through">工具栏按钮显示过期数</span> <small style="color:var(--muted)">✅ 12-10</small></div>
+    </div>
+    <div class="card" style="flex:1">
+      <h2>什么时候亮</h2>
+      <ul style="margin:0;padding-left:18px;font-size:12.5px">
+        <li>这条待办是从看板派出去的（看板记着它对应哪个任务）</li>
+        <li>那个任务现在是「刚完成」或「空闲」</li>
+        <li>待办还没勾（AI 自己勾了就不亮）</li>
+        <li>没被你点过 ×；点过 × 后任务又跑起来、再次完成，会再亮</li>
+      </ul>
+      <h2 style="margin-top:12px">点「勾上」后 todos.md</h2>
+<pre style="margin:0;font-size:12px;white-space:pre-wrap">- [x] 侧栏加「到期」分组 ✅ 2026-12-10</pre>
+    </div>
+  </div>
+</section>
+
+<!-- ③ 提醒 -->
+<section class="frame" id="f-reminder">
+  <div class="cap"><b>③ 截止日期提醒（不加权限）</b>侧栏「任务」分区标题带上到期数，分区里最上面是「到期」组；输入框工具栏的「待办」按钮带上本项目的过期数（功能 5，推荐方案 A）</div>
+  <div style="display:flex">
+    <div class="sb">
+      <div class="nav">＋ 新建任务</div>
+      <div class="nav">全部任务</div>
+      <div class="sh">▾ <span>任务</span> <small>2 到期 · 1 运行中 · 1 刚完成</small></div>
+      <div class="grph"><span style="color:var(--danger)">到期</span><span>3</span></div>
+      <div class="it"><span class="dl over">过期</span><span class="t">给机械臂底座换 M4 螺丝孔</span><small>机械臂</small></div>
+      <div class="it"><span class="dl today">今天</span><span class="t">0.13 设计稿给闹总确认</span><small>看板</small></div>
+      <div class="it"><span class="dl">明天</span><span class="t">收纳盒卡扣改间隙</span><small>收纳盒</small></div>
+      <div class="grph"><span>运行中</span><span>1</span></div>
+      <div class="it"><span class="dot run"></span><span class="t">0.13：今天视图</span><small>看板</small></div>
+      <div class="grph"><span>刚完成</span><span>1</span></div>
+      <div class="it"><span class="dot done"></span><span class="t">收纳盒卡扣第二版切片</span><small>收纳盒</small></div>
+      <p class="hint">到期的待办在「项目看板 → 今天」里勾掉</p>
+      <div class="nav" style="margin-top:10px">项目看板</div>
+    </div>
+    <div style="flex:1;padding:20px 24px;display:flex;flex-direction:column;gap:18px">
+      <div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px">输入框（当前任务在「桌面机械臂」项目里）</div>
+        <div class="composer"><div class="ph">给 AI 发消息…</div><div class="bar2"><span class="btn sm">＋</span><span class="btn sm">待办 7 · 1 过期</span><span style="margin-left:auto" class="btn sm primary">发送</span></div></div>
+      </div>
+      <div class="card" style="max-width:560px">
+        <h2>规则</h2>
+        <ul style="margin:0;padding-left:18px;font-size:12.5px">
+          <li>「到期」= 已过期 + 今天到期，进标题数字；明天到期只列出来，不进数字</li>
+          <li>后台每 10 分钟、看板里改了待办、过了零点，各重算一次；归档的项目不算</li>
+          <li>没有到期的待办时，标题和按钮和 0.12 一样</li>
+          <li>不弹窗、不出声。要主动弹提示得加 notify 新权限（方案 B）</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ④ 定时生成 -->
+<section class="frame" id="f-schedule">
+  <div class="cap"><b>④ 日报 / 周报定时生成</b>弹窗底部新增「定时生成」，两个开关默认都关（图里是打开日报后的样子）；到点在后台现算，存进收集箱的 .cindy/reports/（功能 7，推荐方案 A）</div>
+  <div class="row" style="padding:0 20px 10px">
+  <div class="dlg" style="margin:20px 0;flex:none">
+    <h3>日报 / 周报</h3>
+    <div style="display:flex;gap:10px;align-items:center;margin-top:8px"><span class="seg"><span class="on">今天</span><span>昨天</span><span>本周</span><span>上周</span><span>自定义</span></span><span style="font-size:12px;color:var(--muted)">2026-12-10</span></div>
+    <div class="md" style="max-height:120px">
+      <b style="font-size:14px">日报 2026-12-10</b>
+      <h4>项目看板</h4>
+      <ul><li>完成待办：工具栏按钮显示过期数</li><li>提交 4 个：<code>3c1d2e0</code> 侧栏到期分组 …</li></ul>
+    </div>
+    <div class="sched">
+      <div style="font-weight:600;font-size:13px;margin-bottom:4px">定时生成</div>
+      <div class="line"><span class="switch on"></span><span class="lbl">日报</span>每天 <span class="sel">18:30 ▾</span><span class="off">统计当天 0 点到生成时</span></div>
+      <div class="line"><span class="switch"></span><span class="lbl">周报</span><span class="off">每周 <span class="sel">周五 ▾</span> <span class="sel">18:30 ▾</span> 统计本周一到生成时</span></div>
+      <p class="hint" style="margin:6px 0 0">存到「收集箱」项目的 .cindy/reports/，不放进资料库。当天没有内容就不生成；同名文件已存在不覆盖；电脑没开错过了，下次启动只补最近一份。设置只存在这台电脑。上次生成：12-09 18:30</p>
+    </div>
+    <div class="foot"><span class="btn">下载 .md</span><span class="btn primary">复制</span></div>
+  </div>
+  <div class="card" style="margin-top:20px;flex:1">
+    <h2>收集箱里生成的文件</h2>
+<pre class="files">~/收集箱/.cindy/reports/
+  日报-2026-12-08.md
+  日报-2026-12-09.md
+  日报-2026-12-10.md
+  周报-2026-12-07.md   ← 用那周周一的日期</pre>
+    <p class="hint" style="margin-top:8px">普通 Markdown，内容和弹窗里「复制」出来的一样。AI、微信伙伴都能直接读到。生成后总览和「今天」页顶部显示「今天的日报已生成 · 查看」。</p>
+  </div>
+  </div>
+</section>
+<script>
+if (location.hash) for (const f of document.querySelectorAll(".frame")) f.hidden = "#" + f.id !== location.hash;
+</script>
+</html>
