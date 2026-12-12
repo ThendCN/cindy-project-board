@@ -242,11 +242,20 @@ body.searching #board, body.searching #overview { display: none !important; }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 #group-name { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin: 8px 0; }
 /* 项目体检 */
-.pc-health { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); font-size: 12px; display: flex; flex-direction: column; gap: 2px; text-align: left; }
-.pc-health .warn { color: var(--warn, #b7791f); }
-.pc-health .warn::before { content: "⚠ "; }
-.pc-health .info { color: var(--muted); }
-.pc-health .info::before { content: "ⓘ "; }
+.pc-health { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); font-size: 12px; display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.pc-health .hrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pc-health .hmsg { flex: 1; min-width: 140px; }
+.pc-health .hmsg.warn { color: var(--warn, #b7791f); }
+.pc-health .hmsg.warn::before { content: "⚠ "; }
+.pc-health .hmsg.info { color: var(--muted); }
+.pc-health .hmsg.info::before { content: "ⓘ "; }
+.pc-health .hacts { display: flex; gap: 4px; flex: none; margin-left: auto; }
+.pc-health .hbtn { font: inherit; font-size: 11px; line-height: 1.4; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; white-space: nowrap; }
+.pc-health .hbtn:hover { background: var(--hover); }
+.pc-health .hbtn.ai::before { content: "✦ "; }
+.pc-health .hbtn.danger { color: var(--danger, #d14343); border-color: color-mix(in srgb, var(--danger, #d14343) 45%, transparent); }
+.pc-health .hbtn.confirm { background: var(--danger, #d14343); color: #fff; border-color: var(--danger, #d14343); }
+.rep { display: inline-flex; align-items: center; font-size: 11px; line-height: 1.4; border-radius: 6px; padding: 0 6px; border: 1px solid color-mix(in srgb, var(--run, #2b6cb0) 35%, transparent); color: var(--run, #2b6cb0); background: color-mix(in srgb, var(--run, #2b6cb0) 10%, transparent); white-space: nowrap; }
 /* 分段按钮（日报时间段、时间线筛选） */
 .seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--hover); }
 .seg button { border: 0; border-radius: 6px; background: transparent; padding: 3px 10px; font-size: 12px; }

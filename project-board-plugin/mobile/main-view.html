@@ -1,0 +1,1138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Project Board</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: var(--surface, #f6f6f4);
+  --card: var(--surface-elevated, #ffffff);
+  --chip: var(--surface-chip, #ecece9);
+  --fg: var(--text-primary, #1f1f1f);
+  --muted: var(--text-secondary, #6e6e6a);
+  --dim: var(--text-tertiary, #94948f);
+  --line: var(--border, rgba(0, 0, 0, .11));
+  --line-strong: var(--border-strong, rgba(0, 0, 0, .2));
+  --err: var(--status-error, #d14343);
+  --ok: var(--status-done, #2f855a);
+  --warn: #b7791f;
+  --run: #2b6cb0;
+  --accent: #222222;
+  --accent-fg: #ffffff;
+}
+:root.dark, :root[data-theme="dark"] {
+  --bg: var(--surface, #141518);
+  --card: var(--surface-elevated, #1e2026);
+  --chip: var(--surface-chip, #282b33);
+  --fg: var(--text-primary, #eceef2);
+  --muted: var(--text-secondary, #a2a7b2);
+  --dim: var(--text-tertiary, #777d89);
+  --line: var(--border, rgba(255, 255, 255, .12));
+  --line-strong: var(--border-strong, rgba(255, 255, 255, .22));
+  --err: var(--status-error, #f07171);
+  --ok: var(--status-done, #4cc38a);
+  --warn: #e3a84f;
+  --run: #68a4f2;
+  --accent: #4f8cff;
+  --accent-fg: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: var(--surface, #141518);
+    --card: var(--surface-elevated, #1e2026);
+    --chip: var(--surface-chip, #282b33);
+    --fg: var(--text-primary, #eceef2);
+    --muted: var(--text-secondary, #a2a7b2);
+    --dim: var(--text-tertiary, #777d89);
+    --line: var(--border, rgba(255, 255, 255, .12));
+    --line-strong: var(--border-strong, rgba(255, 255, 255, .22));
+    --err: var(--status-error, #f07171);
+    --ok: var(--status-done, #4cc38a);
+    --warn: #e3a84f;
+    --run: #68a4f2;
+    --accent: #4f8cff;
+    --accent-fg: #ffffff;
+  }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; min-height: 100%; }
+button, input, textarea, select { font: inherit; color: inherit; }
+input, textarea, select { font-size: max(16px, 1em); }
+button { background: transparent; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; text-align: left; }
+
+.topbar {
+  position: sticky; top: 0; z-index: 10;
+  background: var(--bg); border-bottom: 1px solid var(--line);
+  padding: 10px 14px; display: flex; align-items: center; gap: 8px;
+}
+.topbar h1 { margin: 0; font-size: 17px; font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.back-btn { min-width: 36px; min-height: 36px; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; font-size: 20px; color: var(--fg); }
+.back-btn:active { background: var(--chip); }
+.icon-btn { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); font-size: 13px; color: var(--fg); white-space: nowrap; }
+.icon-btn:active { background: var(--chip); }
+
+.tabs {
+  display: flex; gap: 4px; padding: 4px; margin: 10px 14px 4px;
+  border-radius: 12px; background: var(--chip);
+}
+.tabs button {
+  flex: 1; min-height: 36px; border-radius: 9px; text-align: center;
+  font-size: 14px; font-weight: 500; color: var(--muted);
+}
+.tabs button.on { background: var(--card); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+
+.main { padding: 8px 14px calc(88px + env(safe-area-inset-bottom, 0px)); max-width: 680px; margin: 0 auto; }
+.sec-head { display: flex; align-items: center; justify-content: space-between; margin: 14px 2px 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.sec-head:first-child { margin-top: 4px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; margin-bottom: 10px; }
+
+.row {
+  display: flex; align-items: center; gap: 10px; padding: 11px 12px;
+  min-height: 48px; border-bottom: 1px solid var(--line); width: 100%;
+}
+.row:last-child { border-bottom: 0; }
+.row.tap:active { background: var(--chip); }
+.row.sub { padding-left: 34px; }
+.row.done .title { text-decoration: line-through; color: var(--muted); }
+
+.chk {
+  flex: none; width: 44px; height: 44px; margin: -10px -8px -10px -10px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.chk i {
+  width: 22px; height: 22px; border-radius: 6px; border: 1.8px solid var(--line-strong);
+  display: inline-flex; align-items: center; justify-content: center; font-style: normal; font-size: 13px;
+}
+.chk.on i { background: var(--ok); border-color: var(--ok); color: #fff; }
+.chk:disabled { opacity: .45; }
+
+.body { flex: 1; min-width: 0; }
+.title { display: block; word-break: break-word; font-size: 14.5px; }
+.meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 3px; font-size: 12px; color: var(--muted); }
+
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.dot.att { background: var(--warn); }
+.dot.err { background: var(--err); }
+.dot.run { background: var(--run); }
+.dot.done { background: var(--ok); }
+.dot.idle { background: var(--dim); }
+
+.tag { font-size: 11px; border-radius: 6px; padding: 1px 6px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.tag.over { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, transparent); }
+.tag.today { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.tag.rep { color: var(--run); border-color: color-mix(in srgb, var(--run) 40%, transparent); }
+.tag.pri-high { color: var(--err); font-weight: 600; }
+.tag.pri-medium { color: var(--warn); }
+
+.tick-wrap { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.tick-ok {
+  min-height: 32px; padding: 0 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+  background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok);
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent);
+}
+.tick-no { min-width: 32px; min-height: 32px; border-radius: 999px; text-align: center; color: var(--muted); font-size: 16px; }
+.chev { color: var(--dim); font-size: 18px; flex: none; }
+
+.counts { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); flex: none; }
+.counts span { display: inline-flex; align-items: center; gap: 3px; }
+
+.quick-add { display: flex; gap: 8px; margin: 8px 0 10px; }
+.quick-add input { flex: 1; min-height: 44px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); }
+.quick-add button { min-height: 44px; padding: 0 16px; border-radius: 12px; background: var(--accent); color: var(--accent-fg); font-weight: 600; white-space: nowrap; }
+.quick-add button:disabled { opacity: .45; }
+
+.empty { text-align: center; color: var(--muted); padding: 28px 16px; font-size: 14px; }
+.err-box { padding: 14px; border-radius: 12px; background: color-mix(in srgb, var(--err) 10%, transparent); border: 1px solid color-mix(in srgb, var(--err) 35%, transparent); color: var(--err); margin: 10px 0; font-size: 13.5px; }
+.more-btn { width: 100%; min-height: 44px; text-align: center; color: var(--run); font-size: 14px; font-weight: 500; }
+
+.fab {
+  position: fixed; right: 16px; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); z-index: 20;
+  min-height: 48px; padding: 0 18px; border-radius: 999px;
+  background: var(--accent); color: var(--accent-fg); font-size: 15px; font-weight: 600;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .22);
+}
+
+.sheet-backdrop {
+  position: fixed; inset: 0; z-index: 30; background: rgba(0, 0, 0, .42);
+  display: flex; flex-direction: column; justify-content: flex-end;
+}
+.sheet {
+  background: var(--card); border-radius: 18px 18px 0 0;
+  padding: 14px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+  max-height: 88vh; overflow-y: auto;
+}
+.sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.sheet-head h2 { margin: 0; font-size: 16px; }
+.field-lbl { font-size: 12px; color: var(--muted); margin: 10px 0 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-btn {
+  min-height: 36px; padding: 0 12px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--bg); font-size: 13px; color: var(--fg);
+}
+.chip-btn.on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.sheet textarea {
+  width: 100%; min-height: 88px; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--bg); resize: vertical;
+}
+.sheet .date-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.sheet input[type="date"], .sheet select {
+  min-height: 38px; padding: 4px 10px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--bg);
+}
+.sheet-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; gap: 8px; }
+.btn-primary {
+  min-height: 44px; padding: 0 20px; border-radius: 999px;
+  background: var(--accent); color: var(--accent-fg); font-weight: 600;
+}
+.btn-primary:disabled { opacity: .45; }
+
+.reader { padding: 14px; line-height: 1.65; word-break: break-word; }
+.reader h1, .reader h2, .reader h3 { margin: 14px 0 6px; line-height: 1.3; }
+.reader h1 { font-size: 19px; } .reader h2 { font-size: 16.5px; } .reader h3 { font-size: 15px; }
+.reader p { margin: 6px 0; }
+.reader ul { margin: 6px 0; padding-left: 20px; }
+.reader pre { background: var(--chip); padding: 10px; border-radius: 10px; overflow-x: auto; font: 13px/1.45 ui-monospace, monospace; }
+.reader code { background: var(--chip); padding: 1px 4px; border-radius: 4px; font: 13px ui-monospace, monospace; }
+.reader pre code { background: transparent; padding: 0; }
+
+.toast {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(74px + env(safe-area-inset-bottom, 0px)); z-index: 40;
+  background: rgba(24, 24, 27, .92); color: #fff; padding: 9px 14px;
+  border-radius: 999px; font-size: 13px; max-width: 90vw; text-align: center;
+}
+details.arch > summary { list-style: none; padding: 10px 4px; font-size: 13px; color: var(--muted); cursor: pointer; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <button id="back" class="back-btn" type="button" hidden aria-label="Back">‹</button>
+  <h1 id="title">Project Board</h1>
+  <button id="refresh" class="icon-btn" type="button">Refresh</button>
+</header>
+<nav id="top-tabs" class="tabs" hidden>
+  <button id="tab-today" type="button"></button>
+  <button id="tab-projects" type="button"></button>
+</nav>
+<nav id="proj-tabs" class="tabs" hidden>
+  <button id="ptab-todos" type="button"></button>
+  <button id="ptab-docs" type="button"></button>
+  <button id="ptab-tasks" type="button"></button>
+</nav>
+<main id="content" class="main"></main>
+<button id="fab" class="fab" type="button" hidden></button>
+<div id="sheet-wrap" class="sheet-backdrop" hidden></div>
+<div id="toast" class="toast" hidden></div>
+<script>
+(() => {
+'use strict';
+
+const STRINGS = {
+  'zh-CN': {
+    app: '项目看板', today: '今天', projects: '项目', refresh: '刷新', loading: '正在加载…',
+    failed: '加载失败：{m}', retry: '重试', emptyToday: '今天没有待处理事项', emptyTodos: '还没有待办',
+    emptyDocs: '还没有资料或文档', emptyTasks: '没有进行中的任务', emptyProjects: '还没有已登记的项目',
+    due: '到期待办', overdue: '已过期 {d}', dueToday: '今天', tomorrow: '明天',
+    tickable: '任务完成可勾', tickOk: '✓ 勾上', dismiss: '这次不勾',
+    attention: '等你处理', running: '运行中', done: '刚完成', other: '其他',
+    todosTab: '待办', docsTab: '资料', tasksTab: '任务',
+    ungrouped: '未分组', archived: '已归档（{n}）', openTodosN: '{n} 条待办', dueN: '{n} 到期',
+    notesHead: '收集的资料', knowledgeHead: '知识库文档', desktopOnly: '此文件类型请在电脑端看板打开',
+    loadMore: '加载更多', truncated: '已显示前段内容，点击加载更多',
+    captureBtn: '＋ 随手记', captureTitle: '随手记', close: '关闭',
+    kindTodo: '记待办', kindNote: '存资料', targetProj: '目标项目',
+    todoPh: '输入一条待办…', notePh: '输入想法、摘录或资料…', quickPh: '快速加一条待办…', add: '添加',
+    dueLbl: '截止日期', prioLbl: '重要', repLbl: '重复',
+    none: '不设', high: '高', medium: '中', low: '低',
+    repDay: '每天', repWeekday: '工作日', repWeek: '每周', repBiweek: '每两周', repMonth: '每月', repYear: '每年',
+    save: '保存', savedTodo: '已添加待办', savedNote: '已保存资料', ticked: '已勾掉', spawned: '已生成下一期（{d}）',
+    changed: '待办刚被别处修改，已刷新', draftSaved: '草稿已暂存本机', openTaskHint: '点击跳转到手机任务页',
+    status: { awaiting: '待处理', error: '出错', running: '运行中', done: '刚完成', idle: '空闲' },
+  },
+  'zh-TW': {
+    app: '專案看板', today: '今天', projects: '專案', refresh: '重新整理', loading: '載入中…',
+    failed: '載入失敗：{m}', retry: '重試', emptyToday: '今天沒有待處理事項', emptyTodos: '還沒有待辦',
+    emptyDocs: '還沒有資料或文件', emptyTasks: '沒有進行中的任務', emptyProjects: '還沒有已登記的專案',
+    due: '到期待辦', overdue: '已逾期 {d}', dueToday: '今天', tomorrow: '明天',
+    tickable: '任務完成可勾', tickOk: '✓ 勾上', dismiss: '這次不勾',
+    attention: '等你處理', running: '執行中', done: '剛完成', other: '其他',
+    todosTab: '待辦', docsTab: '資料', tasksTab: '任務',
+    ungrouped: '未分組', archived: '已封存（{n}）', openTodosN: '{n} 條待辦', dueN: '{n} 到期',
+    notesHead: '收集的資料', knowledgeHead: '知識庫文件', desktopOnly: '此檔案類型請在電腦端看板開啟',
+    loadMore: '載入更多', truncated: '已顯示前段內容，點擊載入更多',
+    captureBtn: '＋ 隨手記', captureTitle: '隨手記', close: '關閉',
+    kindTodo: '記待辦', kindNote: '存資料', targetProj: '目標專案',
+    todoPh: '輸入一條待辦…', notePh: '輸入想法或資料…', quickPh: '快速加一條待辦…', add: '新增',
+    dueLbl: '截止日期', prioLbl: '重要', repLbl: '重複',
+    none: '不設', high: '高', medium: '中', low: '低',
+    repDay: '每天', repWeekday: '工作日', repWeek: '每週', repBiweek: '每兩週', repMonth: '每月', repYear: '每年',
+    save: '儲存', savedTodo: '已新增待辦', savedNote: '已儲存資料', ticked: '已勾掉', spawned: '已產生下一期（{d}）',
+    changed: '待辦剛被別處修改，已重新整理', draftSaved: '草稿已暫存本機', openTaskHint: '點擊前往手機任務頁',
+    status: { awaiting: '待處理', error: '出錯', running: '執行中', done: '剛完成', idle: '閒置' },
+  },
+  en: {
+    app: 'Project Board', today: 'Today', projects: 'Projects', refresh: 'Refresh', loading: 'Loading…',
+    failed: 'Failed: {m}', retry: 'Retry', emptyToday: 'Nothing to handle today', emptyTodos: 'No to-dos yet',
+    emptyDocs: 'No notes or docs yet', emptyTasks: 'No active tasks', emptyProjects: 'No registered projects',
+    due: 'Due to-dos', overdue: 'Overdue {d}', dueToday: 'Today', tomorrow: 'Tomorrow',
+    tickable: 'Ready to tick', tickOk: '✓ Tick', dismiss: 'Not now',
+    attention: 'Needs you', running: 'Running', done: 'Just finished', other: 'Other',
+    todosTab: 'To-dos', docsTab: 'Docs', tasksTab: 'Tasks',
+    ungrouped: 'Ungrouped', archived: 'Archived ({n})', openTodosN: '{n} to-dos', dueN: '{n} due',
+    notesHead: 'Collected notes', knowledgeHead: 'Knowledge docs', desktopOnly: 'Open this file type on desktop Project Board',
+    loadMore: 'Load more', truncated: 'Showing first chunk, tap to load more',
+    captureBtn: '+ Capture', captureTitle: 'Quick capture', close: 'Close',
+    kindTodo: 'To-do', kindNote: 'Note', targetProj: 'Project',
+    todoPh: 'Write a to-do…', notePh: 'Write an idea or note…', quickPh: 'Add a to-do…', add: 'Add',
+    dueLbl: 'Due', prioLbl: 'Priority', repLbl: 'Repeat',
+    none: 'None', high: 'High', medium: 'Medium', low: 'Low',
+    repDay: 'Daily', repWeekday: 'Weekdays', repWeek: 'Weekly', repBiweek: 'Every 2w', repMonth: 'Monthly', repYear: 'Yearly',
+    save: 'Save', savedTodo: 'To-do added', savedNote: 'Note saved', ticked: 'Ticked off', spawned: 'Next recurring item: {d}',
+    changed: 'To-do changed elsewhere; refreshed', draftSaved: 'Draft saved locally', openTaskHint: 'Tap to open task on phone',
+    status: { awaiting: 'Needs you', error: 'Error', running: 'Running', done: 'Just finished', idle: 'Idle' },
+  },
+  ja: {
+    app: 'プロジェクトボード', today: '今日', projects: 'プロジェクト', refresh: '更新', loading: '読み込み中…',
+    failed: '読み込み失敗：{m}', retry: '再試行', emptyToday: '今日の対応項目はありません', emptyTodos: 'ToDo はありません',
+    emptyDocs: '資料やドキュメントはありません', emptyTasks: '進行中のタスクはありません', emptyProjects: '登録済みプロジェクトがありません',
+    due: '期限の ToDo', overdue: '期限切れ {d}', dueToday: '今日', tomorrow: '明日',
+    tickable: '完了にできる ToDo', tickOk: '✓ 完了', dismiss: '今回は見送る',
+    attention: '要対応', running: '実行中', done: '完了したばかり', other: 'その他',
+    todosTab: 'ToDo', docsTab: '資料', tasksTab: 'タスク',
+    ungrouped: '未分類', archived: 'アーカイブ済み（{n}）', openTodosN: 'ToDo {n} 件', dueN: '期限 {n}',
+    notesHead: '集めたメモ', knowledgeHead: 'ナレッジ文書', desktopOnly: 'このファイルはデスクトップ版で開いてください',
+    loadMore: 'さらに読み込む', truncated: '先頭部分を表示中。タップで続きを読み込む',
+    captureBtn: '＋ メモ', captureTitle: 'クイック記録', close: '閉じる',
+    kindTodo: 'ToDo', kindNote: 'メモ', targetProj: 'プロジェクト',
+    todoPh: 'ToDo を入力…', notePh: 'アイデアやメモを入力…', quickPh: 'ToDo を追加…', add: '追加',
+    dueLbl: '期限', prioLbl: '重要度', repLbl: '繰り返し',
+    none: 'なし', high: '高', medium: '中', low: '低',
+    repDay: '毎日', repWeekday: '平日', repWeek: '毎週', repBiweek: '隔週', repMonth: '毎月', repYear: '毎年',
+    save: '保存', savedTodo: 'ToDo を追加しました', savedNote: 'メモを保存しました', ticked: '完了にしました', spawned: '次回を作成（{d}）',
+    changed: '他で変更されたため更新しました', draftSaved: '下書きを端末に保存しました', openTaskHint: 'タップしてタスクを開く',
+    status: { awaiting: '要対応', error: 'エラー', running: '実行中', done: '完了', idle: '待機' },
+  },
+  ko: {
+    app: '프로젝트 보드', today: '오늘', projects: '프로젝트', refresh: '새로고침', loading: '불러오는 중…',
+    failed: '불러오기 실패: {m}', retry: '다시 시도', emptyToday: '오늘 처리할 항목이 없습니다', emptyTodos: '할 일이 없습니다',
+    emptyDocs: '자료나 문서가 없습니다', emptyTasks: '진행 중인 작업이 없습니다', emptyProjects: '등록된 프로젝트가 없습니다',
+    due: '마감 할 일', overdue: '기한 지남 {d}', dueToday: '오늘', tomorrow: '내일',
+    tickable: '체크할 수 있음', tickOk: '✓ 완료', dismiss: '나중에',
+    attention: '확인 필요', running: '실행 중', done: '방금 완료', other: '기타',
+    todosTab: '할 일', docsTab: '자료', tasksTab: '작업',
+    ungrouped: '그룹 없음', archived: '보관됨({n})', openTodosN: '할 일 {n}개', dueN: '마감 {n}',
+    notesHead: '모은 자료', knowledgeHead: '지식 문서', desktopOnly: '이 파일 형식은 PC 보드에서 열어 주세요',
+    loadMore: '더 불러오기', truncated: '앞부분을 표시 중입니다. 탭하여 더 보기',
+    captureBtn: '+ 빠른 기록', captureTitle: '빠른 기록', close: '닫기',
+    kindTodo: '할 일', kindNote: '자료', targetProj: '대상 프로젝트',
+    todoPh: '할 일을 입력…', notePh: '아이디어나 메모 입력…', quickPh: '할 일 빠르게 추가…', add: '추가',
+    dueLbl: '마감일', prioLbl: '중요도', repLbl: '반복',
+    none: '없음', high: '높음', medium: '보통', low: '낮음',
+    repDay: '매일', repWeekday: '평일', repWeek: '매주', repBiweek: '2주마다', repMonth: '매월', repYear: '매년',
+    save: '저장', savedTodo: '할 일을 추가했습니다', savedNote: '자료를 저장했습니다', ticked: '완료 처리됨', spawned: '다음 반복 생성({d})',
+    changed: '다른 곳에서 변경되어 새로고침했습니다', draftSaved: '초안이 기기에 저장됨', openTaskHint: '탭하여 작업 열기',
+    status: { awaiting: '확인 필요', error: '오류', running: '실행 중', done: '방금 완료', idle: '대기' },
+  },
+  es: {
+    app: 'Project Board', today: 'Hoy', projects: 'Proyectos', refresh: 'Actualizar', loading: 'Cargando…',
+    failed: 'Error: {m}', retry: 'Reintentar', emptyToday: 'Nada pendiente hoy', emptyTodos: 'Sin pendientes',
+    emptyDocs: 'Sin notas ni documentos', emptyTasks: 'Sin tareas activas', emptyProjects: 'Sin proyectos registrados',
+    due: 'Pendientes que vencen', overdue: 'Vencido {d}', dueToday: 'Hoy', tomorrow: 'Mañana',
+    tickable: 'Listos para marcar', tickOk: '✓ Marcar', dismiss: 'Ahora no',
+    attention: 'Te necesita', running: 'En curso', done: 'Recién terminadas', other: 'Otras',
+    todosTab: 'Pendientes', docsTab: 'Docs', tasksTab: 'Tareas',
+    ungrouped: 'Sin grupo', archived: 'Archivados ({n})', openTodosN: '{n} pendientes', dueN: '{n} vencen',
+    notesHead: 'Notas recopiladas', knowledgeHead: 'Documentos', desktopOnly: 'Abre este archivo en el escritorio',
+    loadMore: 'Cargar más', truncated: 'Mostrando parte inicial, pulsa para ver más',
+    captureBtn: '+ Capturar', captureTitle: 'Captura rápida', close: 'Cerrar',
+    kindTodo: 'Pendiente', kindNote: 'Nota', targetProj: 'Proyecto',
+    todoPh: 'Escribe un pendiente…', notePh: 'Escribe una nota…', quickPh: 'Añadir pendiente…', add: 'Añadir',
+    dueLbl: 'Fecha límite', prioLbl: 'Prioridad', repLbl: 'Repetición',
+    none: 'Ninguna', high: 'Alta', medium: 'Media', low: 'Baja',
+    repDay: 'Diario', repWeekday: 'Laborables', repWeek: 'Semanal', repBiweek: 'Cada 2 sem.', repMonth: 'Mensual', repYear: 'Anual',
+    save: 'Guardar', savedTodo: 'Pendiente añadido', savedNote: 'Nota guardada', ticked: 'Marcado', spawned: 'Siguiente: {d}',
+    changed: 'Cambió en otro sitio; actualizado', draftSaved: 'Borrador guardado', openTaskHint: 'Pulsa para abrir la tarea',
+    status: { awaiting: 'Pendiente', error: 'Error', running: 'En curso', done: 'Terminada', idle: 'Inactiva' },
+  },
+  fr: {
+    app: 'Project Board', today: 'Aujourd’hui', projects: 'Projets', refresh: 'Actualiser', loading: 'Chargement…',
+    failed: 'Échec : {m}', retry: 'Réessayer', emptyToday: 'Rien à traiter aujourd’hui', emptyTodos: 'Aucune tâche',
+    emptyDocs: 'Aucune note ni document', emptyTasks: 'Aucune session active', emptyProjects: 'Aucun projet enregistré',
+    due: 'À échéance', overdue: 'En retard {d}', dueToday: 'Aujourd’hui', tomorrow: 'Demain',
+    tickable: 'Prêts à cocher', tickOk: '✓ Cocher', dismiss: 'Pas maintenant',
+    attention: 'Action requise', running: 'En cours', done: 'Tout juste terminées', other: 'Autres',
+    todosTab: 'À faire', docsTab: 'Docs', tasksTab: 'Sessions',
+    ungrouped: 'Sans groupe', archived: 'Archivés ({n})', openTodosN: '{n} à faire', dueN: '{n} échéances',
+    notesHead: 'Notes recueillies', knowledgeHead: 'Documents', desktopOnly: 'Ouvrez ce fichier sur ordinateur',
+    loadMore: 'Charger plus', truncated: 'Début affiché, touchez pour la suite',
+    captureBtn: '+ Noter', captureTitle: 'Capture rapide', close: 'Fermer',
+    kindTodo: 'À faire', kindNote: 'Note', targetProj: 'Projet',
+    todoPh: 'Écrire une tâche…', notePh: 'Écrire une note…', quickPh: 'Ajouter une tâche…', add: 'Ajouter',
+    dueLbl: 'Échéance', prioLbl: 'Priorité', repLbl: 'Répétition',
+    none: 'Aucune', high: 'Haute', medium: 'Moyenne', low: 'Basse',
+    repDay: 'Quotidien', repWeekday: 'Jours ouvrés', repWeek: 'Hebdo', repBiweek: 'Toutes les 2 sem.', repMonth: 'Mensuel', repYear: 'Annuel',
+    save: 'Enregistrer', savedTodo: 'Tâche ajoutée', savedNote: 'Note enregistrée', ticked: 'Coché', spawned: 'Suivante : {d}',
+    changed: 'Modifié ailleurs ; actualisé', draftSaved: 'Brouillon enregistré', openTaskHint: 'Touchez pour ouvrir',
+    status: { awaiting: 'À valider', error: 'Erreur', running: 'En cours', done: 'Terminée', idle: 'Inactive' },
+  },
+  de: {
+    app: 'Project Board', today: 'Heute', projects: 'Projekte', refresh: 'Aktualisieren', loading: 'Lädt…',
+    failed: 'Fehler: {m}', retry: 'Erneut', emptyToday: 'Heute nichts offen', emptyTodos: 'Keine To-dos',
+    emptyDocs: 'Keine Notizen oder Dokumente', emptyTasks: 'Keine aktiven Aufgaben', emptyProjects: 'Keine Projekte',
+    due: 'Fällige To-dos', overdue: 'Überfällig {d}', dueToday: 'Heute', tomorrow: 'Morgen',
+    tickable: 'Abhakbar', tickOk: '✓ Haken', dismiss: 'Später',
+    attention: 'Handlung nötig', running: 'Läuft', done: 'Gerade fertig', other: 'Andere',
+    todosTab: 'To-dos', docsTab: 'Doku', tasksTab: 'Aufgaben',
+    ungrouped: 'Ohne Gruppe', archived: 'Archiviert ({n})', openTodosN: '{n} To-dos', dueN: '{n} fällig',
+    notesHead: 'Gesammelte Notizen', knowledgeHead: 'Wissensdokumente', desktopOnly: 'Diesen Dateityp am Desktop öffnen',
+    loadMore: 'Mehr laden', truncated: 'Anfang angezeigt, tippen für mehr',
+    captureBtn: '+ Merken', captureTitle: 'Schnell erfassen', close: 'Schließen',
+    kindTodo: 'To-do', kindNote: 'Notiz', targetProj: 'Projekt',
+    todoPh: 'To-do eingeben…', notePh: 'Notiz eingeben…', quickPh: 'To-do hinzufügen…', add: 'Hinzufügen',
+    dueLbl: 'Fällig', prioLbl: 'Priorität', repLbl: 'Wiederholung',
+    none: 'Keine', high: 'Hoch', medium: 'Mittel', low: 'Niedrig',
+    repDay: 'Täglich', repWeekday: 'Werktags', repWeek: 'Wöchentlich', repBiweek: 'Alle 2 Wo.', repMonth: 'Monatlich', repYear: 'Jährlich',
+    save: 'Speichern', savedTodo: 'To-do hinzugefügt', savedNote: 'Notiz gespeichert', ticked: 'Abgehakt', spawned: 'Nächstes: {d}',
+    changed: 'Anderweitig geändert; aktualisiert', draftSaved: 'Entwurf lokal gespeichert', openTaskHint: 'Tippen zum Öffnen',
+    status: { awaiting: 'Offen', error: 'Fehler', running: 'Läuft', done: 'Fertig', idle: 'Inaktiv' },
+  },
+  'pt-BR': {
+    app: 'Project Board', today: 'Hoje', projects: 'Projetos', refresh: 'Atualizar', loading: 'Carregando…',
+    failed: 'Falha: {m}', retry: 'Tentar', emptyToday: 'Nada para hoje', emptyTodos: 'Sem pendências',
+    emptyDocs: 'Sem notas ou documentos', emptyTasks: 'Sem tarefas ativas', emptyProjects: 'Nenhum projeto',
+    due: 'Pendências vencendo', overdue: 'Vencido {d}', dueToday: 'Hoje', tomorrow: 'Amanhã',
+    tickable: 'Prontos para marcar', tickOk: '✓ Marcar', dismiss: 'Agora não',
+    attention: 'Precisa de você', running: 'Em execução', done: 'Recém-concluídas', other: 'Outras',
+    todosTab: 'Pendências', docsTab: 'Docs', tasksTab: 'Tarefas',
+    ungrouped: 'Sem grupo', archived: 'Arquivados ({n})', openTodosN: '{n} pendências', dueN: '{n} vencem',
+    notesHead: 'Notas coletadas', knowledgeHead: 'Documentos', desktopOnly: 'Abra este arquivo no computador',
+    loadMore: 'Carregar mais', truncated: 'Mostrando trecho inicial, toque para mais',
+    captureBtn: '+ Anotar', captureTitle: 'Registro rápido', close: 'Fechar',
+    kindTodo: 'Pendência', kindNote: 'Nota', targetProj: 'Projeto',
+    todoPh: 'Escreva uma pendência…', notePh: 'Escreva uma nota…', quickPh: 'Adicionar pendência…', add: 'Adicionar',
+    dueLbl: 'Prazo', prioLbl: 'Prioridade', repLbl: 'Repetição',
+    none: 'Nenhuma', high: 'Alta', medium: 'Média', low: 'Baixa',
+    repDay: 'Diário', repWeekday: 'Dias úteis', repWeek: 'Semanal', repBiweek: 'Cada 2 sem.', repMonth: 'Mensal', repYear: 'Anual',
+    save: 'Salvar', savedTodo: 'Pendência adicionada', savedNote: 'Nota salva', ticked: 'Concluída', spawned: 'Próxima: {d}',
+    changed: 'Alterada em outro lugar; atualizado', draftSaved: 'Rascunho salvo', openTaskHint: 'Toque para abrir',
+    status: { awaiting: 'Pendente', error: 'Erro', running: 'Em execução', done: 'Concluída', idle: 'Inativa' },
+  },
+  'pt-PT': {
+    app: 'Project Board', today: 'Hoje', projects: 'Projetos', refresh: 'Atualizar', loading: 'A carregar…',
+    failed: 'Falha: {m}', retry: 'Tentar', emptyToday: 'Nada para hoje', emptyTodos: 'Sem tarefas',
+    emptyDocs: 'Sem notas ou documentos', emptyTasks: 'Sem sessões ativas', emptyProjects: 'Nenhum projeto',
+    due: 'Tarefas a vencer', overdue: 'Em atraso {d}', dueToday: 'Hoje', tomorrow: 'Amanhã',
+    tickable: 'Prontas a marcar', tickOk: '✓ Marcar', dismiss: 'Agora não',
+    attention: 'Requer atenção', running: 'Em execução', done: 'Acabadas de concluir', other: 'Outras',
+    todosTab: 'Tarefas', docsTab: 'Docs', tasksTab: 'Sessões',
+    ungrouped: 'Sem grupo', archived: 'Arquivados ({n})', openTodosN: '{n} tarefas', dueN: '{n} a vencer',
+    notesHead: 'Notas recolhidas', knowledgeHead: 'Documentos', desktopOnly: 'Abra este ficheiro no computador',
+    loadMore: 'Carregar mais', truncated: 'A mostrar início, toque para ver mais',
+    captureBtn: '+ Registar', captureTitle: 'Registo rápido', close: 'Fechar',
+    kindTodo: 'Tarefa', kindNote: 'Nota', targetProj: 'Projeto',
+    todoPh: 'Escreva uma tarefa…', notePh: 'Escreva uma nota…', quickPh: 'Adicionar tarefa…', add: 'Adicionar',
+    dueLbl: 'Prazo', prioLbl: 'Prioridade', repLbl: 'Repetição',
+    none: 'Nenhuma', high: 'Alta', medium: 'Média', low: 'Baixa',
+    repDay: 'Diário', repWeekday: 'Dias úteis', repWeek: 'Semanal', repBiweek: 'Cada 2 sem.', repMonth: 'Mensal', repYear: 'Anual',
+    save: 'Guardar', savedTodo: 'Tarefa adicionada', savedNote: 'Nota guardada', ticked: 'Marcada', spawned: 'Próxima: {d}',
+    changed: 'Alterada noutro local; atualizado', draftSaved: 'Rascunho guardado', openTaskHint: 'Toque para abrir',
+    status: { awaiting: 'Pendente', error: 'Erro', running: 'Em execução', done: 'Concluída', idle: 'Inativa' },
+  },
+};
+
+const pickLang = (locale) => {
+  const v = String(locale || '');
+  if (STRINGS[v]) return v;
+  if (/^zh-(Hant|TW|HK|MO)/.test(v)) return 'zh-TW';
+  const base = v.split('-')[0];
+  return Object.keys(STRINGS).find((k) => k.split('-')[0] === base) || 'en';
+};
+const fmt = (s, vars = {}) => String(s || '').replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const shiftDay = (n) => { const d = new Date(); return localDay(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)); };
+const $ = (id) => document.getElementById(id);
+const h = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text !== undefined) el.textContent = text; return el; };
+
+let S = STRINGS.en;
+let ch;
+let reqSeq = 0;
+const pending = new Map();
+
+function initChannel() {
+  ch = new BroadcastChannel('project-board-mobile');
+  ch.onmessage = ({ data }) => {
+    if (data?.type === 'res' && pending.has(data.reqId)) {
+      const w = pending.get(data.reqId);
+      pending.delete(data.reqId);
+      clearTimeout(w.timer);
+      if (data.ok) w.resolve(data.data);
+      else w.reject(Object.assign(new Error(data.message || data.code || 'FAILED'), { code: data.code }));
+    } else if (data?.type === 'event' && (data.name === 'board-changed' || data.name === 'due-changed' || data.name === 'did-turn-end')) {
+      scheduleRefresh();
+    }
+  };
+}
+
+function call(op, args = {}, existingReqId) {
+  const reqId = existingReqId || `m-${Date.now()}-${++reqSeq}-${Math.random().toString(36).slice(2, 6)}`;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pending.delete(reqId);
+      reject(Object.assign(new Error('TIMEOUT'), { code: 'TIMEOUT' }));
+    }, 20000);
+    pending.set(reqId, { resolve, reject, timer });
+    ch.postMessage({ type: 'req', reqId, op, args });
+  });
+}
+
+let toastTimer = null;
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+}
+
+// 视图栈：root（tab: today | projects）→ project（ptab: todos | docs | tasks）→ reader（doc | note）
+const state = {
+  tab: 'today',
+  projectDir: null,
+  projectLabel: '',
+  ptab: 'todos',
+  reader: null, // { kind: 'doc'|'note', title, content, nextOffset, name, dir }
+  sheetOpen: false,
+  todayData: null,
+  projectsData: null,
+  projectData: null,
+  loading: false,
+  error: null,
+};
+
+function openMobileTask(taskId) {
+  if (!taskId) return;
+  if (window.cindyMobile?.openTask) {
+    window.cindyMobile.openTask(taskId);
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = `cindy://sessions/${encodeURIComponent(taskId)}`;
+  a.click();
+}
+
+function syncNav() {
+  const canBack = Boolean(state.sheetOpen || state.reader || state.projectDir);
+  const title = state.sheetOpen ? S.captureTitle
+    : state.reader ? state.reader.title
+      : state.projectDir ? state.projectLabel
+        : S.app;
+  $('title').textContent = title;
+  $('back').hidden = !canBack || state.sheetOpen;
+  $('top-tabs').hidden = Boolean(state.projectDir || state.reader);
+  $('proj-tabs').hidden = Boolean(!state.projectDir || state.reader);
+  $('fab').hidden = Boolean(state.reader || state.sheetOpen);
+  $('tab-today').classList.toggle('on', state.tab === 'today');
+  $('tab-projects').classList.toggle('on', state.tab === 'projects');
+  $('ptab-todos').classList.toggle('on', state.ptab === 'todos');
+  $('ptab-docs').classList.toggle('on', state.ptab === 'docs');
+  $('ptab-tasks').classList.toggle('on', state.ptab === 'tasks');
+  window.cindyMobile?.setNavigation?.(canBack, title);
+}
+
+function goBack() {
+  if (state.sheetOpen) { closeSheet(); return; }
+  if (state.reader) { state.reader = null; render(); return; }
+  if (state.projectDir) { state.projectDir = null; state.projectData = null; loadCurrent(); return; }
+}
+
+const REP_MAP = { 'every day': 'repDay', 'every weekday': 'repWeekday', 'every week': 'repWeek', 'every 2 weeks': 'repBiweek', 'every month': 'repMonth', 'every year': 'repYear' };
+const repText = (r) => (r ? `🔁 ${S[REP_MAP[String(r).toLowerCase()]] || r}` : '');
+const prioText = (p) => (p === 'high' ? `⏫ ${S.high}` : p === 'medium' ? `🔼 ${S.medium}` : p === 'low' ? `🔽 ${S.low}` : '');
+
+function renderMarkdown(md) {
+  const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  let inCode = false;
+  let inList = false;
+  const closeList = () => { if (inList) { out.push('</ul>'); inList = false; } };
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      closeList();
+      out.push(inCode ? '</code></pre>' : '<pre><code>');
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) { out.push(`${esc(line)}\n`); continue; }
+    const hm = /^(#{1,3})\s+(.*)$/.exec(line);
+    if (hm) { closeList(); out.push(`<h${hm[1].length}>${inline(hm[2])}</h${hm[1].length}>`); continue; }
+    const lm = /^\s*[-*+]\s+(.*)$/.exec(line);
+    if (lm) { if (!inList) { out.push('<ul>'); inList = true; } out.push(`<li>${inline(lm[1])}</li>`); continue; }
+    if (!line.trim()) { closeList(); continue; }
+    closeList();
+    out.push(`<p>${inline(line)}</p>`);
+  }
+  closeList();
+  if (inCode) out.push('</code></pre>');
+  return out.join('');
+}
+
+function makeCheckbox(checked, onToggle) {
+  const btn = h('button', `chk${checked ? ' on' : ''}`);
+  btn.type = 'button';
+  btn.setAttribute('aria-pressed', String(Boolean(checked)));
+  btn.append(h('i', '', checked ? '✓' : ''));
+  btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    btn.disabled = true;
+    try { await onToggle(); } finally { btn.disabled = false; }
+  });
+  return btn;
+}
+
+async function doToggleTodo(dir, todo, nextDone) {
+  try {
+    const r = await call('mToggleTodo', { dir, line: todo.line, text: todo.text, done: nextDone });
+    if (r?.nextRecurring) toast(fmt(S.spawned, { d: r.nextRecurring.due }));
+    else if (nextDone) toast(S.ticked);
+  } catch (err) {
+    toast(err.code === 'CHANGED' ? S.changed : fmt(S.failed, { m: err.message }));
+  }
+  await loadCurrent(true);
+}
+
+function taskRow(t, showProject) {
+  const dotCls = t.status === 'error' ? 'err' : t.status === 'awaiting' ? 'att' : t.status === 'running' ? 'run' : t.status === 'done' ? 'done' : 'idle';
+  const btn = h('button', 'row tap');
+  btn.type = 'button';
+  const body = h('span', 'body');
+  body.append(h('span', 'title', t.title));
+  const metaParts = [showProject ? t.project?.label : '', S.status[t.status] || t.status].filter(Boolean);
+  body.append(h('span', 'meta', metaParts.join(' · ')));
+  btn.append(h('span', `dot ${dotCls}`), body, h('span', 'chev', '›'));
+  btn.addEventListener('click', () => openMobileTask(t.id));
+  return btn;
+}
+
+function renderTodayView(root) {
+  const d = state.todayData;
+  if (!d) return;
+  let sections = 0;
+
+  if (d.due?.length) {
+    sections += 1;
+    const over = d.due.filter((x) => x.when === 'overdue').length;
+    const now = d.due.filter((x) => x.when === 'today').length;
+    root.append(h('div', 'sec-head', `${S.due} (${over + now || d.due.length})`));
+    const card = h('div', 'card');
+    for (const t of d.due) {
+      const row = h('div', 'row');
+      const chk = makeCheckbox(false, () => doToggleTodo(t.project.id, t, true));
+      const body = h('div', 'body');
+      body.append(h('span', 'title', t.title));
+      const meta = h('span', 'meta');
+      const whenLbl = t.when === 'overdue' ? fmt(S.overdue, { d: t.due.slice(5) }) : t.when === 'today' ? S.dueToday : S.tomorrow;
+      meta.append(h('span', `tag ${t.when === 'overdue' ? 'over' : t.when === 'today' ? 'today' : ''}`, whenLbl));
+      if (t.repeat) meta.append(h('span', 'tag rep', repText(t.repeat)));
+      if (t.priority) meta.append(h('span', `tag pri-${t.priority}`, prioText(t.priority)));
+      meta.append(h('span', '', t.project.label));
+      body.append(meta);
+      row.append(chk, body);
+      card.append(row);
+    }
+    root.append(card);
+  }
+
+  if (d.tickable?.length) {
+    sections += 1;
+    root.append(h('div', 'sec-head', `${S.tickable} (${d.tickable.length})`));
+    const card = h('div', 'card');
+    for (const x of d.tickable) {
+      const row = h('div', 'row');
+      const body = h('div', 'body');
+      body.append(h('span', 'title', x.title));
+      body.append(h('span', 'meta', `${x.project.label} · ${x.task.title}`));
+      const wrap = h('div', 'tick-wrap');
+      const ok = h('button', 'tick-ok', S.tickOk);
+      ok.type = 'button';
+      ok.addEventListener('click', async () => { ok.disabled = true; await doToggleTodo(x.project.id, x, true); });
+      const no = h('button', 'tick-no', '×');
+      no.type = 'button';
+      no.setAttribute('aria-label', S.dismiss);
+      no.addEventListener('click', async () => {
+        no.disabled = true;
+        await call('mDismissTick', { dir: x.project.id, text: x.text, at: x.task.lastActivityAt }).catch(() => {});
+        await loadCurrent(true);
+      });
+      wrap.append(ok, no);
+      row.append(h('span', 'dot done'), body, wrap);
+      card.append(row);
+    }
+    root.append(card);
+  }
+
+  for (const [key, list] of [['attention', d.tasks?.attention], ['running', d.tasks?.running], ['done', d.tasks?.done]]) {
+    if (!list?.length) continue;
+    sections += 1;
+    const head = h('div', 'sec-head');
+    head.append(h('span', '', `${S[key]} (${list.length})`), h('span', '', S.openTaskHint));
+    root.append(head);
+    const card = h('div', 'card');
+    for (const t of list) card.append(taskRow(t, true));
+    root.append(card);
+  }
+
+  if (!sections) root.append(h('p', 'empty', S.emptyToday));
+}
+
+function projectItemRow(p) {
+  const btn = h('button', 'row tap');
+  btn.type = 'button';
+  const body = h('span', 'body');
+  body.append(h('span', 'title', p.label));
+  const metaParts = [fmt(S.openTodosN, { n: p.openTodos })];
+  if (p.due) metaParts.push(fmt(S.dueN, { n: p.due }));
+  if (p.branch) metaParts.push(p.branch);
+  body.append(h('span', 'meta', metaParts.join(' · ')));
+  const counts = h('span', 'counts');
+  if (p.counts?.attention) counts.append(h('span', '', ''), h('span', 'dot att'), String(p.counts.attention));
+  if (p.counts?.running) counts.append(h('span', 'dot run'), String(p.counts.running));
+  if (p.counts?.done) counts.append(h('span', 'dot done'), String(p.counts.done));
+  btn.append(body, counts, h('span', 'chev', '›'));
+  btn.addEventListener('click', () => {
+    state.projectDir = p.id;
+    state.projectLabel = p.label;
+    state.ptab = 'todos';
+    state.projectData = null;
+    loadCurrent();
+  });
+  return btn;
+}
+
+function renderProjectsView(root) {
+  const d = state.projectsData;
+  if (!d) return;
+  const active = (d.items || []).filter((p) => !p.archived);
+  const archived = (d.items || []).filter((p) => p.archived);
+  if (!active.length && !archived.length) { root.append(h('p', 'empty', S.emptyProjects)); return; }
+
+  const grouped = new Map();
+  for (const g of d.groups || []) grouped.set(g, []);
+  const ungrouped = [];
+  for (const p of active) {
+    if (p.group && grouped.has(p.group)) grouped.get(p.group).push(p);
+    else ungrouped.push(p);
+  }
+  const addGroup = (name, list) => {
+    if (!list.length) return;
+    if (name) root.append(h('div', 'sec-head', `${name} (${list.length})`));
+    const card = h('div', 'card');
+    for (const p of list) card.append(projectItemRow(p));
+    root.append(card);
+  };
+  for (const [g, list] of grouped) addGroup(g, list);
+  addGroup(grouped.size ? S.ungrouped : '', ungrouped);
+
+  if (archived.length) {
+    const det = document.createElement('details');
+    det.className = 'arch';
+    det.append(h('summary', '', fmt(S.archived, { n: archived.length })));
+    const card = h('div', 'card');
+    for (const p of archived) card.append(projectItemRow(p));
+    det.append(card);
+    root.append(det);
+  }
+}
+
+function renderProjectDetail(root) {
+  const d = state.projectData;
+  if (!d) return;
+
+  if (state.ptab === 'todos') {
+    const form = document.createElement('form');
+    form.className = 'quick-add';
+    const input = document.createElement('input');
+    input.placeholder = S.quickPh;
+    input.maxLength = 500;
+    const addBtn = h('button', '', S.add);
+    addBtn.type = 'submit';
+    form.append(input, addBtn);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      addBtn.disabled = true;
+      try {
+        await call('mAddTodo', { dir: state.projectDir, text });
+        input.value = '';
+        toast(S.savedTodo);
+        await loadCurrent(true);
+      } catch (err) {
+        toast(fmt(S.failed, { m: err.message }));
+        addBtn.disabled = false;
+      }
+    });
+    root.append(form);
+
+    if (!d.todos?.length) { root.append(h('p', 'empty', S.emptyTodos)); return; }
+    const card = h('div', 'card');
+    const today = localDay();
+    for (const t of d.todos) {
+      const row = h('div', `row${t.done ? ' done' : ''}${t.parent !== null && t.parent !== undefined ? ' sub' : ''}`);
+      const chk = makeCheckbox(t.done, () => doToggleTodo(state.projectDir, t, !t.done));
+      const body = h('div', 'body');
+      body.append(h('span', 'title', t.title || t.text));
+      const meta = h('span', 'meta');
+      if (t.group) meta.append(h('span', 'tag', t.group));
+      if (t.due) {
+        const cls = t.done ? '' : t.due < today ? 'over' : t.due === today ? 'today' : '';
+        meta.append(h('span', `tag ${cls}`, cls === 'over' ? fmt(S.overdue, { d: t.due.slice(5) }) : cls === 'today' ? S.dueToday : t.due.slice(5)));
+      }
+      if (t.repeat) meta.append(h('span', 'tag rep', repText(t.repeat)));
+      if (t.priority) meta.append(h('span', `tag pri-${t.priority}`, prioText(t.priority)));
+      if (t.done && t.doneDate) meta.append(h('span', '', `✅ ${t.doneDate}`));
+      if (t.linkedTask && !t.canTick) meta.append(h('span', '', `${S.status[t.linkedTask.status] || t.linkedTask.status}`));
+      if (meta.childNodes.length) body.append(meta);
+      row.append(chk, body);
+      if (t.canTick) {
+        const ok = h('button', 'tick-ok', S.tickOk);
+        ok.type = 'button';
+        ok.addEventListener('click', () => doToggleTodo(state.projectDir, t, true));
+        row.append(ok);
+      }
+      card.append(row);
+    }
+    if (d.hasMoreTodos) {
+      const more = h('button', 'more-btn', S.loadMore);
+      more.type = 'button';
+      more.addEventListener('click', async () => {
+        more.disabled = true;
+        try {
+          const next = await call('mProject', { dir: state.projectDir, offset: d.todos.length });
+          d.todos = [...d.todos, ...next.todos];
+          d.hasMoreTodos = next.hasMoreTodos;
+          render();
+        } catch (err) {
+          toast(fmt(S.failed, { m: err.message }));
+          more.disabled = false;
+        }
+      });
+      card.append(more);
+    }
+    root.append(card);
+    return;
+  }
+
+  if (state.ptab === 'docs') {
+    let any = false;
+    if (d.notes?.length) {
+      any = true;
+      root.append(h('div', 'sec-head', `${S.notesHead} (${d.totalNotes})`));
+      const card = h('div', 'card');
+      for (const n of d.notes) {
+        const btn = h('button', 'row tap');
+        btn.type = 'button';
+        const body = h('span', 'body');
+        body.append(h('span', 'title', n.preview + (n.more ? '…' : '')), h('span', 'meta', n.at));
+        btn.append(body, h('span', 'chev', '›'));
+        btn.addEventListener('click', async () => {
+          try {
+            const full = await call('mReadNote', { dir: state.projectDir, id: n.id });
+            state.reader = { kind: 'note', title: full.at, content: full.text, nextOffset: null, dir: state.projectDir };
+            render();
+          } catch (err) { toast(fmt(S.failed, { m: err.message })); }
+        });
+        card.append(btn);
+      }
+      root.append(card);
+    }
+    if (d.knowledge?.length) {
+      any = true;
+      root.append(h('div', 'sec-head', `${S.knowledgeHead} (${d.totalKnowledge})`));
+      const card = h('div', 'card');
+      for (const k of d.knowledge) {
+        const btn = h('button', 'row tap');
+        btn.type = 'button';
+        const body = h('span', 'body');
+        body.append(h('span', 'title', k.title || k.name), h('span', 'meta', k.name));
+        btn.append(body, h('span', 'chev', k.kind === 'md' ? '›' : 'PC'));
+        btn.addEventListener('click', async () => {
+          if (k.kind !== 'md') { toast(S.desktopOnly); return; }
+          try {
+            const doc = await call('mReadDoc', { dir: state.projectDir, name: k.name, offset: 0 });
+            state.reader = { kind: 'doc', title: k.title || k.name, name: k.name, dir: state.projectDir, content: doc.content, nextOffset: doc.nextOffset };
+            render();
+          } catch (err) { toast(fmt(S.failed, { m: err.message })); }
+        });
+        card.append(btn);
+      }
+      root.append(card);
+    }
+    if (!any) root.append(h('p', 'empty', S.emptyDocs));
+    return;
+  }
+
+  if (!d.tasks?.length) { root.append(h('p', 'empty', S.emptyTasks)); return; }
+  const card = h('div', 'card');
+  for (const t of d.tasks) card.append(taskRow(t, false));
+  root.append(card);
+}
+
+function renderReader(root) {
+  const r = state.reader;
+  const card = h('div', 'card reader');
+  card.innerHTML = renderMarkdown(r.content);
+  root.append(card);
+  if (r.nextOffset !== null && r.kind === 'doc') {
+    const more = h('button', 'more-btn', S.truncated);
+    more.type = 'button';
+    more.addEventListener('click', async () => {
+      more.disabled = true;
+      try {
+        const next = await call('mReadDoc', { dir: r.dir, name: r.name, offset: r.nextOffset });
+        r.content += next.content;
+        r.nextOffset = next.nextOffset;
+        render();
+      } catch (err) {
+        toast(fmt(S.failed, { m: err.message }));
+        more.disabled = false;
+      }
+    });
+    root.append(more);
+  }
+}
+
+function render() {
+  syncNav();
+  const root = $('content');
+  root.replaceChildren();
+  if (state.reader) { renderReader(root); return; }
+  if (state.error) {
+    const box = h('div', 'err-box', fmt(S.failed, { m: state.error }));
+    const retry = h('button', 'icon-btn', S.retry);
+    retry.type = 'button';
+    retry.style.marginTop = '8px';
+    retry.addEventListener('click', () => loadCurrent());
+    root.append(box, retry);
+    return;
+  }
+  if (state.loading && !(state.projectDir ? state.projectData : state.tab === 'today' ? state.todayData : state.projectsData)) {
+    root.append(h('p', 'empty', S.loading));
+    return;
+  }
+  if (state.projectDir) renderProjectDetail(root);
+  else if (state.tab === 'today') renderTodayView(root);
+  else renderProjectsView(root);
+}
+
+let refreshTimer = null;
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => { if (!state.sheetOpen && !state.reader) loadCurrent(true); }, 450);
+}
+
+async function loadCurrent(silent = false) {
+  state.error = null;
+  if (!silent) { state.loading = true; render(); }
+  try {
+    if (state.projectDir) {
+      state.projectData = await call('mProject', { dir: state.projectDir, offset: 0 });
+    } else if (state.tab === 'today') {
+      state.todayData = await call('mToday');
+    } else {
+      state.projectsData = await call('mProjects');
+    }
+  } catch (err) {
+    state.error = err.message || err.code || 'FAILED';
+  } finally {
+    state.loading = false;
+    render();
+  }
+}
+
+// ---------- 随手记抽屉（草稿持久化在手机本地 cindyMobile.writeDraft） ----------
+async function openSheet() {
+  if (!state.todayData) state.todayData = await call('mToday').catch(() => null);
+  const allProjects = state.todayData?.projects || (state.projectsData?.items || []).map((p) => ({ id: p.id, label: p.label }));
+  const inboxId = state.todayData?.inbox?.id || allProjects[0]?.id || '';
+  let draft = null;
+  try { draft = await window.cindyMobile?.readDraft?.('capture'); } catch { /* 忽略 */ }
+  const model = {
+    kind: draft?.kind === 'note' ? 'note' : 'todo',
+    dir: state.projectDir || (draft?.dir && allProjects.some((p) => p.id === draft.dir) ? draft.dir : inboxId),
+    text: typeof draft?.text === 'string' ? draft.text : '',
+    due: typeof draft?.due === 'string' ? draft.due : '',
+    priority: typeof draft?.priority === 'string' ? draft.priority : '',
+    repeat: typeof draft?.repeat === 'string' ? draft.repeat : '',
+  };
+  let draftTimer = null;
+  const persistDraft = () => {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => { window.cindyMobile?.writeDraft?.('capture', model)?.catch?.(() => {}); }, 250);
+  };
+
+  state.sheetOpen = true;
+  syncNav();
+  const wrap = $('sheet-wrap');
+  wrap.hidden = false;
+
+  const paintSheet = () => {
+    const sheet = h('div', 'sheet');
+    const head = h('div', 'sheet-head');
+    const closeBtn = h('button', 'icon-btn', S.close);
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeSheet);
+    head.append(h('h2', '', S.captureTitle), closeBtn);
+    sheet.append(head);
+
+    const ktabs = h('div', 'tabs');
+    ktabs.style.margin = '0 0 10px';
+    for (const [k, lbl] of [['todo', S.kindTodo], ['note', S.kindNote]]) {
+      const b = h('button', model.kind === k ? 'on' : '', lbl);
+      b.type = 'button';
+      b.addEventListener('click', () => { model.kind = k; persistDraft(); paintSheet(); });
+      ktabs.append(b);
+    }
+    sheet.append(ktabs);
+
+    sheet.append(h('div', 'field-lbl', S.targetProj));
+    const sel = document.createElement('select');
+    sel.style.width = '100%';
+    for (const p of allProjects) sel.append(new Option(p.label, p.id));
+    if (model.dir) sel.value = model.dir;
+    sel.addEventListener('change', () => { model.dir = sel.value; persistDraft(); });
+    sheet.append(sel);
+
+    const ta = document.createElement('textarea');
+    ta.placeholder = model.kind === 'todo' ? S.todoPh : S.notePh;
+    ta.value = model.text;
+    ta.style.marginTop = '10px';
+    ta.addEventListener('input', () => { model.text = ta.value; saveBtn.disabled = !model.text.trim() || !model.dir; persistDraft(); });
+    sheet.append(ta);
+
+    if (model.kind === 'todo') {
+      sheet.append(h('div', 'field-lbl', `${S.dueLbl} / ${S.prioLbl} / ${S.repLbl}`));
+      const drow = h('div', 'date-row');
+      const dToday = h('button', `chip-btn${model.due === shiftDay(0) ? ' on' : ''}`, S.dueToday);
+      dToday.type = 'button';
+      dToday.addEventListener('click', () => { model.due = model.due === shiftDay(0) ? '' : shiftDay(0); persistDraft(); paintSheet(); });
+      const dTom = h('button', `chip-btn${model.due === shiftDay(1) ? ' on' : ''}`, S.tomorrow);
+      dTom.type = 'button';
+      dTom.addEventListener('click', () => { model.due = model.due === shiftDay(1) ? '' : shiftDay(1); persistDraft(); paintSheet(); });
+      const dInp = document.createElement('input');
+      dInp.type = 'date';
+      dInp.value = model.due;
+      dInp.addEventListener('change', () => { model.due = dInp.value; persistDraft(); });
+      drow.append(dToday, dTom, dInp);
+      sheet.append(drow);
+
+      const prow = h('div', 'date-row');
+      const pSel = document.createElement('select');
+      for (const [v, l] of [['', `${S.prioLbl}: ${S.none}`], ['high', `⏫ ${S.high}`], ['medium', `🔼 ${S.medium}`], ['low', `🔽 ${S.low}`]]) pSel.append(new Option(l, v));
+      pSel.value = model.priority;
+      pSel.addEventListener('change', () => { model.priority = pSel.value; persistDraft(); });
+
+      const rSel = document.createElement('select');
+      for (const [v, l] of [
+        ['', `${S.repLbl}: ${S.none}`], ['every day', `🔁 ${S.repDay}`], ['every weekday', `🔁 ${S.repWeekday}`],
+        ['every week', `🔁 ${S.repWeek}`], ['every 2 weeks', `🔁 ${S.repBiweek}`], ['every month', `🔁 ${S.repMonth}`], ['every year', `🔁 ${S.repYear}`],
+      ]) rSel.append(new Option(l, v));
+      rSel.value = model.repeat;
+      rSel.addEventListener('change', () => { model.repeat = rSel.value; persistDraft(); });
+      prow.append(pSel, rSel);
+      sheet.append(prow);
+    }
+
+    const foot = h('div', 'sheet-foot');
+    const note = h('span', 'meta', S.draftSaved);
+    const saveBtn = h('button', 'btn-primary', S.save);
+    saveBtn.type = 'button';
+    saveBtn.disabled = !model.text.trim() || !model.dir;
+    let submitReqId = null;
+    saveBtn.addEventListener('click', async () => {
+      const text = model.text.trim();
+      if (!text || !model.dir) return;
+      saveBtn.disabled = true;
+      // 写操作沿用同一 requestId 去重，避免超时重按重复写入
+      submitReqId = submitReqId || `m-cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        if (model.kind === 'todo') {
+          const args = { dir: model.dir, text };
+          if (model.due) args.due = model.due;
+          if (model.priority) args.priority = model.priority;
+          if (model.repeat) args.repeat = model.repeat;
+          await call('mAddTodo', args, submitReqId);
+          toast(S.savedTodo);
+        } else {
+          await call('mAddNote', { dir: model.dir, text }, submitReqId);
+          toast(S.savedNote);
+        }
+        window.cindyMobile?.writeDraft?.('capture', null)?.catch?.(() => {});
+        closeSheet();
+        await loadCurrent(true);
+      } catch (err) {
+        toast(fmt(S.failed, { m: err.message }));
+        saveBtn.disabled = false;
+      }
+    });
+    foot.append(note, saveBtn);
+    sheet.append(foot);
+
+    wrap.replaceChildren(sheet);
+    wrap.onclick = (e) => { if (e.target === wrap) closeSheet(); };
+  };
+  paintSheet();
+}
+
+function closeSheet() {
+  state.sheetOpen = false;
+  $('sheet-wrap').hidden = true;
+  $('sheet-wrap').replaceChildren();
+  syncNav();
+}
+
+async function init() {
+  try {
+    const res = await fetch('/app-context');
+    if (res.ok) {
+      const ctx = await res.json();
+      S = STRINGS[pickLang(ctx.context?.locale)];
+      document.documentElement.lang = pickLang(ctx.context?.locale);
+    }
+  } catch { /* 回退英文 */ }
+
+  $('refresh').textContent = S.refresh;
+  $('tab-today').textContent = S.today;
+  $('tab-projects').textContent = S.projects;
+  $('ptab-todos').textContent = S.todosTab;
+  $('ptab-docs').textContent = S.docsTab;
+  $('ptab-tasks').textContent = S.tasksTab;
+  $('fab').textContent = S.captureBtn;
+
+  $('back').addEventListener('click', goBack);
+  $('refresh').addEventListener('click', () => loadCurrent());
+  $('tab-today').addEventListener('click', () => { state.tab = 'today'; loadCurrent(); });
+  $('tab-projects').addEventListener('click', () => { state.tab = 'projects'; loadCurrent(); });
+  $('ptab-todos').addEventListener('click', () => { state.ptab = 'todos'; render(); });
+  $('ptab-docs').addEventListener('click', () => { state.ptab = 'docs'; render(); });
+  $('ptab-tasks').addEventListener('click', () => { state.ptab = 'tasks'; render(); });
+  $('fab').addEventListener('click', openSheet);
+
+  window.cindyMobile?.onBack?.(goBack);
+  window.cindyMobile?.onLifecycle?.((active) => { if (active) loadCurrent(true); });
+
+  initChannel();
+  await loadCurrent();
+}
+
+init();
+})();
+</script>
+</body>
+</html>

@@ -4,9 +4,9 @@
   "id": "project-board",
   "name": "Project Board",
   "description": "Per-project tasks, to-dos, docs and Git, plus an overview. Sidebar shows tasks, teammates and chats by status (titles and status only). Once you confirm, it can share a local port via Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to it.",
-  "whenToUse": "When the user wants an overview of one or all projects (tasks, intro, to-dos, AGENTS.md / CLAUDE.md, knowledge, Git), asks to save a to-do, idea or note to a project or the inbox, including via chats like WeChat, proposes lasting knowledge for review, or needs a port no other project uses.",
-  "version": "0.13.0",
-  "releaseNotes": "Four additions. Today view: due and overdue to-dos, to-dos whose task has finished, and waiting, running and just-finished tasks across all projects, each opening its project or task. Due reminders in the sidebar section title, a Due group at the top of the sidebar and the board button by the composer. When a task started from a to-do finishes, the to-do offers a one-click tick. Optional scheduled daily and weekly reports (off by default), saved to the Inbox project's .cindy/reports/. No new permissions.",
+  "whenToUse": "When the user wants an overview of projects, today's due items and active tasks, to search or list to-dos and notes, to save or tick off a to-do (including via WeChat), to propose lasting knowledge, or to reserve a local port.",
+  "version": "0.14.0",
+  "releaseNotes": "Four additions. 1) AI read and tick tools: list_todos, get_today, search_board, complete_todo, plus optional due, priority and repeat parameters on add_todo. 2) Persistent to-do-to-task links stored in local plugin KV, shared across Today, the sidebar (with one-click tick), AI tools and mobile. 3) Mobile light board (Today, projects, to-dos, notes, Markdown docs and quick capture, Light and Dark themes). 4) Recurring to-dos (Obsidian Tasks repeat syntax) and safe quick actions on project health hints (release idle port, archive project, or open a confirmation dialog to ask AI to review stale worktrees or uncommitted changes). No new host permissions.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "locales": {
@@ -22,13 +22,80 @@
       "parameters": { "type": "object", "properties": {} }
     },
     {
-      "name": "add_todo",
-      "description": "Add an open to-do to the project's .cindy/todos.md, creating the file if needed. It goes above the first group heading, in no group. Does not run git. Returns {project, item}; keep item to undo or move it with remove_item.",
+      "name": "list_todos",
+      "description": "Read a project's .cindy/todos.md and return structured to-dos (line, text, title, done, group, parent, due, priority, doneDate, repeat, and linkedTask if any). Changes nothing and does not run git.",
       "parameters": {
         "type": "object",
         "properties": {
           "project": { "type": "string", "description": "Project id from list_projects." },
-          "text": { "type": "string", "description": "The to-do in one line, 1-500 characters. Keep the user's own wording; do not expand it." }
+          "status": { "type": "string", "enum": ["open", "done", "all"], "description": "Filter by completion status; defaults to open." },
+          "include_subtodos": { "type": "boolean", "description": "Whether to include indented sub-to-dos; defaults to true." },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum number of to-dos to return; defaults to 50." }
+        },
+        "required": ["project"]
+      }
+    },
+    {
+      "name": "get_today",
+      "description": "Read today's summary across all unarchived registered projects: overdue/today/tomorrow to-dos, open to-dos whose linked task has finished (tickable), and active task titles/statuses (attention, running, done; no message contents). Changes nothing.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "include_tomorrow": { "type": "boolean", "description": "Include to-dos due tomorrow; defaults to true." }
+        }
+      }
+    },
+    {
+      "name": "search_board",
+      "description": "Search to-dos, collected notes (.cindy/project-knowledge/notes.md) and Markdown docs in .cindy/project-knowledge/ across unarchived projects or one project. Case-insensitive, all space-separated words must match. Changes nothing.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "1-10 space-separated keywords, at most 200 characters." },
+          "project": { "type": "string", "description": "Optional project id from list_projects to limit the search." },
+          "kinds": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["todo", "note", "doc"] },
+            "description": "Optional content types to include; defaults to all."
+          },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum total hits to return; defaults to 30." },
+          "include_archived": { "type": "boolean", "description": "Include archived projects when project is omitted; defaults to false." }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "complete_todo",
+      "description": "Mark one to-do in the project's .cindy/todos.md done (writing ✅ YYYY-MM-DD and spawning the next occurrence if it repeats with 🔁) or open (removing ✅ date). Matches by line+text first, then unique exact text, then unique title without marks. Fails with ITEM_NOT_FOUND and changes nothing if missing or ambiguous. Does not run git.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": { "type": "string", "description": "Project id from list_projects." },
+          "todo": {
+            "type": "object",
+            "description": "The to-do to update, using {line, text} from list_todos/get_today/search_board, or {text} with exact text or unique title.",
+            "properties": {
+              "line": { "type": "integer" },
+              "text": { "type": "string" }
+            },
+            "required": ["text"]
+          },
+          "done": { "type": "boolean", "description": "true to tick off (default), false to reopen." }
+        },
+        "required": ["project", "todo"]
+      }
+    },
+    {
+      "name": "add_todo",
+      "description": "Add an open to-do to the project's .cindy/todos.md, creating the file if needed. Supports optional due date, priority and repeat rule in Obsidian Tasks format. It goes above the first group heading, in no group. Does not run git. Returns {project, item}; keep item to undo or move it with remove_item.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": { "type": "string", "description": "Project id from list_projects." },
+          "text": { "type": "string", "description": "The to-do in one line, 1-500 characters. Keep the user's own wording; do not expand it." },
+          "due": { "type": "string", "description": "Optional due date in YYYY-MM-DD format (written as 📅 YYYY-MM-DD)." },
+          "priority": { "type": "string", "enum": ["high", "medium", "low"], "description": "Optional priority (written as ⏫ / 🔼 / 🔽)." },
+          "repeat": { "type": "string", "description": "Optional Obsidian Tasks repeat rule, such as 'every day', 'every weekday', 'every week', 'every 2 weeks', 'every month', 'every year' (optional trailing 'when done')." }
         },
         "required": ["project", "text"]
       }
@@ -131,7 +198,7 @@
     },
     {
       "name": "board_panel_toggle_todo",
-      "description": "Called by the This Project page only. Marks one to-do in the project's .cindy/todos.md done when the user ticks it; changes nothing if the line no longer matches.",
+      "description": "Called by the plugin's pages only. Marks one to-do in the project's .cindy/todos.md done or open when the user ticks it; changes nothing if the line no longer matches.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -248,6 +315,10 @@
     "title": "Project Board",
     "icon": "folder",
     "html": "main-view.html"
+  },
+  "mobile": {
+    "channels": ["project-board-mobile"],
+    "mainView": "mobile/main-view.html"
   },
   "agent": {
     "tasks": true,

@@ -155,20 +155,62 @@ function withKept(draw) {
   document.scrollingElement.scrollTop = pageScroll;
 }
 
-// ---------- 待办与任务的对应：只存在本机（任务 ID 对别的电脑没有意义），不写进 todos.md ----------
-// 结构：{ [项目目录]: { [待办文字]: 任务 ID } }。按文字记，在看板里改文字时一并迁移。
-function readLinks() {
-  try { return JSON.parse(localStorage.getItem(LINKS_KEY)) || {}; } catch { return {}; }
+// ---------- 待办与任务的对应：持久化在本机插件 /kv（不写进项目 todos.md，重启 Cindy 或关看板也不丢） ----------
+// 结构：{ [项目目录]: { [待办文字]: { taskId, createdAt, dismissedAt? } } }。
+let todoLinksMap = {}; // 从 main.js 的 /kv 同步而来
+
+function linksFor(dir) {
+  const bucket = todoLinksMap[dir] || {};
+  const out = {};
+  for (const [text, entry] of Object.entries(bucket)) {
+    if (entry?.taskId) out[text] = entry.taskId;
+  }
+  return out;
 }
-function updateLinks(dir, change) {
-  const all = readLinks();
-  const links = { ...(all[dir] || {}) };
-  change(links);
-  if (Object.keys(links).length) all[dir] = links;
-  else delete all[dir];
-  try { localStorage.setItem(LINKS_KEY, JSON.stringify(all)); } catch { /* 存不了就不记 */ }
+
+function linkEntryFor(dir, todo) {
+  const bucket = todoLinksMap[dir] || {};
+  if (bucket[todo.text]) return { key: todo.text, entry: bucket[todo.text] };
+  const want = todoTitle(todo);
+  const hits = Object.entries(bucket).filter(([k]) => stripMarks(k) === want);
+  return hits.length === 1 ? { key: hits[0][0], entry: hits[0][1] } : null;
 }
-const linksFor = (dir) => readLinks()[dir] || {};
+
+function stripMarks(text) {
+  return String(text || '')
+    .replace(/\s*📅\s*\d{4}-\d{2}-\d{2}/u, '')
+    .replace(/\s*✅\s*\d{4}-\d{2}-\d{2}/u, '')
+    .replace(/\s*🔁\s*[^\n📅✅🔺⏫🔼🔽⏬🔁]+?(?=\s*(?:📅|✅|🔺|⏫|🔼|🔽|⏬|🔁|$))/u, '')
+    .replace(/\s*(?:🔺|⏫|🔼|🔽|⏬)\uFE0F?/u, '')
+    .replace(/\s+/g, ' ').trim();
+}
+
+async function syncTodoLinks() {
+  try {
+    todoLinksMap = await call('todoLinks');
+  } catch { /* 读不到时沿用缓存 */ }
+}
+
+/** 0.13 升级到 0.14 时，把旧 localStorage 里的关联和忽略记录一次性迁移进插件 /kv 并清掉旧键。 */
+async function migrateLegacyLinks() {
+  let legacyLinks = null;
+  let legacyDismissed = null;
+  try {
+    legacyLinks = JSON.parse(localStorage.getItem(LINKS_KEY) || 'null');
+    legacyDismissed = JSON.parse(localStorage.getItem(DISMISS_KEY) || 'null');
+  } catch { /* 忽略损坏数据 */ }
+  const hasLinks = legacyLinks && typeof legacyLinks === 'object' && Object.keys(legacyLinks).length > 0;
+  if (hasLinks) {
+    try {
+      const res = await call('migrateTodoLinks', { links: legacyLinks, dismissed: legacyDismissed || {} });
+      if (res?.todoLinks) todoLinksMap = res.todoLinks;
+      localStorage.removeItem(LINKS_KEY);
+      localStorage.removeItem(DISMISS_KEY);
+      return;
+    } catch { /* 迁移失败时保留旧键，下次再试 */ }
+  }
+  await syncTodoLinks();
+}
 
 // ---------- 渲染 ----------
 function toast(text) {
@@ -286,7 +328,33 @@ function priorityBadge(priority) {
   return span;
 }
 
-/** 编辑一条待办：文字（标记保留在原处）、截止日期和重要程度。只提交改动过的字段。 */
+const REPEAT_PRESETS = [
+  ['', 'none'],
+  ['every day', 'day'],
+  ['every weekday', 'weekday'],
+  ['every week', 'week'],
+  ['every 2 weeks', 'biweek'],
+  ['every month', 'month'],
+  ['every year', 'year'],
+];
+
+function repeatLabel(rule) {
+  if (!rule) return '';
+  const low = String(rule).trim().toLowerCase();
+  const hit = REPEAT_PRESETS.find(([v]) => v && v === low);
+  return hit ? S.repeat[hit[1]] : rule;
+}
+
+function repeatBadge(repeat) {
+  if (!repeat) return null;
+  const span = document.createElement('span');
+  span.className = 'rep';
+  span.textContent = `🔁 ${repeatLabel(repeat)}`;
+  span.title = `🔁 ${repeat}`;
+  return span;
+}
+
+/** 编辑一条待办：文字（标记保留在原处）、截止日期、重要程度和重复周期。只提交改动过的字段。 */
 function editTodo(todo, row) {
   const form = document.createElement('form');
   form.className = 'todo-edit';
@@ -302,11 +370,17 @@ function editTodo(todo, row) {
   prio.title = S.prio.label;
   for (const value of ['', 'high', 'medium', 'low']) prio.append(new Option(value ? `${PRIORITY_ICON[value]} ${S.prio[value]}` : S.prio.none, value));
   prio.value = todo.priority || '';
+  const rep = document.createElement('select');
+  rep.title = S.repeat.label;
+  for (const [value, key] of REPEAT_PRESETS) rep.append(new Option(value ? `🔁 ${S.repeat[key]}` : S.repeat[key], value));
+  const curRep = todo.repeat || '';
+  if (curRep && !REPEAT_PRESETS.some(([v]) => v === curRep.toLowerCase())) rep.append(new Option(`🔁 ${curRep}`, curRep));
+  rep.value = REPEAT_PRESETS.find(([v]) => v && v === curRep.toLowerCase())?.[0] ?? curRep;
   const cancel = todoButton(S.cancel, () => form.replaceWith(row));
   const save = document.createElement('button');
   save.className = 'primary';
   save.textContent = S.save;
-  form.append(input, date, prio, save, cancel);
+  form.append(input, date, prio, rep, save, cancel);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const change = {};
@@ -314,6 +388,7 @@ function editTodo(todo, row) {
     if (title && title !== todoTitle(todo)) change.title = title;
     if ((date.value || null) !== (todo.due || null)) change.due = date.value || null;
     if ((prio.value || null) !== (todo.priority || null)) change.priority = prio.value || null;
+    if ((rep.value || null) !== (todo.repeat || null)) change.repeat = rep.value || null;
     if (Object.keys(change).length) updateTodo(todo, change);
     else form.replaceWith(row);
   });
@@ -500,11 +575,6 @@ function renderTodos() {
     body.innerHTML = `<p class="empty">${esc(S.todosEmpty)}</p>`;
     return;
   }
-  // 待办已不在文件里（被删除或被 AI 改了文字）时，丢掉它的对应记录。
-  const links = linksFor(current.id);
-  const texts = new Set(snap.todos.map((t) => t.text));
-  if (Object.keys(links).some((text) => !texts.has(text)))
-    updateLinks(current.id, (l) => { for (const text of Object.keys(l)) if (!texts.has(text)) delete l[text]; });
   const list = (items, into, depth = 0) => {
     let group = null;
     for (const t of items) {
@@ -549,10 +619,11 @@ function renderTodos() {
         prog.append(bar);
         meta.push(prog);
       }
-      meta.push(...[dueBadge(t.due, t.done), priorityBadge(t.priority)].filter(Boolean));
+      meta.push(...[dueBadge(t.due, t.done), repeatBadge(t.repeat), priorityBadge(t.priority)].filter(Boolean));
       if (meta.length) text.append(' ', ...meta);
       label.append(box, text);
-      const chip = linkChip(links[t.text]);
+      const hit = linkEntryFor(current.id, t);
+      const chip = linkChip(hit?.entry?.taskId);
       const finished = selected ? null : finishedTask(current.id, t, taskList);
       const tick = finished && tickChip(current.id, t, finished, () => updateTodo(t, { done: true }), () => withKept(renderTodos));
       const acts = document.createElement('span');
@@ -1087,12 +1158,17 @@ async function updateTodo(todo, change, box) {
     const dir = current.id;
     const res = await call('updateTodo', { dir, line: todo.line, text: todo.text, change });
     if (!res.ok) toast(S.changed);
-    else if (change.remove || change.text !== undefined) {
-      updateLinks(dir, (links) => {
-        const taskId = links[todo.text];
-        delete links[todo.text];
-        if (taskId && change.text !== undefined) links[change.text.replace(/\s+/g, ' ').trim()] = taskId;
-      });
+    else {
+      if (res.nextRecurring) toast(fmt(S.repeat.spawned, { d: res.nextRecurring.due }));
+      if (res.item && res.item.text !== todo.text && !change.done && !change.remove) {
+        const hit = linkEntryFor(dir, todo);
+        if (hit) {
+          const moved = await call('renameTodoLink', { dir, from: hit.key, to: res.item.text }).catch(() => null);
+          if (moved?.todoLinks) todoLinksMap = moved.todoLinks;
+        }
+      } else if (change.done || change.remove) {
+        await syncTodoLinks();
+      }
     }
   } catch (err) {
     if (box) box.checked = !box.checked;
@@ -1283,7 +1359,10 @@ $('ask').addEventListener('close', async () => {
       text: worktree ? `${text}\n\n${fmt(S.worktreePrompt, { ...worktree, dir: project.id })}` : text,
       requestKey: `ask-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     });
-    if (sending.todos && res?.taskId) updateLinks(project.id, (links) => { for (const t of sending.todos) links[t] = res.taskId; });
+    if (sending.todos && res?.taskId) {
+      const saved = await call('linkTodoTask', { dir: project.id, todos: sending.todos, taskId: res.taskId }).catch(() => null);
+      if (saved?.todoLinks) todoLinksMap = saved.todoLinks;
+    }
     toast(fmt(S.sent, { p: project.label }));
     sending.onSent?.();
     if (view === 'project' && current?.id === project.id) loadTasks();
@@ -1839,9 +1918,13 @@ function projectCard(row) {
   const hints = healthHints(row);
   if (hints.length) {
     const box = h('div', 'pc-health');
-    for (const [level, text, title] of hints) {
-      const line = h('div', level, text);
-      if (title) line.title = title;
+    for (const item of hints) {
+      const line = h('div', 'hrow');
+      const msg = h('span', `hmsg ${item.level}`, item.text);
+      if (item.title) msg.title = item.title;
+      line.append(msg);
+      const acts = renderHealthActions(item);
+      if (acts) line.append(acts);
       box.append(line);
     }
     card.append(box);
@@ -2087,7 +2170,7 @@ const DAY = 86400000;
 const STALE_CHANGES_DAYS = 7; // 有未提交改动且这么多天没提交
 const IDLE_DAYS = 30; // 提交、任务、待办和资料都这么多天没动
 
-/** 一张项目卡片下方的体检提示：[级别, 文字, 悬停说明]。 */
+/** 一张项目卡片下方的体检提示：带安全快捷动作，绝不静默删文件或分支。 */
 function healthHints(row) {
   const hl = row.health;
   if (!hl) return [];
@@ -2096,15 +2179,108 @@ function healthHints(row) {
   const out = [];
   const g = hl.git;
   const changed = row.summary?.git?.changedFiles ?? g?.changedFiles ?? 0;
-  if (g?.lastCommitAt && changed && now - g.lastCommitAt > STALE_CHANGES_DAYS * DAY) out.push(['warn', fmt(S.health.changes, { n: changed, d: days(g.lastCommitAt) })]);
+  if (g?.lastCommitAt && changed && now - g.lastCommitAt > STALE_CHANGES_DAYS * DAY) {
+    const d = days(g.lastCommitAt);
+    out.push({ level: 'warn', text: fmt(S.health.changes, { n: changed, d }), action: { kind: 'changes', project: row.project, changed, days: d } });
+  }
   if (g?.staleWorktrees?.length) {
-    out.push(['warn', fmt(S.health.worktrees, { n: g.staleWorktrees.length, b: g.mainBranch || 'main' }), g.staleWorktrees.map((w) => `${w.branch || '—'} · ${w.path}`).join('\n')]);
+    const mainBranch = g.mainBranch || 'main';
+    out.push({
+      level: 'warn',
+      text: fmt(S.health.worktrees, { n: g.staleWorktrees.length, b: mainBranch }),
+      title: g.staleWorktrees.map((w) => `${w.branch || '—'} · ${w.path}`).join('\n'),
+      action: { kind: 'worktrees', project: row.project, worktrees: g.staleWorktrees, mainBranch },
+    });
   }
   const lastTask = Array.isArray(row.tasks) ? Math.max(0, ...row.tasks.map((t) => t.lastActivityAt || 0)) : 0;
   const last = Math.max(g?.lastAnyCommitAt || 0, hl.todosMtime || 0, hl.notesMtime || 0, lastTask);
-  if (!isInbox(row.project) && last && now - last > IDLE_DAYS * DAY) out.push(['info', fmt(S.health.idle, { d: days(last) })]);
-  for (const p of hl.ports || []) if (!p.listening) out.push(['info', fmt(S.health.port, { name: p.name, port: p.port })]);
+  if (!isInbox(row.project) && last && now - last > IDLE_DAYS * DAY) {
+    out.push({ level: 'info', text: fmt(S.health.idle, { d: days(last) }), action: { kind: 'archive', project: row.project } });
+  }
+  for (const p of hl.ports || []) {
+    if (!p.listening) {
+      out.push({ level: 'info', text: fmt(S.health.port, { name: p.name, port: p.port }), action: { kind: 'port', project: row.project, name: p.name, port: p.port } });
+    }
+  }
   return out;
+}
+
+function healthBtn(label, cls, onClick) {
+  const b = h('button', `hbtn${cls ? ` ${cls}` : ''}`, label);
+  b.type = 'button';
+  b.addEventListener('click', (e) => { e.stopPropagation(); onClick(b); });
+  return b;
+}
+
+function renderHealthActions(item) {
+  const a = item.action;
+  if (!a) return null;
+  const H = S.healthAct;
+  const wrap = h('span', 'hacts');
+  if (a.kind === 'port') {
+    let armed = false;
+    let timer = null;
+    wrap.append(healthBtn(H.release, 'danger', async (b) => {
+      if (!armed) {
+        armed = true;
+        b.textContent = H.confirmRelease;
+        b.classList.add('confirm');
+        timer = setTimeout(() => { armed = false; b.textContent = H.release; b.classList.remove('confirm'); }, 5000);
+        return;
+      }
+      clearTimeout(timer);
+      b.disabled = true;
+      try {
+        await call('releasePort', { dir: a.project.id, name: a.name });
+        toast(fmt(H.portReleased, { name: a.name, port: a.port }));
+        await loadStats(true);
+      } catch (err) {
+        toast(fmt(S.failed, { m: err.message }));
+        armed = false;
+        b.disabled = false;
+        b.textContent = H.release;
+        b.classList.remove('confirm');
+      }
+    }));
+  } else if (a.kind === 'archive') {
+    wrap.append(healthBtn(H.archive, '', async (b) => {
+      b.disabled = true;
+      try {
+        layout = await call('setArchived', { dir: a.project.id, archived: true });
+        toast(fmt(H.archived, { p: a.project.label }));
+        renderRail();
+        if (view === 'all') renderOverview();
+      } catch (err) {
+        toast(fmt(S.failed, { m: err.message }));
+        b.disabled = false;
+      }
+    }));
+  } else if (a.kind === 'worktrees') {
+    wrap.append(healthBtn(H.askWorktrees, 'ai', () => {
+      const list = a.worktrees.map((w) => `- ${w.branch || '(detached)'} · ${w.path} (${w.reason})`).join('\n');
+      openAsk({
+        project: a.project,
+        heading: `${a.project.label} · ${H.worktreesTitle}`,
+        hint: S.askHint,
+        title: H.worktreesTitle,
+        text: fmt(H.worktreesPrompt, { dir: a.project.id, b: a.mainBranch, list }),
+      });
+    }));
+  } else if (a.kind === 'changes') {
+    wrap.append(
+      healthBtn(H.askChanges, 'ai', () => {
+        openAsk({
+          project: a.project,
+          heading: `${a.project.label} · ${H.changesTitle}`,
+          hint: S.askHint,
+          title: H.changesTitle,
+          text: fmt(H.changesPrompt, { dir: a.project.id, n: a.changed, d: a.days }),
+        });
+      }),
+      healthBtn(H.open, '', () => switchTo(a.project.id)),
+    );
+  }
+  return wrap;
 }
 
 // ---------- 全文搜索：跨所有项目搜待办、收集的资料和知识文档 ----------
@@ -2193,27 +2369,22 @@ async function openHit(dir, hit) {
 // ---------- 切换项目 / 刷新 ----------
 // ---------- 任务做完、待办还没勾：提示勾上，不自动勾 ----------
 // 从待办派出去的任务停下了（刚完成或空闲），待办还没勾，就在这条待办旁亮「✓ 勾上」。
-// 点「这次不勾」记下当时任务的最近活动时间（只存本机），任务再跑、再停下时才再提示。
+// 点「这次不勾」经 main.js 写进插件 /kv，任务再跑、再停下时才再提示。
 const FINISHED_TASK = new Set(['done', 'idle']);
-function readDismissed() {
-  try { return JSON.parse(localStorage.getItem(DISMISS_KEY)) || {}; } catch { return {}; }
-}
-function dismissTick(dir, text, at) {
-  const all = readDismissed();
-  all[dir] = { ...(all[dir] || {}), [text]: at };
-  // 只留还对应着任务的待办，别让记录越攒越多。
-  const links = linksFor(dir);
-  for (const key of Object.keys(all[dir])) if (!links[key]) delete all[dir][key];
-  try { localStorage.setItem(DISMISS_KEY, JSON.stringify(all)); } catch { /* 存不了就不记 */ }
+async function dismissTick(dir, text, at) {
+  try {
+    const res = await call('dismissTodoTick', { dir, text, at });
+    if (res?.todoLinks) todoLinksMap = res.todoLinks;
+  } catch { /* 存不了就不记 */ }
 }
 
 /** 这条待办该不该亮「勾上」：返回那个已停下的任务，否则 null。tasks 是这个项目的任务列表。 */
 function finishedTask(dir, todo, tasks) {
   if (todo.done || !Array.isArray(tasks)) return null;
-  const id = linksFor(dir)[todo.text];
-  const task = id ? tasks.find((x) => x.id === id) : null;
+  const hit = linkEntryFor(dir, todo);
+  const task = hit?.entry?.taskId ? tasks.find((x) => x.id === hit.entry.taskId) : null;
   if (!task || task.archived || !FINISHED_TASK.has(task.status)) return null;
-  const seen = readDismissed()[dir]?.[todo.text];
+  const seen = hit.entry.dismissedAt;
   return seen && seen >= task.lastActivityAt ? null : task;
 }
 
@@ -2226,7 +2397,7 @@ function tickChip(dir, todo, task, onTick, onDismiss) {
   no.type = 'button';
   no.title = S.tick.dismiss;
   no.setAttribute('aria-label', S.tick.dismiss);
-  no.addEventListener('click', (e) => { e.stopPropagation(); dismissTick(dir, todo.text, task.lastActivityAt); onDismiss(); });
+  no.addEventListener('click', async (e) => { e.stopPropagation(); no.disabled = true; await dismissTick(dir, todo.text, task.lastActivityAt); onDismiss(); });
   chip.append(h('span', '', S.tick.finished), ok, no);
   return chip;
 }
@@ -2296,6 +2467,8 @@ async function tickTodo(dir, todo) {
   try {
     const res = await call('updateTodo', { dir, line: todo.line, text: todo.text, change: { done: true } });
     if (!res.ok) toast(S.changed);
+    else if (res.nextRecurring) toast(fmt(S.repeat.spawned, { d: res.nextRecurring.due }));
+    await syncTodoLinks();
   } catch (err) {
     toast(fmt(S.failed, { m: err.message }));
   }
@@ -2334,13 +2507,15 @@ function renderToday() {
       title.type = 'button';
       title.title = S.openProject;
       title.addEventListener('click', () => jumpToTodo(t.project.id, t.text));
-      row.append(...[box2, badge, priorityBadge(t.priority), title, h('small', 'today-project', t.project.label)].filter(Boolean));
+      row.append(...[box2, badge, repeatBadge(t.repeat), priorityBadge(t.priority), title, h('small', 'today-project', t.project.label)].filter(Boolean));
       card.append(row);
     }
   }
 
-  // 可以勾掉：派出去的任务已停下，待办还没勾。
-  const tickable = rows.flatMap((r) => (r.todos || []).map((t) => ({ todo: t, project: r.project, task: finishedTask(r.project.id, t, r.tasks) })).filter((x) => x.task));
+  // 可以勾掉：优先用后台从 /kv 持久化算出的列表，关着看板重启 Cindy 也都在。
+  const tickable = Array.isArray(todayInfo.tickable)
+    ? todayInfo.tickable
+    : rows.flatMap((r) => (r.todos || []).map((t) => ({ todo: t, project: r.project, task: finishedTask(r.project.id, t, r.tasks) })).filter((x) => x.task));
   todayTickable = tickable.length;
   if (tickable.length) {
     let all = null;
@@ -2360,7 +2535,7 @@ function renderToday() {
       text.append(h('span', '', todoTitle(x.todo)), h('small', 'today-sub', `${fmt(T.task, { t: x.task.title })} · ${S.link[x.task.status] || ''} · ${ago(x.task.lastActivityAt)}`));
       text.addEventListener('click', () => jumpToTodo(x.project.id, x.todo.text));
       row.append(h('span', 'dot done', ''), text, h('small', 'today-project', x.project.label),
-        tickChip(x.project.id, x.todo, x.task, async () => { await tickTodo(x.project.id, x.todo); loadToday(); }, () => withKept(renderToday)));
+        tickChip(x.project.id, x.todo, x.task, async () => { await tickTodo(x.project.id, x.todo); loadToday(); }, () => loadToday()));
       card.append(row);
     }
   }
@@ -2568,6 +2743,7 @@ async function init() {
   try {
     projects = await call('projects');
     layout = await call('layout').catch(() => layout);
+    await migrateLegacyLinks();
   } catch (err) {
     notice(err.code === 'HOST_TOO_OLD' ? S.hostTooOld : fmt(S.failed, { m: err.message }));
     return;

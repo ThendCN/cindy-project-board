@@ -252,9 +252,9 @@ test('ghost.json 声明的工具都有实现，手册目录存在', async () => 
   const pageOnly = Object.keys(manifest.mcpApps.ui.tools).filter((name) => manifest.mcpApps.ui.tools[name].visibility.join() === 'app');
   assert.deepEqual(pageOnly.sort(), ['board_capture', 'board_complete', 'board_extract_knowledge', 'board_panel_allocate_port', 'board_panel_snapshot', 'board_panel_toggle_todo', 'board_sidebar_open_task', 'board_sidebar_snapshot', 'board_sidebar_wait']);
   const modelTools = manifest.tools.filter((t) => !pageOnly.includes(t.name));
-  assert.deepEqual(modelTools.map((t) => t.name).sort(), ['add_note', 'add_todo', 'allocate_port', 'list_projects', 'propose_knowledge', 'remove_item']);
+  assert.deepEqual(modelTools.map((t) => t.name).sort(), ['add_note', 'add_todo', 'allocate_port', 'complete_todo', 'get_today', 'list_projects', 'list_todos', 'propose_knowledge', 'remove_item', 'search_board']);
   for (const t of modelTools) {
-    const res = await tool(t.name, { project: '/not-registered', name: 'web', item: { kind: 'note', id: 'x' } });
+    const res = await tool(t.name, { project: '/not-registered', name: 'web', query: 'abc', todo: { text: 'x' }, item: { kind: 'note', id: 'x' } });
     assert.ok(res.ok || res.errorCode === 'UNKNOWN_PROJECT', `${t.name}: ${res.message}`);
   }
   // 宿主装插件时要求 whenToUse 在 300 字符以内，超了直接装不上

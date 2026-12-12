@@ -218,7 +218,7 @@ test('总览摘要：统计未完成 / 已完成待办，不是 Git 仓库时 gi
   assert.deepEqual(await call('project/summary', { dir }), { openTodos: 2, doneTodos: 1, due: [], candidates: 0, git: null });
   // 未完成且有截止日期的待办带回给总览的「到期」卡；已完成的不带
   const dated = await project({ '.cindy/todos.md': '- [ ] 甲 📅 2026-12-07 ⏫\n- [x] 乙 📅 2026-12-01\n- [ ] 丙\n' });
-  assert.deepEqual((await call('project/summary', { dir: dated })).due, [{ line: 0, text: '甲 📅 2026-12-07 ⏫', title: '甲', due: '2026-12-07', priority: 'high' }]);
+  assert.deepEqual((await call('project/summary', { dir: dated })).due, [{ line: 0, text: '甲 📅 2026-12-07 ⏫', title: '甲', due: '2026-12-07', priority: 'high', repeat: null }]);
 });
 
 test('导出 Markdown：标题、可选的项目介绍、待办按完成状态分组并保留原分组、资料最新在前', async () => {
@@ -695,7 +695,7 @@ test('全文搜索：不区分大小写、多个词都要出现，覆盖待办�
   const { hits, more } = await call('project/search', { dir, query: '  SEARCH  ' });
   assert.equal(more, false);
   assert.deepEqual(hits.map((h) => h.kind), ['todo', 'todo', 'note', 'doc']); // 不搜 json 等非 Markdown 文件
-  assert.deepEqual(hits[0], { kind: 'todo', text: '支持 Search 搜索框', done: false, group: '工程' });
+  assert.deepEqual(hits[0], { kind: 'todo', line: 3, text: '支持 Search 搜索框', title: '支持 Search 搜索框', done: false, group: '工程', due: null, priority: null, repeat: null });
   assert.equal(hits[1].done, true);
   assert.deepEqual(hits[2], { kind: 'note', id: '2026-12-01 10:00 #aaaaaa', at: '2026-12-01 10:00', snippet: '第一条：关于 search 的想法' });
   assert.equal(hits[3].name, 'architecture.md');

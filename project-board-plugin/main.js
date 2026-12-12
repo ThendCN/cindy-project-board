@@ -1,8 +1,14 @@
 // 项目看板电子脑：主视图经 BroadcastChannel 发请求，这里转给 Cindy 宿主或随包 Node 进程。
 // 项目目录只认 Cindy 已登记的项目（targets.list 返回值），别的路径一律拒绝，不交给 Node。
+// 手机端使用独立轻频道 project-board-mobile（先创建，避免覆盖单测里 FakeChannel.instance 对主频道的引用），
+// 防止桌面端 >48 KiB 的完整快照撑爆宿主 mobilePageRelay 的 48 KiB 双向硬上限。
+const mobileChannel = new BroadcastChannel('project-board-mobile');
 const channel = new BroadcastChannel('project-board');
 const results = new Map(); // reqId → 已完成的回执；面板重发同一 reqId 时直接复用，不重复执行
 const inFlight = new Set();
+const mobileResults = new Map();
+const mobileInFlight = new Set();
+let mobileActive = false;
 let knownProjects = new Set();
 
 async function listProjects() {
@@ -203,6 +209,212 @@ async function setArchived({ dir, archived }) {
   });
 }
 
+// ---------- 待办 ↔ 任务关联持久化：存本机插件 /kv 的 todoLinks 键，不写进项目目录 ----------
+// 结构：{ [dir]: { [todoText]: { taskId, createdAt, dismissedAt } } }。
+// 最多保留 200 条最新关联（< 20 KiB），远低于宿主 64 KiB /kv 上限；已完成/已删/归档的条目自动清理。
+const TODO_LINKS_MAX = 200;
+const LINK_DUE_MARK = /\s*📅\s*\d{4}-\d{2}-\d{2}/u;
+const LINK_DONE_MARK = /\s*✅\s*\d{4}-\d{2}-\d{2}/u;
+const LINK_REPEAT_MARK = /\s*🔁\s*[^\n📅✅🔺⏫🔼🔽⏬🔁]+?(?=\s*(?:📅|✅|🔺|⏫|🔼|🔽|⏬|🔁|$))/u;
+const LINK_PRIO_MARK = /\s*(?:🔺|⏫|🔼|🔽|⏬)\uFE0F?/u;
+const stripTodoMarks = (text) => {
+  const s = String(text || '');
+  const clean = s.replace(LINK_DUE_MARK, '').replace(LINK_DONE_MARK, '').replace(LINK_REPEAT_MARK, '').replace(LINK_PRIO_MARK, '').replace(/\s+/g, ' ').trim();
+  return clean || s.trim();
+};
+
+function normalTodoLinks(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const flat = [];
+  for (const [dir, entries] of Object.entries(raw)) {
+    if (typeof dir !== 'string' || !dir || !entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
+    for (const [text, val] of Object.entries(entries)) {
+      if (typeof text !== 'string' || !text.trim() || text.length > 600) continue;
+      let taskId;
+      let createdAt = 0;
+      let dismissedAt = null;
+      if (typeof val === 'string' && val) {
+        taskId = val;
+      } else if (val && typeof val === 'object' && typeof val.taskId === 'string' && val.taskId) {
+        taskId = val.taskId;
+        createdAt = Number.isFinite(val.createdAt) ? val.createdAt : 0;
+        dismissedAt = Number.isFinite(val.dismissedAt) ? val.dismissedAt : null;
+      } else {
+        continue;
+      }
+      flat.push({ dir, text, entry: { taskId, createdAt, ...(dismissedAt !== null ? { dismissedAt } : {}) } });
+    }
+  }
+  flat.sort((a, b) => (b.entry.createdAt || 0) - (a.entry.createdAt || 0));
+  for (const { dir, text, entry } of flat.slice(0, TODO_LINKS_MAX)) {
+    if (!out[dir]) out[dir] = {};
+    out[dir][text] = entry;
+  }
+  return out;
+}
+
+async function readTodoLinks() {
+  return normalTodoLinks((await readKv()).todoLinks);
+}
+
+function changeTodoLinks(change) {
+  const run = layoutQueue.then(async () => {
+    const kv = await readKv();
+    const links = normalTodoLinks(kv.todoLinks);
+    const changed = change(links);
+    if (changed === false) return links;
+    const cleaned = normalTodoLinks(links);
+    const res = await fetch('/kv', { method: 'PUT', body: JSON.stringify({ ...kv, todoLinks: cleaned }) });
+    if (!res.ok) throw codeError('SAVE_FAILED', `HTTP ${res.status}`);
+    return cleaned;
+  });
+  layoutQueue = run.catch(() => {});
+  return run;
+}
+
+function findTodoLinkEntry(dirLinks, todo) {
+  if (!dirLinks || !todo) return null;
+  if (dirLinks[todo.text]) return { key: todo.text, entry: dirLinks[todo.text] };
+  const want = todo.title || stripTodoMarks(todo.text);
+  const hits = Object.entries(dirLinks).filter(([k]) => stripTodoMarks(k) === want);
+  return hits.length === 1 ? { key: hits[0][0], entry: hits[0][1] } : null;
+}
+
+/** 找出所有「关联任务已停下（done/idle）但待办还没勾、且没被忽略」的条目。 */
+function computeTickable(rows, linksMap) {
+  const out = [];
+  for (const row of rows) {
+    const dirLinks = linksMap[row.project.id];
+    if (!dirLinks || !Array.isArray(row.todos) || !Array.isArray(row.tasks)) continue;
+    const byId = new Map(row.tasks.map((t) => [t.id, t]));
+    for (const todo of row.todos) {
+      if (todo.done) continue;
+      const hit = findTodoLinkEntry(dirLinks, todo);
+      if (!hit) continue;
+      const task = byId.get(hit.entry.taskId);
+      if (!task || task.archived || !FINISHED.has(task.status)) continue;
+      if (hit.entry.dismissedAt && hit.entry.dismissedAt >= task.lastActivityAt) continue;
+      out.push({
+        project: row.project,
+        todo,
+        linkKey: hit.key,
+        task: { id: task.id, title: task.title, status: task.status, lastActivityAt: task.lastActivityAt },
+      });
+    }
+  }
+  out.sort((a, b) => (b.task.lastActivityAt || 0) - (a.task.lastActivityAt || 0));
+  return out;
+}
+
+async function linkTodoTask({ dir, todos, taskId }) {
+  await requireProject(dir);
+  if (typeof taskId !== 'string' || !taskId || !Array.isArray(todos)) throw codeError('INVALID_ITEMS');
+  const now = Date.now();
+  const next = await changeTodoLinks((links) => {
+    if (!links[dir]) links[dir] = {};
+    for (const raw of todos) {
+      const text = typeof raw === 'string' ? raw.trim() : '';
+      if (!text || text.length > 600) continue;
+      links[dir][text] = { taskId, createdAt: now };
+    }
+  });
+  scheduleSection();
+  return { todoLinks: next };
+}
+
+async function renameTodoLink({ dir, from, to }) {
+  await requireProject(dir);
+  if (typeof from !== 'string' || typeof to !== 'string' || !from || !to || from === to) return { todoLinks: await readTodoLinks() };
+  const next = await changeTodoLinks((links) => {
+    const bucket = links[dir];
+    if (!bucket || !bucket[from]) return false;
+    bucket[to] = bucket[from];
+    delete bucket[from];
+  });
+  return { todoLinks: next };
+}
+
+async function dismissTodoTick({ dir, text, at }) {
+  await requireProject(dir);
+  if (typeof text !== 'string' || !text || !Number.isFinite(at)) throw codeError('INVALID_ITEMS');
+  const next = await changeTodoLinks((links) => {
+    const bucket = links[dir];
+    if (!bucket) return false;
+    const hit = findTodoLinkEntry(bucket, { text, title: stripTodoMarks(text) });
+    if (!hit) return false;
+    bucket[hit.key] = { ...hit.entry, dismissedAt: at };
+  });
+  boardChanged();
+  return { todoLinks: next };
+}
+
+/** 一次性从桌面旧 localStorage 迁移 todoLinks 和 dismissed 记录进 /kv，不覆盖 /kv 里已有的记录。 */
+async function migrateTodoLinks({ links: legacyLinks, dismissed: legacyDismissed }) {
+  const registered = new Set((await listProjects()).map((p) => p.id));
+  const now = Date.now();
+  const next = await changeTodoLinks((links) => {
+    let touched = false;
+    if (legacyLinks && typeof legacyLinks === 'object') {
+      for (const [dir, map] of Object.entries(legacyLinks)) {
+        if (!registered.has(dir) || !map || typeof map !== 'object') continue;
+        for (const [text, taskId] of Object.entries(map)) {
+          if (typeof taskId !== 'string' || !taskId || !text) continue;
+          if (!links[dir]) links[dir] = {};
+          if (!links[dir][text]) {
+            const dAt = legacyDismissed?.[dir]?.[text];
+            links[dir][text] = { taskId, createdAt: now, ...(Number.isFinite(dAt) ? { dismissedAt: dAt } : {}) };
+            touched = true;
+          }
+        }
+      }
+    }
+    return touched;
+  });
+  if (Object.keys(next).length) scheduleSection();
+  return { todoLinks: next };
+}
+
+async function clearTodoLink(dir, todoText) {
+  if (!dir || !todoText) return;
+  await changeTodoLinks((links) => {
+    const bucket = links[dir];
+    if (!bucket) return false;
+    const hit = findTodoLinkEntry(bucket, { text: todoText, title: stripTodoMarks(todoText) });
+    if (!hit) return false;
+    delete bucket[hit.key];
+    if (!Object.keys(bucket).length) delete links[dir];
+  }).catch(() => {});
+}
+
+async function pruneTodoLinksFromRows(rows, validDirs) {
+  await changeTodoLinks((links) => {
+    let changed = false;
+    if (validDirs) {
+      for (const dir of Object.keys(links)) {
+        if (!validDirs.has(dir)) { delete links[dir]; changed = true; }
+      }
+    }
+    for (const row of rows) {
+      const bucket = links[row.project.id];
+      if (!bucket) continue;
+      const openTexts = Array.isArray(row.todos) ? new Set(row.todos.map((t) => t.text)) : null;
+      const openTitles = Array.isArray(row.todos) ? new Set(row.todos.map((t) => t.title || stripTodoMarks(t.text))) : null;
+      const activeTasks = Array.isArray(row.tasks) ? new Set(row.tasks.filter((t) => !t.archived).map((t) => t.id)) : null;
+      for (const [key, entry] of Object.entries(bucket)) {
+        const missingTodo = openTexts && !openTexts.has(key) && !openTitles.has(stripTodoMarks(key));
+        const missingTask = activeTasks && !activeTasks.has(entry.taskId);
+        if (missingTodo || missingTask) {
+          delete bucket[key];
+          changed = true;
+        }
+      }
+      if (!Object.keys(bucket).length) delete links[row.project.id];
+    }
+    return changed;
+  }).catch(() => {});
+}
+
 // 体检：登记的端口从隧道进程读，交给工作进程一起检查有没有在监听。
 async function health({ dir }) {
   await requireProject(dir);
@@ -311,13 +523,22 @@ const OPS = {
   layout: () => readLayout(),
   setProjectGroup,
   setArchived,
+  todoLinks: () => readTodoLinks(),
+  linkTodoTask,
+  renameTodoLink,
+  dismissTodoTick,
+  migrateTodoLinks,
   health,
   inboxSuggest,
   moveItem: (args) => moveItem(args).then(todosTouched),
   snapshot: ({ dir }) => node('project/snapshot', { dir }),
   summary: ({ dir }) => node('project/summary', { dir }),
   search,
-  updateTodo: (args) => node('project/update-todo', args).then(todosTouched),
+  updateTodo: (args) => node('project/update-todo', args).then(async (r) => {
+    if (r?.ok !== false && args?.change?.done === true) await clearTodoLink(args.dir, args.text);
+    if (r?.ok !== false && args?.change?.remove === true) await clearTodoLink(args.dir, args.text);
+    return todosTouched(r);
+  }),
   addTodo: (args) => node('project/add-todo', args).then(todosTouched),
   addNote: (args) => node('project/add-note', args),
   removeNote: (args) => node('project/remove-note', args),
@@ -392,16 +613,16 @@ const MAX_TASKS = 300;
 const WAIT_MS = 25000;
 // 分区标题：只列不为 0 的状态，全为 0 时显示 empty。宿主会在后面拼上插件名。
 const TITLE_LABELS = {
-  'zh-CN': { awaiting: '待处理', error: '出错', running: '运行中', done: '刚完成', empty: '任务', sep: ' ', due: '到期' },
-  'zh-TW': { awaiting: '待處理', error: '出錯', running: '執行中', done: '剛完成', empty: '任務', sep: ' ', due: '到期' },
-  en: { awaiting: 'need you', error: 'error', running: 'running', done: 'done', empty: 'Tasks', sep: ' ', due: 'due' },
-  ja: { awaiting: '要対応', error: 'エラー', running: '実行中', done: '完了', empty: 'タスク', sep: ' ', due: '期限' },
-  ko: { awaiting: '확인 필요', error: '오류', running: '실행 중', done: '완료', empty: '작업', sep: ' ', due: '마감' },
-  es: { awaiting: 'pendientes', error: 'con error', running: 'en curso', done: 'listas', empty: 'Tareas', sep: ' ', due: 'vencen' },
-  fr: { awaiting: 'à valider', error: 'en erreur', running: 'en cours', done: 'terminées', empty: 'Tâches', sep: ' ', due: 'à échéance' },
-  de: { awaiting: 'offen', error: 'Fehler', running: 'läuft', done: 'fertig', empty: 'Aufgaben', sep: ' ', due: 'fällig' },
-  'pt-BR': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ', due: 'vencem' },
-  'pt-PT': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ', due: 'a vencer' },
+  'zh-CN': { awaiting: '待处理', error: '出错', running: '运行中', done: '刚完成', empty: '任务', sep: ' ', due: '到期', tick: '可勾' },
+  'zh-TW': { awaiting: '待處理', error: '出錯', running: '執行中', done: '剛完成', empty: '任務', sep: ' ', due: '到期', tick: '可勾' },
+  en: { awaiting: 'need you', error: 'error', running: 'running', done: 'done', empty: 'Tasks', sep: ' ', due: 'due', tick: 'to tick' },
+  ja: { awaiting: '要対応', error: 'エラー', running: '実行中', done: '完了', empty: 'タスク', sep: ' ', due: '期限', tick: '完了可' },
+  ko: { awaiting: '확인 필요', error: '오류', running: '실행 중', done: '완료', empty: '작업', sep: ' ', due: '마감', tick: '체크 가능' },
+  es: { awaiting: 'pendientes', error: 'con error', running: 'en curso', done: 'listas', empty: 'Tareas', sep: ' ', due: 'vencen', tick: 'por marcar' },
+  fr: { awaiting: 'à valider', error: 'en erreur', running: 'en cours', done: 'terminées', empty: 'Tâches', sep: ' ', due: 'à échéance', tick: 'à cocher' },
+  de: { awaiting: 'offen', error: 'Fehler', running: 'läuft', done: 'fertig', empty: 'Aufgaben', sep: ' ', due: 'fällig', tick: 'abhakbar' },
+  'pt-BR': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ', due: 'vencem', tick: 'a marcar' },
+  'pt-PT': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ', due: 'a vencer', tick: 'a marcar' },
 };
 let titleLabels = TITLE_LABELS.en;
 let snapshot = null;
@@ -420,10 +641,11 @@ function pickTitleLabels(locale) {
   return TITLE_LABELS[key] || TITLE_LABELS.en;
 }
 
-// 有已过期或今天到期的待办时，最前面加「N 到期」。
-function sectionTitle(counts, due) {
+// 有已过期或今天到期的待办时，最前面加「N 到期」；有任务做完待勾的待办时加「M 可勾」。
+function sectionTitle(counts, due, tickableCount = 0) {
   const n = (due?.overdue || 0) + (due?.today || 0);
   const parts = STATUS_ORDER.filter((s) => counts[s] > 0).map((s) => `${counts[s]}${titleLabels.sep}${titleLabels[s]}`);
+  if (tickableCount > 0) parts.unshift(`${tickableCount}${titleLabels.sep}${titleLabels.tick}`);
   if (n) parts.unshift(`${n}${titleLabels.sep}${titleLabels.due}`);
   return parts.length ? parts.join(' · ') : titleLabels.empty;
 }
@@ -432,7 +654,7 @@ const hasTitleConsumer = () => cindy.ui?.hasConsumers?.(SECTION_ID) === true;
 
 function publishTitle() {
   if (!snapshot || snapshot.error) return;
-  cindy.ui?.updateContribution?.(SECTION_ID, () => ({ title: sectionTitle(snapshot.counts, snapshot.due?.counts) }))?.catch(() => {});
+  cindy.ui?.updateContribution?.(SECTION_ID, () => ({ title: sectionTitle(snapshot.counts, snapshot.due?.counts, snapshot.tickable?.length || 0) }))?.catch(() => {});
 }
 
 // 样式存在插件 /kv 的 style 键（Cindy 统一设置登记的同名字段），缺省 b。
@@ -445,8 +667,29 @@ async function readStyle() {
   }
 }
 
+async function collectTickableForSidebar(tasksByDir, projectLabels) {
+  const linksMap = await readTodoLinks().catch(() => ({}));
+  const dirs = Object.keys(linksMap).filter((dir) => Object.keys(linksMap[dir] || {}).length > 0 && tasksByDir.has(dir));
+  if (!dirs.length) return [];
+  const rows = [];
+  for (const dir of dirs) {
+    const refs = await node('project/references', { dir }).catch(() => null);
+    if (!refs) continue;
+    rows.push({ project: { id: dir, label: projectLabels.get(dir) || baseName(dir) }, todos: refs.todos, tasks: tasksByDir.get(dir) });
+  }
+  return computeTickable(rows, linksMap).slice(0, 20).map(({ project, todo, task }) => ({
+    project,
+    line: todo.line,
+    text: todo.text,
+    title: todo.title || todo.text,
+    task,
+  }));
+}
+
 async function collectSnapshot() {
-  return { ...await collectTasks(), due: { counts: dueState.counts, items: dueState.items } };
+  const { _tasksByDir, _projectLabels, ...base } = await collectTasks();
+  const tickable = base.error ? [] : await collectTickableForSidebar(_tasksByDir || new Map(), _projectLabels || new Map());
+  return { ...base, due: { counts: dueState.counts, items: dueState.items }, tickable };
 }
 
 async function collectTasks() {
@@ -455,8 +698,11 @@ async function collectTasks() {
   if (typeof cindy.observe?.projectTasks !== 'function') return { style, counts, tasks: [], skipped: [], error: 'OBSERVE_UNSUPPORTED' };
   const all = [];
   const skipped = [];
+  const _tasksByDir = new Map();
+  const _projectLabels = new Map();
   try {
     for (const project of await listProjects()) {
+      _projectLabels.set(project.id, project.label);
       let list;
       try {
         list = await tasks({ dir: project.id });
@@ -466,6 +712,7 @@ async function collectTasks() {
         skipped.push({ project: { id: project.id, label: project.label }, code: 'TARGET_UNAVAILABLE' });
         continue;
       }
+      _tasksByDir.set(project.id, list);
       for (const t of list) {
         if (t.archived || !(t.status in counts)) continue;
         counts[t.status] += 1;
@@ -481,7 +728,7 @@ async function collectTasks() {
     all.push(item);
   }
   all.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
-  return { style, counts, tasks: all.slice(0, MAX_TASKS), skipped };
+  return { style, counts, tasks: all.slice(0, MAX_TASKS), skipped, _tasksByDir, _projectLabels };
 }
 
 const toMs = (value) => (typeof value === 'number' ? value : Date.parse(value) || 0);
@@ -736,8 +983,9 @@ async function panelToggleTodo({ project, line, text, done }) {
   await listProjects();
   const result = await node('project/update-todo', { dir: project, line, text, change: { done: done === true } });
   if (result.ok === false) throw codeError('CHANGED');
+  if (done === true) await clearTodoLink(project, text);
   boardChanged();
-  return { done: done === true };
+  return { done: done === true, ...(result.nextRecurring ? { nextRecurring: result.nextRecurring } : {}) };
 }
 
 // ---------- 输入框工具栏「待办」按钮：点开是本项目看板页的紧凑模式（弹出层） ----------
@@ -802,11 +1050,14 @@ async function publishQuickTitles() {
   }
 }
 
-// 看板内容变了：通知完整看板刷新，工具栏按钮上的待办数也重算。
+// 看板内容变了：通知完整看板与活跃的手机页刷新，工具栏按钮、到期和侧栏快照也重算。
 function boardChanged() {
-  channel.postMessage({ type: 'event', name: 'board-changed', dropped: 0 });
+  const evt = { type: 'event', name: 'board-changed', dropped: 0 };
+  channel.postMessage(evt);
+  if (mobileActive) mobileChannel.postMessage(evt);
   scheduleQuickTitles();
   scheduleDue();
+  scheduleSection();
 }
 
 // 页面工具按 MCP 结果交卷：数据放 structuredContent，失败用 isError。
@@ -886,11 +1137,13 @@ async function startSection() {
   scheduleSection();
 }
 
-// ---------- 给 Agent 调用的工具（伙伴经 ghost_call 记待办、存资料） ----------
+// ---------- 给 Agent 调用的工具（伙伴与任务经 ghost_call 读写待办、查今日、搜资料） ----------
 const TOOL_ERRORS = {
   UNKNOWN_PROJECT: 'This project is not registered in Cindy. Call list_projects and use one of the returned ids.',
   ITEM_NOT_FOUND: 'The item was not found, or more than one item matches. Nothing was changed. Check the to-do list or notes before retrying.',
   INVALID_ITEM: 'Pass the item object returned by add_todo or add_note, or {kind:"todo", text}.',
+  INVALID_TODO: 'Pass todo as {text} (and optional line) from list_todos, get_today or search_board.',
+  INVALID_ARGS: 'Check the parameter format and retry.',
   PORT_TAKEN: 'That port is already reserved by another project. Nothing was changed. Omit port to get a free one.',
 };
 
@@ -912,8 +1165,124 @@ const TOOLS = {
     }
     return { projects: list };
   },
-  async add_todo({ project, text }) {
-    const { item } = await write('project/add-todo', project, { text });
+  async list_todos({ project, status = 'open', include_subtodos = true, limit = 50 }) {
+    await listProjects();
+    await requireProject(project);
+    const res = await node('project/todos', { dir: project, status, includeSubtodos: include_subtodos !== false, limit });
+    const linksMap = await readTodoLinks().catch(() => ({}));
+    const dirLinks = linksMap[project];
+    let byId = null;
+    if (dirLinks && Object.keys(dirLinks).length) {
+      const list = await taskList(project);
+      byId = new Map(list.filter((t) => !t.archived).map((t) => [t.id, t]));
+    }
+    const todos = res.todos.map((t) => {
+      const hit = !t.done && byId ? findTodoLinkEntry(dirLinks, t) : null;
+      const task = hit ? byId.get(hit.entry.taskId) : null;
+      return task ? { ...t, linkedTask: { id: task.id, title: task.title, status: task.status } } : t;
+    });
+    return { project, total: res.total, truncated: res.truncated, todos };
+  },
+  async get_today({ include_tomorrow = true }) {
+    const data = await todayData();
+    const today = data.today;
+    const tomorrow = nextDay(today);
+    const maxDay = include_tomorrow === false ? today : tomorrow;
+    const dueAll = [];
+    for (const r of data.rows) {
+      for (const t of r.todos || []) {
+        if (typeof t.due !== 'string' || t.due > maxDay) continue;
+        const when = t.due < today ? 'overdue' : t.due === today ? 'today' : 'tomorrow';
+        dueAll.push({
+          project: { id: r.project.id, name: r.project.label },
+          line: t.line, text: t.text, title: t.title || t.text,
+          due: t.due, priority: t.priority || null, repeat: t.repeat || null, when,
+        });
+      }
+    }
+    dueAll.sort((a, b) => a.due.localeCompare(b.due) || (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3));
+    const tickAll = (data.tickable || []).map((x) => ({
+      project: { id: x.project.id, name: x.project.label },
+      line: x.todo.line, text: x.todo.text, title: x.todo.title || x.todo.text,
+      task: x.task,
+    }));
+    const allTasks = data.rows.flatMap((r) => (r.tasks || []).map((t) => ({
+      id: t.id, title: t.title, status: t.status, lastActivityAt: t.lastActivityAt,
+      project: { id: r.project.id, name: r.project.label },
+    }))).sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
+    const attentionAll = allTasks.filter((t) => t.status === 'awaiting' || t.status === 'error');
+    const runningAll = allTasks.filter((t) => t.status === 'running');
+    const doneAll = allTasks.filter((t) => t.status === 'done');
+    return {
+      today,
+      counts: {
+        overdue: dueAll.filter((t) => t.when === 'overdue').length,
+        today: dueAll.filter((t) => t.when === 'today').length,
+        tomorrow: dueAll.filter((t) => t.when === 'tomorrow').length,
+        tickable: tickAll.length,
+        attention: attentionAll.length,
+        running: runningAll.length,
+        done: doneAll.length,
+      },
+      due: dueAll.slice(0, 50),
+      tickable: tickAll.slice(0, 30),
+      tasks: {
+        attention: attentionAll.slice(0, 20),
+        running: runningAll.slice(0, 20),
+        done: doneAll.slice(0, 20),
+      },
+    };
+  },
+  async search_board({ query, project, kinds, limit = 30, include_archived = false }) {
+    if (typeof query !== 'string' || !query.trim() || query.length > 200) throw codeError('INVALID_ARGS', 'query must be 1-10 words, at most 200 characters');
+    const allowedKinds = new Set(['todo', 'note', 'doc']);
+    let kindSet = null;
+    if (kinds !== undefined) {
+      if (!Array.isArray(kinds) || !kinds.length || kinds.some((k) => !allowedKinds.has(k))) throw codeError('INVALID_ARGS', 'kinds must be a non-empty array of todo, note or doc');
+      kindSet = new Set(kinds);
+    }
+    const max = Number.isInteger(limit) ? Math.max(1, Math.min(100, limit)) : 30;
+    const all = await listProjects();
+    let targets;
+    if (project !== undefined && project !== null && project !== '') {
+      await requireProject(project);
+      targets = all.filter((p) => p.id === project);
+    } else {
+      const layout = await readLayout().catch(() => ({ archived: {} }));
+      targets = all.filter((p) => include_archived === true || !layout.archived[p.id]);
+    }
+    const results = [];
+    let total = 0;
+    let truncated = false;
+    for (const p of targets) {
+      const { hits, more } = await node('project/search', { dir: p.id, query });
+      const filtered = kindSet ? hits.filter((h) => kindSet.has(h.kind)) : hits;
+      if (!filtered.length) continue;
+      if (more) truncated = true;
+      const room = max - total;
+      if (room <= 0) { truncated = true; break; }
+      const take = filtered.slice(0, room);
+      if (filtered.length > take.length) truncated = true;
+      total += take.length;
+      results.push({ project: { id: p.id, name: p.label }, hits: take });
+    }
+    return { query: query.trim(), total, truncated, results };
+  },
+  async complete_todo({ project, todo, done = true }) {
+    if (!todo || typeof todo !== 'object' || typeof todo.text !== 'string' || !todo.text.trim()) throw codeError('INVALID_TODO');
+    if (todo.line !== undefined && !Number.isInteger(todo.line)) throw codeError('INVALID_TODO');
+    if (typeof done !== 'boolean') throw codeError('INVALID_ARGS', 'done must be a boolean');
+    const res = await write('project/update-todo', project, { line: todo.line, text: todo.text, change: { done }, matchTitle: true });
+    if (done) await clearTodoLink(project, res.item?.text || todo.text);
+    const item = res.item ? { line: res.item.line, text: res.item.text, title: res.item.title, done: res.item.done, doneDate: res.item.doneDate, repeat: res.item.repeat } : null;
+    return { project, item, ...(res.nextRecurring ? { nextRecurring: res.nextRecurring } : {}) };
+  },
+  async add_todo({ project, text, due, priority, repeat }) {
+    const params = { text };
+    if (due !== undefined) params.due = due;
+    if (priority !== undefined) params.priority = priority;
+    if (repeat !== undefined) params.repeat = repeat;
+    const { item } = await write('project/add-todo', project, params);
     return { project, item: { kind: 'todo', ...item } };
   },
   async add_note({ project, text }) {
@@ -988,7 +1357,9 @@ cindy.onHostMessage((msg) => {
   if (msg.name === 'did-turn-end') { scheduleQuickTitles(); scheduleDue(); } // AI 可能直接改了 todos.md
   scheduleSection(); // 切换任务不用刷新看板，但看过「刚完成」的任务后侧栏分区要变
   if (msg.name === 'did-session-switched') return;
-  channel.postMessage({ type: 'event', name: msg.name, dropped: msg.dropped || 0 });
+  const evt = { type: 'event', name: msg.name, dropped: msg.dropped || 0 };
+  channel.postMessage(evt);
+  if (mobileActive) mobileChannel.postMessage(evt);
 });
 
 // ---------- 截止日期提醒：所有未归档项目里已过期、今天、明天到期的待办 ----------
@@ -1018,7 +1389,7 @@ function dueSummary(rows, today) {
       if (typeof t.due !== 'string' || t.due > tomorrow) continue;
       const when = t.due < today ? 'overdue' : t.due === today ? 'today' : 'tomorrow';
       if (when !== 'tomorrow') byProject[project.id] = (byProject[project.id] || 0) + 1;
-      items.push({ project, line: t.line, text: t.text, title: t.title || t.text, due: t.due, priority: t.priority || null, when });
+      items.push({ project, line: t.line, text: t.text, title: t.title || t.text, due: t.due, priority: t.priority || null, repeat: t.repeat || null, when });
     }
   }
   items.sort((a, b) => a.due.localeCompare(b.due) || (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3));
@@ -1041,6 +1412,7 @@ async function refreshDue() {
   scheduleSection();
   scheduleQuickTitles();
   channel.postMessage({ type: 'event', name: 'due-changed', dropped: 0 });
+  if (mobileActive) mobileChannel.postMessage({ type: 'event', name: 'due-changed', dropped: 0 });
 }
 
 // 串行，一批改动只算一次。
@@ -1065,7 +1437,11 @@ function scheduleMidnight() {
 
 // ---------- 「今天」页：所有未归档项目的未完成待办（判断到期和可以勾掉）和没归档的任务 ----------
 async function todayData() {
-  const [all, layout] = await Promise.all([listProjects(), readLayout().catch(() => ({ archived: {} }))]);
+  const [all, layout, linksMap] = await Promise.all([
+    listProjects(),
+    readLayout().catch(() => ({ archived: {} })),
+    readTodoLinks().catch(() => ({})),
+  ]);
   const rows = [];
   for (const p of all.filter((x) => !layout.archived[x.id])) {
     const [refs, list] = await Promise.all([node('project/references', { dir: p.id }).catch(() => null), taskList(p.id)]);
@@ -1075,7 +1451,11 @@ async function todayData() {
       tasks: list.filter((t) => !t.archived).map(({ id, title, status, lastActivityAt }) => ({ id, title, status, lastActivityAt })),
     });
   }
-  return { today: localDay(), rows };
+  const tickable = computeTickable(rows, linksMap);
+  if (Object.keys(linksMap).length) {
+    pruneTodoLinksFromRows(rows, new Set(all.map((p) => p.id)));
+  }
+  return { today: localDay(), rows, tickable };
 }
 
 // ---------- 定时日报 / 周报：到点在后台现算，存进收集箱项目的 .cindy/reports/ ----------
@@ -1252,6 +1632,203 @@ async function readReportFile({ dir, name }) {
 }
 
 Object.assign(OPS, { todayData, dueState: () => dueState, reportSettings, setReportSettings, readReport: readReportFile });
+
+// ---------- 手机端轻看板专用通道（project-board-mobile，严格控制在 40 KiB 内） ----------
+// 宿主 mobilePageRelay.ts 对桥接频道的每条双向消息设 48 KiB（49152 字节）硬上限，超限会触发 RESYNC。
+// 所有移动端回包在此按 UTF-8 字节守门，并按 reqId 去重。mobilePageId 仅作当次请求的局部来源，绝不存成全局状态。
+const MOBILE_MAX_BYTES = 40 * 1024;
+const MOBILE_DOC_SLICE = 24 * 1024;
+const utf8Bytes = (value) => new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value)).length;
+
+function sliceUtf8(text, startByte, maxBytes) {
+  const enc = new TextEncoder();
+  const dec = new TextDecoder('utf-8', { fatal: false });
+  const bytes = enc.encode(String(text || ''));
+  const offset = Number.isInteger(startByte) && startByte > 0 ? Math.min(startByte, bytes.length) : 0;
+  let end = Math.min(offset + maxBytes, bytes.length);
+  // 避免从多字节 UTF-8 字符中间截断（回退到非续字节位置）
+  while (end < bytes.length && end > offset && (bytes[end] & 0xc0) === 0x80) end -= 1;
+  return {
+    content: dec.decode(bytes.subarray(offset, end)),
+    totalBytes: bytes.length,
+    nextOffset: end < bytes.length ? end : null,
+    truncated: end < bytes.length,
+  };
+}
+
+async function mobileToday() {
+  const [data, all] = await Promise.all([todayData(), listProjects()]);
+  const today = data.today;
+  const tomorrow = nextDay(today);
+  const due = [];
+  for (const r of data.rows) {
+    for (const t of r.todos || []) {
+      if (typeof t.due !== 'string' || t.due > tomorrow) continue;
+      const when = t.due < today ? 'overdue' : t.due === today ? 'today' : 'tomorrow';
+      due.push({
+        project: r.project,
+        line: t.line, text: t.text, title: (t.title || t.text).slice(0, 180),
+        due: t.due, priority: t.priority || null, repeat: t.repeat || null, when,
+      });
+    }
+  }
+  due.sort((a, b) => a.due.localeCompare(b.due) || (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3));
+  const tickable = (data.tickable || []).slice(0, 25).map((x) => ({
+    project: x.project,
+    line: x.todo.line, text: x.todo.text, title: (x.todo.title || x.todo.text).slice(0, 180),
+    task: { id: x.task.id, title: String(x.task.title || '').slice(0, 120), status: x.task.status, lastActivityAt: x.task.lastActivityAt },
+  }));
+  const allTasks = data.rows.flatMap((r) => (r.tasks || []).map((t) => ({
+    id: t.id, title: String(t.title || '').slice(0, 120), status: t.status, lastActivityAt: t.lastActivityAt, project: r.project,
+  }))).sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
+  const inbox = all.find(isInbox);
+  return {
+    today,
+    inbox: inbox ? { id: inbox.id, label: inbox.label } : null,
+    projects: all.map((p) => ({ id: p.id, label: p.label })),
+    due: due.slice(0, 40),
+    tickable,
+    tasks: {
+      attention: allTasks.filter((t) => t.status === 'awaiting' || t.status === 'error').slice(0, 15),
+      running: allTasks.filter((t) => t.status === 'running').slice(0, 15),
+      done: allTasks.filter((t) => t.status === 'done').slice(0, 15),
+    },
+  };
+}
+
+async function mobileProjects() {
+  const [all, layout] = await Promise.all([listProjects(), readLayout().catch(() => ({ groups: [], of: {}, archived: {} }))]);
+  const today = localDay();
+  const items = [];
+  for (const p of all) {
+    const [sum, list] = await Promise.all([
+      node('project/summary', { dir: p.id }).catch(() => null),
+      taskList(p.id),
+    ]);
+    const active = list.filter((t) => !t.archived);
+    const attention = active.filter((t) => t.status === 'awaiting' || t.status === 'error').length;
+    const running = active.filter((t) => t.status === 'running').length;
+    const done = active.filter((t) => t.status === 'done').length;
+    const due = (sum?.due || []).filter((t) => t.due <= today).length;
+    items.push({
+      id: p.id, label: p.label,
+      group: layout.of[p.id] || null,
+      archived: layout.archived[p.id] === true,
+      openTodos: sum?.openTodos ?? 0,
+      due,
+      counts: { attention, running, done },
+      branch: sum?.git?.branch || null,
+      changedFiles: sum?.git?.changedFiles || 0,
+    });
+  }
+  return { groups: layout.groups, items };
+}
+
+async function mobileProject({ dir, offset = 0 }) {
+  await requireProject(dir);
+  const [all, snap, list, linksMap] = await Promise.all([
+    listProjects(),
+    node('project/mobile-snapshot', { dir, offset, limit: 60 }),
+    taskList(dir),
+    readTodoLinks().catch(() => ({})),
+  ]);
+  const proj = all.find((p) => p.id === dir) || { id: dir, label: baseName(dir) };
+  const activeTasks = list.filter((t) => !t.archived).sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0)).slice(0, 20)
+    .map(({ id, title, status, lastActivityAt }) => ({ id, title: String(title || '').slice(0, 120), status, lastActivityAt }));
+  const dirLinks = linksMap[dir] || {};
+  const byId = new Map(activeTasks.map((t) => [t.id, t]));
+  const todos = snap.todos.map((t) => {
+    const hit = !t.done ? findTodoLinkEntry(dirLinks, t) : null;
+    const task = hit ? byId.get(hit.entry.taskId) : null;
+    const canTick = Boolean(task && FINISHED.has(task.status) && !(hit.entry.dismissedAt && hit.entry.dismissedAt >= task.lastActivityAt));
+    return task ? { ...t, linkedTask: { id: task.id, title: task.title, status: task.status, lastActivityAt: task.lastActivityAt }, canTick } : t;
+  });
+  return {
+    project: { id: proj.id, label: proj.label },
+    ...snap,
+    todos,
+    tasks: activeTasks,
+  };
+}
+
+async function mobileReadDoc({ dir, name, offset = 0 }) {
+  await requireProject(dir);
+  const doc = await node('project/read-knowledge', { dir, name });
+  if (!doc) throw codeError('NOT_FOUND');
+  const sliced = sliceUtf8(doc.content, offset, MOBILE_DOC_SLICE);
+  return { name, ...sliced, fileTruncated: doc.truncated === true };
+}
+
+async function mobileReadNote({ dir, id }) {
+  await requireProject(dir);
+  const note = await node('project/read-note', { dir, id });
+  if (!note) throw codeError('NOT_FOUND');
+  return note;
+}
+
+const MOBILE_OPS = {
+  mToday: mobileToday,
+  mProjects: mobileProjects,
+  mProject: mobileProject,
+  mReadDoc: mobileReadDoc,
+  mReadNote: mobileReadNote,
+  mToggleTodo: async ({ dir, line, text, done }) => {
+    await requireProject(dir);
+    const r = await node('project/update-todo', { dir, line, text, change: { done: done === true } });
+    if (r.ok === false) throw codeError('CHANGED');
+    if (done === true) await clearTodoLink(dir, text);
+    boardChanged();
+    return { done: done === true, ...(r.nextRecurring ? { nextRecurring: r.nextRecurring } : {}) };
+  },
+  mAddTodo: async ({ dir, text, due, priority, repeat }) => {
+    await requireProject(dir);
+    const params = { dir, text };
+    if (due !== undefined) params.due = due;
+    if (priority !== undefined) params.priority = priority;
+    if (repeat !== undefined) params.repeat = repeat;
+    const r = await node('project/add-todo', params);
+    boardChanged();
+    return { item: r.item };
+  },
+  mAddNote: async ({ dir, text }) => {
+    await requireProject(dir);
+    const r = await node('project/add-note', { dir, text });
+    boardChanged();
+    return { id: r.id };
+  },
+  mDismissTick: dismissTodoTick,
+};
+
+function postMobileSafe(res) {
+  if (utf8Bytes(res) <= MOBILE_MAX_BYTES) {
+    mobileChannel.postMessage(res);
+    return res;
+  }
+  const fallback = { type: 'res', reqId: res.reqId, ok: false, code: 'PAYLOAD_TOO_LARGE', message: 'Response exceeded mobile payload limit' };
+  mobileChannel.postMessage(fallback);
+  return fallback;
+}
+
+mobileChannel.onmessage = async ({ data }) => {
+  mobileActive = true;
+  if (data?.type !== 'req' || !MOBILE_OPS[data.op]) return;
+  const { reqId } = data;
+  // mobilePageId 由宿主覆盖注入，仅留作当次请求上下文，不写入任何全局状态。
+  const origin = typeof data.mobilePageId === 'string' ? data.mobilePageId : undefined;
+  if (mobileResults.has(reqId)) return mobileChannel.postMessage(mobileResults.get(reqId));
+  if (mobileInFlight.has(reqId)) return;
+  mobileInFlight.add(reqId);
+  let res;
+  try {
+    res = { type: 'res', reqId, ok: true, data: await MOBILE_OPS[data.op](data.args || {}, origin) };
+  } catch (err) {
+    res = { type: 'res', reqId, ok: false, code: err.code || (/^[A-Z_]+$/.test(err.message) ? err.message : 'FAILED'), message: err.message };
+  }
+  mobileInFlight.delete(reqId);
+  const sent = postMobileSafe(res);
+  mobileResults.set(reqId, sent);
+  if (mobileResults.size > 100) mobileResults.delete(mobileResults.keys().next().value);
+};
 
 // 后台定时器。unref 只在 Node（测试）里有：不让这些定时器拖住进程退出；插件运行时没有这个方法，照常计时。
 const background = (timer) => { timer?.unref?.(); return timer; };

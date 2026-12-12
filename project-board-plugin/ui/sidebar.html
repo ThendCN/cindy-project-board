@@ -40,12 +40,16 @@ button:focus-visible,select:focus-visible{outline:2px solid var(--color-border-i
 .note{color:var(--muted);padding:6px;font-size:13px}
 .note button{color:var(--fg);text-decoration:underline;margin-left:4px}
 .skipped{color:var(--muted);font-size:12px;padding:4px 6px 0}
-.due-row{display:flex;align-items:center;gap:6px;padding:3px 6px;min-height:26px}
+.due-row{display:flex;align-items:center;gap:6px;padding:3px 6px;min-height:28px}
 .due-row .title{flex:1}
 .due-tag{flex:none;font-size:11px;border:1px solid var(--line);border-radius:5px;padding:0 5px;color:var(--muted)}
 .due-tag.overdue{color:var(--error);border-color:color-mix(in srgb,var(--error) 45%,transparent)}
 .due-tag.today{color:var(--awaiting);border-color:color-mix(in srgb,var(--awaiting) 45%,transparent)}
 .due-head{color:var(--error)}
+.tick-head{color:var(--done)}
+.tick-btn{flex:none;font-size:11px;border:1px solid color-mix(in srgb,var(--done) 45%,transparent);color:var(--done);border-radius:999px;padding:1px 7px;background:color-mix(in srgb,var(--done) 10%,transparent);white-space:nowrap}
+.tick-btn:hover{background:color-mix(in srgb,var(--done) 18%,transparent)}
+.tick-btn:disabled{opacity:.45;cursor:default}
 .due-hint{color:var(--muted);font-size:12px;padding:2px 6px 0}
 [hidden]{display:none!important}
 </style>
@@ -57,25 +61,25 @@ import { App } from '@modelcontextprotocol/ext-apps';
 
 // 文案：状态名、空状态、错误沿用主视图的说法；状态顺序 待处理 → 出错 → 运行中 → 刚完成。
 const STRINGS = {
-  'zh-CN': { dueGroup: '到期', overdue: '过期', dueToday: '今天', tomorrow: '明天', dueHint: '在「项目看板 → 今天」里勾掉', awaiting: '待处理', error: '出错', running: '运行中', done: '刚完成', quiet: '没有进行中的任务', loading: '正在读取…', failed: '读取失败', retry: '重试', more: '还有 {n} 条', less: '收起', skipped: '已跳过 {n} 个找不到目录的项目', style: '样式', a: '计数', b: '按状态', c: '按项目',
+  'zh-CN': { dueGroup: '到期', tickGroup: '可以勾掉', tickBtn: '✓ 勾', overdue: '过期', dueToday: '今天', tomorrow: '明天', dueHint: '点右侧按钮可直接勾掉', awaiting: '待处理', error: '出错', running: '运行中', done: '刚完成', quiet: '没有进行中的任务', loading: '正在读取…', failed: '读取失败', retry: '重试', more: '还有 {n} 条', less: '收起', skipped: '已跳过 {n} 个找不到目录的项目', style: '样式', a: '计数', b: '按状态', c: '按项目',
     unsupported: '当前 Cindy 版本还不能给插件提供任务列表，更新 Cindy 后即可在这里按状态查看任务。', denied: '还没有允许查看任务。可在 Cindy 的插件详情页点「确认任务查看权限」。', dialogues: '对话', companions: '伙伴' },
-  'zh-TW': { dueGroup: '到期', overdue: '逾期', dueToday: '今天', tomorrow: '明天', dueHint: '在「專案看板 → 今天」裡勾掉', awaiting: '待處理', error: '出錯', running: '執行中', done: '剛完成', quiet: '沒有進行中的任務', loading: '正在讀取…', failed: '讀取失敗', retry: '重試', more: '還有 {n} 條', less: '收合', skipped: '已略過 {n} 個找不到目錄的專案', style: '樣式', a: '計數', b: '依狀態', c: '依專案',
+  'zh-TW': { dueGroup: '到期', tickGroup: '可以勾掉', tickBtn: '✓ 勾', overdue: '逾期', dueToday: '今天', tomorrow: '明天', dueHint: '點右側按鈕可直接勾掉', awaiting: '待處理', error: '出錯', running: '執行中', done: '剛完成', quiet: '沒有進行中的任務', loading: '正在讀取…', failed: '讀取失敗', retry: '重試', more: '還有 {n} 條', less: '收合', skipped: '已略過 {n} 個找不到目錄的專案', style: '樣式', a: '計數', b: '依狀態', c: '依專案',
     unsupported: '目前的 Cindy 版本還不能提供任務列表給外掛，更新 Cindy 後即可在這裡依狀態查看任務。', denied: '還沒有允許查看任務。可在 Cindy 的外掛詳情頁點「確認任務檢視權限」。', dialogues: '對話', companions: '夥伴' },
-  en: { dueGroup: 'Due', overdue: 'Overdue', dueToday: 'Today', tomorrow: 'Tomorrow', dueHint: 'Tick them off in Project Board → Today', awaiting: 'Needs you', error: 'Error', running: 'Running', done: 'Just finished', quiet: 'Nothing in progress', loading: 'Loading…', failed: 'Could not load', retry: 'Retry', more: '{n} more', less: 'Show less', skipped: 'Skipped {n} project(s) whose folder is missing', style: 'Style', a: 'Counts', b: 'By status', c: 'By project',
+  en: { dueGroup: 'Due', tickGroup: 'Ready to tick', tickBtn: '✓ Tick', overdue: 'Overdue', dueToday: 'Today', tomorrow: 'Tomorrow', dueHint: 'Click ✓ to tick off right here', awaiting: 'Needs you', error: 'Error', running: 'Running', done: 'Just finished', quiet: 'Nothing in progress', loading: 'Loading…', failed: 'Could not load', retry: 'Retry', more: '{n} more', less: 'Show less', skipped: 'Skipped {n} project(s) whose folder is missing', style: 'Style', a: 'Counts', b: 'By status', c: 'By project',
     unsupported: 'This Cindy version cannot share tasks with plugins yet. Update Cindy to see tasks by status here.', denied: 'Viewing tasks is not allowed yet. Open this plugin\'s details in Cindy and choose "Review task viewing permission".', dialogues: 'Conversations', companions: 'Teammates' },
-  ja: { dueGroup: '期限', overdue: '期限切れ', dueToday: '今日', tomorrow: '明日', dueHint: 'プロジェクトボードの「今日」で完了にできます', awaiting: '要対応', error: 'エラー', running: '実行中', done: '完了したばかり', quiet: '進行中のセッションなし', loading: '読み込み中…', failed: '読み込めませんでした', retry: '再試行', more: 'ほか {n} 件', less: '閉じる', skipped: 'フォルダが見つからないプロジェクト {n} 件をスキップしました', style: '表示', a: '件数', b: '状態別', c: 'プロジェクト別',
+  ja: { dueGroup: '期限', tickGroup: '完了にできる ToDo', tickBtn: '✓ 完了', overdue: '期限切れ', dueToday: '今日', tomorrow: '明日', dueHint: '右のボタンからそのまま完了にできます', awaiting: '要対応', error: 'エラー', running: '実行中', done: '完了したばかり', quiet: '進行中のセッションなし', loading: '読み込み中…', failed: '読み込めませんでした', retry: '再試行', more: 'ほか {n} 件', less: '閉じる', skipped: 'フォルダが見つからないプロジェクト {n} 件をスキップしました', style: '表示', a: '件数', b: '状態別', c: 'プロジェクト別',
     unsupported: 'この Cindy のバージョンでは、プラグインにセッション一覧を提供できません。Cindy を更新すると、ここで状態別に確認できます。', denied: 'セッションの閲覧がまだ許可されていません。Cindy のプラグイン詳細で「セッション閲覧権限を確認」を選んでください。', dialogues: '会話', companions: 'チームメイト' },
-  ko: { dueGroup: '마감', overdue: '기한 지남', dueToday: '오늘', tomorrow: '내일', dueHint: '프로젝트 보드 → 오늘에서 완료 처리하세요', awaiting: '확인 필요', error: '오류', running: '실행 중', done: '방금 완료', quiet: '진행 중인 세션 없음', loading: '불러오는 중…', failed: '불러오지 못함', retry: '다시 시도', more: '{n}개 더', less: '접기', skipped: '폴더를 찾을 수 없는 프로젝트 {n}개를 건너뛰었습니다', style: '보기', a: '개수', b: '상태별', c: '프로젝트별',
+  ko: { dueGroup: '마감', tickGroup: '체크할 수 있음', tickBtn: '✓ 완료', overdue: '기한 지남', dueToday: '오늘', tomorrow: '내일', dueHint: '오른쪽 버튼으로 바로 완료 처리할 수 있습니다', awaiting: '확인 필요', error: '오류', running: '실행 중', done: '방금 완료', quiet: '진행 중인 세션 없음', loading: '불러오는 중…', failed: '불러오지 못함', retry: '다시 시도', more: '{n}개 더', less: '접기', skipped: '폴더를 찾을 수 없는 프로젝트 {n}개를 건너뛰었습니다', style: '보기', a: '개수', b: '상태별', c: '프로젝트별',
     unsupported: '현재 Cindy 버전은 플러그인에 세션 목록을 제공하지 못합니다. Cindy를 업데이트하면 여기에서 상태별로 볼 수 있습니다.', denied: '세션 보기가 아직 허용되지 않았습니다. Cindy의 플러그인 세부 정보에서 「세션 보기 권한 확인」을 선택하세요.', dialogues: '대화', companions: '팀원' },
-  es: { dueGroup: 'Vencen', overdue: 'Vencido', dueToday: 'Hoy', tomorrow: 'Mañana', dueHint: 'Márcalos en Project Board → Hoy', awaiting: 'Requiere tu atención', error: 'Error', running: 'En ejecución', done: 'Recién terminadas', quiet: 'Nada en curso', loading: 'Cargando…', failed: 'No se pudo cargar', retry: 'Reintentar', more: '{n} más', less: 'Mostrar menos', skipped: 'Se omitieron {n} proyectos cuya carpeta no existe', style: 'Vista', a: 'Recuento', b: 'Por estado', c: 'Por proyecto',
+  es: { dueGroup: 'Vencen', tickGroup: 'Listos para marcar', tickBtn: '✓ Marcar', overdue: 'Vencido', dueToday: 'Hoy', tomorrow: 'Mañana', dueHint: 'Pulsa ✓ para marcar aquí mismo', awaiting: 'Requiere tu atención', error: 'Error', running: 'En ejecución', done: 'Recién terminadas', quiet: 'Nada en curso', loading: 'Cargando…', failed: 'No se pudo cargar', retry: 'Reintentar', more: '{n} más', less: 'Mostrar menos', skipped: 'Se omitieron {n} proyectos cuya carpeta no existe', style: 'Vista', a: 'Recuento', b: 'Por estado', c: 'Por proyecto',
     unsupported: 'Esta versión de Cindy todavía no comparte sesiones con los complementos. Actualiza Cindy para verlas aquí por estado.', denied: 'Todavía no se permite ver las sesiones. Abre los detalles de este complemento en Cindy y elige «Revisar el permiso para ver sesiones».', dialogues: 'Conversaciones', companions: 'Compañeros' },
-  fr: { dueGroup: 'À échéance', overdue: 'En retard', dueToday: 'Aujourd\'hui', tomorrow: 'Demain', dueHint: 'Cochez-les dans Project Board → Aujourd\'hui', awaiting: 'Action requise', error: 'Erreur', running: 'En cours', done: 'Tout juste terminées', quiet: 'Rien en cours', loading: 'Chargement…', failed: 'Chargement impossible', retry: 'Réessayer', more: '{n} de plus', less: 'Afficher moins', skipped: '{n} projet(s) ignoré(s) : dossier introuvable', style: 'Affichage', a: 'Compteurs', b: 'Par état', c: 'Par projet',
+  fr: { dueGroup: 'À échéance', tickGroup: 'Prêts à cocher', tickBtn: '✓ Cocher', overdue: 'En retard', dueToday: 'Aujourd\'hui', tomorrow: 'Demain', dueHint: 'Cliquez sur ✓ pour cocher ici', awaiting: 'Action requise', error: 'Erreur', running: 'En cours', done: 'Tout juste terminées', quiet: 'Rien en cours', loading: 'Chargement…', failed: 'Chargement impossible', retry: 'Réessayer', more: '{n} de plus', less: 'Afficher moins', skipped: '{n} projet(s) ignoré(s) : dossier introuvable', style: 'Affichage', a: 'Compteurs', b: 'Par état', c: 'Par projet',
     unsupported: 'Cette version de Cindy ne partage pas encore les sessions avec les plugins. Mettez Cindy à jour pour les voir ici par état.', denied: 'L\'affichage des sessions n\'est pas encore autorisé. Ouvrez les détails de ce plugin dans Cindy et choisissez « Vérifier l\'autorisation de voir les sessions ».', dialogues: 'Conversations', companions: 'Coéquipiers' },
-  de: { dueGroup: 'Fällig', overdue: 'Überfällig', dueToday: 'Heute', tomorrow: 'Morgen', dueHint: 'In Project Board → Heute abhaken', awaiting: 'Handlung nötig', error: 'Fehler', running: 'Läuft', done: 'Gerade fertig', quiet: 'Nichts in Arbeit', loading: 'Wird geladen…', failed: 'Laden fehlgeschlagen', retry: 'Erneut versuchen', more: '{n} weitere', less: 'Weniger', skipped: '{n} Projekt(e) übersprungen: Ordner fehlt', style: 'Ansicht', a: 'Zähler', b: 'Nach Status', c: 'Nach Projekt',
+  de: { dueGroup: 'Fällig', tickGroup: 'Abhakbar', tickBtn: '✓ Haken', overdue: 'Überfällig', dueToday: 'Heute', tomorrow: 'Morgen', dueHint: 'Mit ✓ direkt hier abhaken', awaiting: 'Handlung nötig', error: 'Fehler', running: 'Läuft', done: 'Gerade fertig', quiet: 'Nichts in Arbeit', loading: 'Wird geladen…', failed: 'Laden fehlgeschlagen', retry: 'Erneut versuchen', more: '{n} weitere', less: 'Weniger', skipped: '{n} Projekt(e) übersprungen: Ordner fehlt', style: 'Ansicht', a: 'Zähler', b: 'Nach Status', c: 'Nach Projekt',
     unsupported: 'Diese Cindy-Version kann Sitzungen noch nicht mit Plugins teilen. Aktualisiere Cindy, um sie hier nach Status zu sehen.', denied: 'Das Anzeigen von Sitzungen ist noch nicht erlaubt. Öffne die Details dieses Plugins in Cindy und wähle „Berechtigung zum Anzeigen von Sitzungen prüfen“.', dialogues: 'Unterhaltungen', companions: 'Teammitglieder' },
-  'pt-BR': { dueGroup: 'Vencem', overdue: 'Vencido', dueToday: 'Hoje', tomorrow: 'Amanhã', dueHint: 'Marque como concluídas em Project Board → Hoje', awaiting: 'Precisa de você', error: 'Erro', running: 'Em execução', done: 'Recém-concluídas', quiet: 'Nada em andamento', loading: 'Carregando…', failed: 'Não foi possível carregar', retry: 'Tentar novamente', more: 'mais {n}', less: 'Mostrar menos', skipped: '{n} projeto(s) ignorado(s): pasta não encontrada', style: 'Exibição', a: 'Contagem', b: 'Por status', c: 'Por projeto',
+  'pt-BR': { dueGroup: 'Vencem', tickGroup: 'Prontos para marcar', tickBtn: '✓ Marcar', overdue: 'Vencido', dueToday: 'Hoje', tomorrow: 'Amanhã', dueHint: 'Clique em ✓ para marcar aqui', awaiting: 'Precisa de você', error: 'Erro', running: 'Em execução', done: 'Recém-concluídas', quiet: 'Nada em andamento', loading: 'Carregando…', failed: 'Não foi possível carregar', retry: 'Tentar novamente', more: 'mais {n}', less: 'Mostrar menos', skipped: '{n} projeto(s) ignorado(s): pasta não encontrada', style: 'Exibição', a: 'Contagem', b: 'Por status', c: 'Por projeto',
     unsupported: 'Esta versão do Cindy ainda não compartilha sessões com plugins. Atualize o Cindy para vê-las aqui por status.', denied: 'Ver sessões ainda não foi permitido. Abra os detalhes deste plugin no Cindy e escolha "Revisar permissão para ver sessões".', dialogues: 'Conversas', companions: 'Parceiros' },
-  'pt-PT': { dueGroup: 'A vencer', overdue: 'Em atraso', dueToday: 'Hoje', tomorrow: 'Amanhã', dueHint: 'Marque como concluídas em Project Board → Hoje', awaiting: 'Requer a sua atenção', error: 'Erro', running: 'Em execução', done: 'Acabadas de concluir', quiet: 'Nada em curso', loading: 'A carregar…', failed: 'Não foi possível carregar', retry: 'Tentar novamente', more: 'mais {n}', less: 'Mostrar menos', skipped: '{n} projeto(s) ignorado(s): pasta não encontrada', style: 'Vista', a: 'Contagem', b: 'Por estado', c: 'Por projeto',
+  'pt-PT': { dueGroup: 'A vencer', tickGroup: 'Prontos a marcar', tickBtn: '✓ Marcar', overdue: 'Em atraso', dueToday: 'Hoje', tomorrow: 'Amanhã', dueHint: 'Clique em ✓ para marcar aqui', awaiting: 'Requer a sua atenção', error: 'Erro', running: 'Em execução', done: 'Acabadas de concluir', quiet: 'Nada em curso', loading: 'A carregar…', failed: 'Não foi possível carregar', retry: 'Tentar novamente', more: 'mais {n}', less: 'Mostrar menos', skipped: '{n} projeto(s) ignorado(s): pasta não encontrada', style: 'Vista', a: 'Contagem', b: 'Por estado', c: 'Por projeto',
     unsupported: 'Esta versão do Cindy ainda não partilha sessões com plugins. Atualize o Cindy para as ver aqui por estado.', denied: 'Ainda não é permitido ver sessões. Abra os detalhes deste plugin no Cindy e escolha "Rever permissão para ver sessões".', dialogues: 'Conversas', companions: 'Parceiros' },
 };
 const ORDER = ['awaiting', 'error', 'running', 'done'];
@@ -194,7 +198,21 @@ function renderProjects(tasks) {
   });
 }
 
-// 到期组：已过期、今天、明天到期的待办（后台已按日期排好）。只列出来，勾掉在完整看板的「今天」页。
+function tickButton(item) {
+  const btn = el('button', { className: 'tick-btn', type: 'button', textContent: S.tickBtn });
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      await call('board_panel_toggle_todo', { project: item.project.id, line: item.line, text: item.text, done: true });
+      await load();
+    } catch {
+      btn.disabled = false;
+    }
+  };
+  return btn;
+}
+
+// 到期组：已过期、今天、明天到期的待办（后台已按日期排好），支持直接一键勾掉（方案 2A）。
 function renderDue() {
   const due = snap?.due;
   if (!due?.items?.length) return [];
@@ -202,11 +220,25 @@ function renderDue() {
   const rows = due.items.map((t) => el('div', { className: 'due-row', title: `${t.title}\n${t.project.label} · ${t.due}` },
     el('span', { className: `due-tag ${t.when}`, textContent: t.when === 'overdue' ? S.overdue : t.when === 'today' ? S.dueToday : S.tomorrow }),
     el('span', { className: 'title', textContent: t.title }),
-    el('span', { className: 'meta', textContent: t.project.label })));
+    el('span', { className: 'meta', textContent: t.project.label }),
+    tickButton(t)));
   return [el('section', { className: 'group' },
     el('div', { className: 'head due-head' }, el('span', { className: 'title', textContent: S.dueGroup }), el('span', { className: 'count', textContent: String(n || due.items.length) })),
-    ...rows,
-    el('p', { className: 'due-hint', textContent: S.dueHint }))];
+    ...rows)];
+}
+
+// 可以勾掉组：关联任务已停下（done/idle）但待办还没勾，重启 Cindy 后依然持久化可见，支持侧栏一键勾掉。
+function renderTickable() {
+  const items = snap?.tickable;
+  if (!items?.length) return [];
+  const rows = items.map((t) => el('div', { className: 'due-row', title: `${t.title}\n${t.project.label} · ${t.task.title}` },
+    el('span', { className: 'dot done' }),
+    el('span', { className: 'title', textContent: t.title }),
+    el('span', { className: 'meta', textContent: t.project.label }),
+    tickButton(t)));
+  return [el('section', { className: 'group' },
+    el('div', { className: 'head tick-head' }, el('span', { className: 'title', textContent: S.tickGroup }), el('span', { className: 'count', textContent: String(items.length) })),
+    ...rows)];
 }
 
 function note(text, withRetry) {
@@ -234,9 +266,12 @@ function render() {
   if (snap.error === 'OBSERVE_UNSUPPORTED') return list.replaceChildren(note(S.unsupported));
   if (snap.error === 'PERMISSION_DENIED') return list.replaceChildren(note(S.denied, true));
   if (snap.error) return list.replaceChildren(note(S.failed, true));
-  if (!snap.tasks.length) return list.replaceChildren(...renderDue(), note(S.quiet));
+  if (!snap.tasks.length) {
+    const extra = [...renderDue(), ...renderTickable()];
+    return list.replaceChildren(...extra, ...(extra.length ? [] : [note(S.quiet)]));
+  }
   const view = style === 'a' ? renderCounts : style === 'c' ? renderProjects : renderStatusGroups;
-  list.replaceChildren(...renderDue(), ...view(snap.tasks));
+  list.replaceChildren(...renderDue(), ...renderTickable(), ...view(snap.tasks));
 }
 
 async function call(name, args) {
