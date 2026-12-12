@@ -54,14 +54,21 @@ const BRIEF_CHARS = 240;
 const MAX_DUE = 50; // 总览摘要里每个项目最多带回的有截止日期的待办
 const TODO_LINE = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.*\S)\s*$/;
 const HEADING = /^#{1,6}\s+(.*\S)\s*$/;
-// 待办行尾的标记，沿用 Obsidian Tasks 的写法：📅 截止日期、⏫/🔼/🔽 重要程度（🔺 和 ⏬ 也认作高和低）、✅ 完成日期。
+// 待办行尾的标记，沿用 Obsidian Tasks 的写法：📅 截止日期、🔁 重复周期、⏫/🔼/🔽 重要程度（🔺 和 ⏬ 也认作高和低）、✅ 完成日期。
 // 只有这几种由看板读写，其余文字（包括别的 Obsidian 标记）原样保留。
 const DUE_MARK = /\s*📅\s*(\d{4}-\d{2}-\d{2})/u;
 const DONE_MARK = /\s*✅\s*(\d{4}-\d{2}-\d{2})/u;
+const REPEAT_MARK = /\s*🔁\s*([^\n📅✅🔺⏫🔼🔽⏬🔁]+?)(?=\s*(?:📅|✅|🔺|⏫|🔼|🔽|⏬|🔁|$))/u;
 const PRIORITY_MARK = /\s*(🔺|⏫|🔼|🔽|⏬)\uFE0F?/u;
 const PRIORITY_OF = { '🔺': 'high', '⏫': 'high', '🔼': 'medium', '🔽': 'low', '⏬': 'low' };
 const PRIORITY_SIGN = { high: '⏫', medium: '🔼', low: '🔽' };
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const WEEKDAYS = {
+  sun: 0, sunday: 0, mon: 1, monday: 1, tue: 2, tues: 2, tuesday: 2,
+  wed: 3, wednesday: 3, thu: 4, thur: 4, thurs: 4, thursday: 4,
+  fri: 5, friday: 5, sat: 6, saturday: 6,
+};
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 // 子待办：比上一条待办多缩进。制表符按 2 个空格算；新写的子项用 2 个空格。
 const SUB_INDENT = '  ';
 // 每条资料的标题：时间加随机后缀，后缀让同一分钟内的两条也能分开撤销。
@@ -150,24 +157,160 @@ function isDocTitle(lines, index) {
 const indentOf = (prefix) => /^\s*/.exec(prefix)[0].replace(/\t/g, '  ').length;
 const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+/** 解析 Obsidian Tasks 风格的重复规则；不认识的返回 null。 */
+function parseRepeatRule(raw) {
+  if (typeof raw !== 'string') return null;
+  let text = raw.replace(/\s+/g, ' ').trim();
+  if (!text || text.length > 80) return null;
+  let whenDone = false;
+  if (/\s+when\s+done$/i.test(text)) {
+    whenDone = true;
+    text = text.replace(/\s+when\s+done$/i, '').trim();
+  }
+  const suffix = whenDone ? ' when done' : '';
+  let m;
+  if (/^every\s+day$/i.test(text)) return { kind: 'day', interval: 1, whenDone, normalized: `every day${suffix}` };
+  if ((m = /^every\s+(\d+)\s+days?$/i.exec(text))) {
+    const interval = Number(m[1]);
+    if (interval < 1 || interval > 3650) return null;
+    return { kind: 'day', interval, whenDone, normalized: `${interval === 1 ? 'every day' : `every ${interval} days`}${suffix}` };
+  }
+  if (/^every\s+weekday$/i.test(text)) return { kind: 'weekday', interval: 1, whenDone, normalized: `every weekday${suffix}` };
+  if (/^every\s+week$/i.test(text)) return { kind: 'week', interval: 1, whenDone, normalized: `every week${suffix}` };
+  if ((m = /^every\s+(\d+)\s+weeks?$/i.exec(text))) {
+    const interval = Number(m[1]);
+    if (interval < 1 || interval > 520) return null;
+    return { kind: 'week', interval, whenDone, normalized: `${interval === 1 ? 'every week' : `every ${interval} weeks`}${suffix}` };
+  }
+  if ((m = /^every\s+(?:(\d+)\s+weeks?\s+on\s+|week\s+on\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tues|tue|wed|thurs|thur|thu|fri|sat)$/i.exec(text))) {
+    const interval = m[1] ? Number(m[1]) : 1;
+    if (interval < 1 || interval > 520) return null;
+    const weekday = WEEKDAYS[m[2].toLowerCase()];
+    const dayName = WEEKDAY_NAMES[weekday];
+    const head = interval === 1 ? `every week on ${dayName}` : `every ${interval} weeks on ${dayName}`;
+    return { kind: 'week_on', interval, weekday, whenDone, normalized: `${head}${suffix}` };
+  }
+  if (/^every\s+month$/i.test(text)) return { kind: 'month', interval: 1, whenDone, normalized: `every month${suffix}` };
+  if ((m = /^every\s+(\d+)\s+months?$/i.exec(text))) {
+    const interval = Number(m[1]);
+    if (interval < 1 || interval > 120) return null;
+    return { kind: 'month', interval, whenDone, normalized: `${interval === 1 ? 'every month' : `every ${interval} months`}${suffix}` };
+  }
+  if (/^every\s+year$/i.test(text)) return { kind: 'year', interval: 1, whenDone, normalized: `every year${suffix}` };
+  if ((m = /^every\s+(\d+)\s+years?$/i.exec(text))) {
+    const interval = Number(m[1]);
+    if (interval < 1 || interval > 50) return null;
+    return { kind: 'year', interval, whenDone, normalized: `${interval === 1 ? 'every year' : `every ${interval} years`}${suffix}` };
+  }
+  return null;
+}
+
+function parseYmd(day) {
+  if (typeof day !== 'string' || !DATE.test(day)) return null;
+  const [y, m, d] = day.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return { y, m, d, ms: dt.getTime(), dow: dt.getUTCDay() };
+}
+
+function fmtUtc(ms) {
+  const dt = new Date(ms);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+function addDaysYmd(day, days) {
+  return fmtUtc(parseYmd(day).ms + days * 86400000);
+}
+
+function addMonthsClamped(y, m, d, months) {
+  const total = (y * 12 + (m - 1)) + months;
+  const ny = Math.floor(total / 12);
+  const nm = (total % 12 + 12) % 12; // 0-based
+  const lastDay = new Date(Date.UTC(ny, nm + 1, 0)).getUTCDate();
+  return fmtUtc(Date.UTC(ny, nm, Math.min(d, lastDay)));
+}
+
+/**
+ * 计算重复待办的下一期截止日期（方案 1A）：
+ * - 带 when done 或原待办没有 📅：从今天往后推 1 个周期；
+ * - 有 📅 且未写 when done：从原 📅 按周期递进，若已过期则顺延到严格晚于今天的最近一期（避免连续补勾）。
+ */
+function nextRepeatDate(ruleStr, currentDue, today = localDate()) {
+  const parsed = parseRepeatRule(ruleStr);
+  if (!parsed) return null;
+  const todayObj = parseYmd(today);
+  if (!todayObj) return null;
+  const dueObj = !parsed.whenDone && currentDue ? parseYmd(currentDue) : null;
+  const anchor = dueObj ? currentDue : today;
+  const anchorObj = dueObj || todayObj;
+
+  if (parsed.kind === 'day' || parsed.kind === 'week') {
+    const stepDays = parsed.kind === 'day' ? parsed.interval : parsed.interval * 7;
+    if (!dueObj) return addDaysYmd(today, stepDays);
+    const diffDays = Math.floor((todayObj.ms - dueObj.ms) / 86400000);
+    const steps = diffDays >= 0 ? Math.floor(diffDays / stepDays) + 1 : 1;
+    return addDaysYmd(currentDue, steps * stepDays);
+  }
+  if (parsed.kind === 'weekday') {
+    let cur = anchor;
+    // 至少推 1 个工作日；如果原到期日已过期，直接从今天推到下一个工作日。
+    if (dueObj && dueObj.ms <= todayObj.ms) cur = today;
+    let next = addDaysYmd(cur, 1);
+    while ([0, 6].includes(parseYmd(next).dow)) next = addDaysYmd(next, 1);
+    return next;
+  }
+  if (parsed.kind === 'week_on') {
+    const stepDays = parsed.interval * 7;
+    const baseDow = anchorObj.dow;
+    let delta = (parsed.weekday - baseDow + 7) % 7;
+    if (delta === 0) delta = stepDays;
+    else if (parsed.interval > 1) delta += (parsed.interval - 1) * 7;
+    let next = addDaysYmd(anchor, delta);
+    if (dueObj) {
+      const nextMs = parseYmd(next).ms;
+      if (nextMs <= todayObj.ms) {
+        const diffDays = Math.floor((todayObj.ms - nextMs) / 86400000);
+        const extra = Math.floor(diffDays / stepDays) + 1;
+        next = addDaysYmd(next, extra * stepDays);
+      }
+    }
+    return next;
+  }
+  if (parsed.kind === 'month' || parsed.kind === 'year') {
+    const stepMonths = parsed.kind === 'month' ? parsed.interval : parsed.interval * 12;
+    if (!dueObj) return addMonthsClamped(todayObj.y, todayObj.m, todayObj.d, stepMonths);
+    let k = 1;
+    let next = addMonthsClamped(dueObj.y, dueObj.m, dueObj.d, k * stepMonths);
+    while (next <= today && k < 2400) {
+      k += 1;
+      next = addMonthsClamped(dueObj.y, dueObj.m, dueObj.d, k * stepMonths);
+    }
+    return next;
+  }
+  return null;
+}
+
 /** 从待办文字里拆出看板认识的标记；title 是去掉这些标记后的文字。 */
 function todoMarks(text) {
   const due = DUE_MARK.exec(text)?.[1] ?? null;
   const doneDate = DONE_MARK.exec(text)?.[1] ?? null;
+  const repeat = REPEAT_MARK.exec(text)?.[1]?.trim() ?? null;
   const sign = PRIORITY_MARK.exec(text)?.[1];
-  const title = text.replace(DUE_MARK, '').replace(DONE_MARK, '').replace(PRIORITY_MARK, '').replace(/\s+/g, ' ').trim();
-  return { title: title || text, due, doneDate, priority: sign ? PRIORITY_OF[sign] : null };
+  const title = text.replace(DUE_MARK, '').replace(DONE_MARK, '').replace(REPEAT_MARK, '').replace(PRIORITY_MARK, '').replace(/\s+/g, ' ').trim();
+  return { title: title || text, due, doneDate, repeat, priority: sign ? PRIORITY_OF[sign] : null };
 }
 
-/** 按给定的截止日期、重要程度和完成日期重写标记，其余文字不动。值为 undefined 的保持原样。 */
-function withMarks(text, { due, priority, doneDate }) {
+/** 按给定的截止日期、重复周期、重要程度和完成日期重写标记，其余文字不动。值为 undefined 的保持原样。 */
+function withMarks(text, { due, repeat, priority, doneDate }) {
   let rest = text;
   if (due !== undefined) rest = rest.replace(DUE_MARK, '');
+  if (repeat !== undefined) rest = rest.replace(REPEAT_MARK, '');
   if (priority !== undefined) rest = rest.replace(PRIORITY_MARK, '');
   if (doneDate !== undefined) rest = rest.replace(DONE_MARK, '');
   rest = rest.trim();
   const add = [];
   if (due !== undefined && due) add.push(`📅 ${due}`);
+  if (repeat !== undefined && repeat) add.push(`🔁 ${repeat}`);
   if (priority !== undefined && priority) add.push(PRIORITY_SIGN[priority]);
   if (doneDate !== undefined && doneDate) add.push(`✅ ${doneDate}`);
   return [rest, ...add].join(' ');
@@ -311,7 +454,7 @@ async function summary({ dir }) {
     repo = { branch, changedFiles: porcelain ? porcelain.split('\n').length : 0 };
   }
   // 总览「到期」卡用：未完成且有截止日期的待办（今天到期、过期由页面按本机日期判断）。
-  const due = items.filter((t) => !t.done && t.due).slice(0, MAX_DUE).map(({ line, text, title, due: date, priority }) => ({ line, text, title, due: date, priority }));
+  const due = items.filter((t) => !t.done && t.due).slice(0, MAX_DUE).map(({ line, text, title, due: date, priority, repeat }) => ({ line, text, title, due: date, priority, repeat }));
   return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, due, candidates: (await readCandidates(dir)).length, git: repo };
 }
 
@@ -498,7 +641,7 @@ async function search({ dir, query }) {
   const hits = [];
   const todos = await readDoc(dir, DOCS.todos);
   for (const t of todos ? parseTodos(todos.content) : []) {
-    if (snippetOf(t.text, terms)) hits.push({ kind: 'todo', text: t.text, done: t.done, group: t.group });
+    if (snippetOf(t.text, terms)) hits.push({ kind: 'todo', line: t.line, text: t.text, title: t.title, done: t.done, group: t.group, due: t.due, priority: t.priority, repeat: t.repeat });
   }
   const notes = await readDoc(dir, DOCS.notes);
   for (const note of notes ? parseNotes(notes.content) : []) {
@@ -888,15 +1031,34 @@ function todoText(value) {
  * AI 可能同时改写这个文件，所以重新读取并核对：
  * 原行号上仍是同一条待办才改；否则在全文里找唯一一条同文本待办；找不到或不唯一就报 CHANGED。
  */
-/** 在 lines 里找到这条待办：原行号上仍是同一条就用它，否则在全文里找唯一一条同文本待办；找不到或不唯一返回 -1。 */
-function findTodo(lines, line, text) {
+/**
+ * 在 lines 里找到这条待办：原行号上仍是同一条就用它，否则在全文里找唯一一条同文本待办；
+ * 若 matchTitle 为 true，还找不到时允许按去掉标记后的 title 做唯一匹配（preferOpen 时优先在未完成项里找唯一匹配）；
+ * 找不到或不唯一返回 -1。
+ */
+function findTodo(lines, line, text, { matchTitle = false, preferOpen = false } = {}) {
   const sameTodo = (index) => {
     const match = TODO_LINE.exec(lines[index] ?? '');
     return match && match[4] === text;
   };
-  if (sameTodo(line)) return line;
+  if (Number.isInteger(line) && sameTodo(line)) return line;
   const candidates = lines.map((_, i) => i).filter(sameTodo);
-  return candidates.length === 1 ? candidates[0] : -1;
+  if (candidates.length === 1) return candidates[0];
+  if (!matchTitle || typeof text !== 'string' || !text.trim()) return -1;
+  const wantTitle = todoMarks(text).title;
+  const byTitle = [];
+  const openByTitle = [];
+  lines.forEach((raw, i) => {
+    const match = TODO_LINE.exec(raw);
+    if (!match) return;
+    if (todoMarks(match[4]).title === wantTitle) {
+      byTitle.push(i);
+      if (match[2] === ' ') openByTitle.push(i);
+    }
+  });
+  if (preferOpen && openByTitle.length === 1) return openByTitle[0];
+  if (preferOpen && openByTitle.length > 1) return -1;
+  return byTitle.length === 1 ? byTitle[0] : -1;
 }
 
 /** 删掉 [start, end) 这些行（parts 是带换行符拆开的数组）；两边都是空行时只留一个。 */
@@ -911,59 +1073,110 @@ function removeLines(parts, start, end) {
 function checkedChange(change) {
   const out = {};
   if (change?.due !== undefined) {
-    if (change.due !== null && !(typeof change.due === 'string' && DATE.test(change.due))) throw new Error('due must be YYYY-MM-DD or null');
+    if (change.due !== null && !parseYmd(change.due)) throw new Error('due must be YYYY-MM-DD or null');
     out.due = change.due;
   }
   if (change?.priority !== undefined) {
     if (change.priority !== null && !PRIORITY_SIGN[change.priority]) throw new Error('priority must be high, medium, low or null');
     out.priority = change.priority;
   }
+  if (change?.repeat !== undefined) {
+    if (change.repeat === null || change.repeat === '') out.repeat = null;
+    else {
+      const parsed = parseRepeatRule(change.repeat);
+      if (!parsed) throw new Error('repeat must be a valid rule like "every day", "every weekday", "every week", "every 2 weeks", "every month", "every year" (optional "when done")');
+      out.repeat = parsed.normalized;
+    }
+  }
   return out;
 }
 
 /**
- * 修改一条待办：change 为 {done} 勾选、{text} 改整行文字、{title} 只改文字保留标记、{due}/{priority} 改截止日期和重要程度，
+ * 修改一条待办：change 为 {done} 勾选、{text} 改整行文字、{title} 只改文字保留标记、{due}/{priority}/{repeat} 改标记，
  * 或 {remove:true} 删除（连同它的子待办）。在看板里勾掉时行尾写上 ✅ 完成日期，取消勾选时去掉。
+ * 若原待办未完成且带有可识别的 🔁 重复规则，勾掉时自动在原行紧上方生成下一期未完成待办（子待办一并重置为未完成）。
  * AI 可能同时改写这个文件，所以重新读取并核对；找不到或不唯一就报 CHANGED。
  */
-async function updateTodo({ dir, line, text, change }) {
+async function updateTodo({ dir, line, text, change, matchTitle = false, today }) {
   const file = await projectPath(dir, DOCS.todos);
   // 保留每行原有的换行符，避免改一行就让整份文件在 git 里出现 diff。
-  const parts = (await fs.readFile(file, 'utf8')).split(/(\r?\n)/);
+  const raw = await fs.readFile(file, 'utf8');
+  const eol = /\r\n/.test(raw) ? '\r\n' : '\n';
+  const parts = raw.split(/(\r?\n)/);
   const lines = parts.filter((_, i) => i % 2 === 0);
-  const target = findTodo(lines, line, text);
+  const target = findTodo(lines, line, text, { matchTitle: matchTitle === true, preferOpen: change?.done === true });
   if (target < 0) return { ok: false, code: 'CHANGED' };
+  let nextRecurring = null;
+  let completedLine = target;
   if (change?.remove === true) {
     removeLines(parts, target, subtreeEnd(lines, target));
   } else {
     const marks = checkedChange(change);
+    const oldMatch = TODO_LINE.exec(lines[target]);
+    const wasOpen = oldMatch[2] === ' ';
+    const oldRest = oldMatch[4];
+    const oldMarks = todoMarks(oldRest);
+    const todayStr = today && parseYmd(today) ? today : localDate();
+
     parts[target * 2] = lines[target].replace(TODO_LINE, (_, a, mark, b, rest) => {
       let next = change?.text === undefined ? rest : todoText(change.text);
       if (change?.title !== undefined) {
         const old = todoMarks(rest);
-        next = withMarks(todoText(change.title), { due: old.due, priority: old.priority, doneDate: old.doneDate });
+        next = withMarks(todoText(change.title), { due: old.due, repeat: old.repeat, priority: old.priority, doneDate: old.doneDate });
       }
       if (typeof change?.done === 'boolean') {
         const had = todoMarks(next).doneDate;
-        marks.doneDate = change.done ? had || localDate() : null;
+        marks.doneDate = change.done ? had || todayStr : null;
       }
       return `${a}${typeof change?.done === 'boolean' ? (change.done ? 'x' : ' ') : mark}${b}${todoText(withMarks(next, marks))}`;
     });
+
+    // 重复待办从 [ ] 勾成 [x] 时，在原行紧上方生成下一期未完成待办（含重置后的子待办）。
+    const effectiveRepeat = marks.repeat !== undefined ? marks.repeat : oldMarks.repeat;
+    if (wasOpen && change?.done === true && effectiveRepeat) {
+      const nextDue = nextRepeatDate(effectiveRepeat, marks.due !== undefined ? marks.due : oldMarks.due, todayStr);
+      if (nextDue) {
+        const nextParentText = todoText(withMarks(oldRest, {
+          due: nextDue,
+          repeat: effectiveRepeat,
+          priority: marks.priority !== undefined ? marks.priority : oldMarks.priority,
+          doneDate: null,
+        }));
+        const nextParentLine = `${oldMatch[1]} ${oldMatch[3]}${nextParentText}`;
+        const end = subtreeEnd(lines, target);
+        const childRows = [];
+        for (let i = target + 1; i < end; i++) {
+          const cm = TODO_LINE.exec(lines[i]);
+          if (!cm) continue;
+          const resetBody = todoText(withMarks(cm[4], { doneDate: null }));
+          childRows.push(`${cm[1]} ${cm[3]}${resetBody}`);
+        }
+        const inserted = [nextParentLine, ...childRows];
+        parts.splice(target * 2, 0, ...inserted.flatMap((row) => [row, eol]));
+        completedLine = target + inserted.length;
+        const parsedNext = todoMarks(nextParentText);
+        nextRecurring = { line: target, text: nextParentText, title: parsedNext.title, due: nextDue, repeat: parsedNext.repeat };
+      }
+    }
   }
   const content = parts.join('');
   await writeAtomic(file, content);
-  return { ok: true, todos: parseTodos(content) };
+  const todos = parseTodos(content);
+  const item = change?.remove === true ? null : todos.find((t) => t.line === completedLine) ?? null;
+  return { ok: true, todos, ...(item ? { item } : {}), ...(nextRecurring ? { nextRecurring } : {}) };
 }
 
 /**
  * 新增一条未完成待办；文件不存在时创建。
+ * 支持可选 due / priority / repeat 参数（Obsidian Tasks 标记）。
  * 有分组时放在第一个分组之前：不知道它属于哪组，就不落进任何一组。没有分组时追加到末尾。
  */
-async function addTodo({ dir, text, parent }) {
+async function addTodo({ dir, text, parent, due, priority, repeat }) {
   const file = await projectPath(dir, DOCS.todos);
   const content = await readOrEmpty(file);
   const eol = /\r\n/.test(content) ? '\r\n' : '\n';
-  const saved = todoText(text);
+  const marks = checkedChange({ due, priority, repeat });
+  const saved = Object.keys(marks).length ? todoText(withMarks(todoText(text), marks)) : todoText(text);
   const row = `- [ ] ${saved}`;
   // 同 updateTodo：保留每行原有的换行符。
   const parts = content.split(/(\r?\n)/);
@@ -1269,7 +1482,70 @@ async function references({ dir }) {
   return {
     knowledge: knowledge.map(({ name, title }) => ({ name, title })),
     notes: Boolean(notes?.content.trim()),
-    todos: todos ? parseTodos(todos.content).filter((t) => !t.done).map(({ line, text, group, title, due, priority }) => ({ line, text, group, title, due, priority })) : [],
+    todos: todos ? parseTodos(todos.content).filter((t) => !t.done).map(({ line, text, group, title, due, priority, repeat }) => ({ line, text, group, title, due, priority, repeat })) : [],
+  };
+}
+
+/** 给 AI list_todos 工具用的结构化待办查询。只读文件，不跑 git。 */
+async function listTodos({ dir, status = 'open', includeSubtodos = true, limit = 50 }) {
+  if (!['open', 'done', 'all'].includes(status)) throw new Error('status must be open, done or all');
+  const max = Number.isInteger(limit) ? Math.max(1, Math.min(200, limit)) : 50;
+  const doc = await readDoc(dir, DOCS.todos);
+  let items = doc ? parseTodos(doc.content) : [];
+  if (status === 'open') items = items.filter((t) => !t.done);
+  else if (status === 'done') items = items.filter((t) => t.done);
+  if (includeSubtodos === false) items = items.filter((t) => t.parent === null);
+  return {
+    total: items.length,
+    truncated: items.length > max,
+    todos: items.slice(0, max),
+  };
+}
+
+/** 读单条收集的资料（手机端轻看板按需展开全文用），限制在 28 KB 内。 */
+async function readNote({ dir, id }) {
+  if (typeof id !== 'string' || !NOTE_HEADING.test(`## ${id}`)) throw new Error('invalid note id');
+  const doc = await readDoc(dir, DOCS.notes);
+  const note = doc ? parseNotes(doc.content).find((n) => n.id === id) : null;
+  if (!note) return null;
+  const max = 28 * 1024;
+  const buf = Buffer.from(note.text, 'utf8');
+  if (buf.length <= max) return { id: note.id, at: note.at, text: note.text, truncated: false };
+  return { id: note.id, at: note.at, text: buf.subarray(0, max).toString('utf8'), truncated: true };
+}
+
+/** 手机端轻看板单项目快照：裁剪体量，确保 JSON 远低于 40 KiB。 */
+async function mobileSnapshot({ dir, offset = 0, limit = 60 }) {
+  const start = Number.isInteger(offset) && offset >= 0 ? offset : 0;
+  const max = Number.isInteger(limit) ? Math.max(1, Math.min(80, limit)) : 60;
+  const [todosDoc, notesDoc, knowledge, candidates] = await Promise.all([
+    readDoc(dir, DOCS.todos), readDoc(dir, DOCS.notes), listKnowledge(dir), readCandidates(dir),
+  ]);
+  const allTodos = todosDoc ? parseTodos(todosDoc.content) : [];
+  const openTodos = allTodos.filter((t) => !t.done);
+  const doneTodos = allTodos.filter((t) => t.done);
+  const ordered = [...openTodos, ...doneTodos.slice(0, 30)];
+  const notes = notesDoc ? parseNotes(notesDoc.content) : [];
+  let repo = null;
+  if ((await git(dir, ['rev-parse', '--is-inside-work-tree'])) === 'true') {
+    const [branchName, porcelain] = await Promise.all([
+      git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']),
+      git(dir, ['status', '--porcelain=v1']),
+    ]);
+    repo = { branch: branchName, changedFiles: porcelain ? porcelain.split('\n').length : 0 };
+  }
+  return {
+    todos: ordered.slice(start, start + max),
+    totalTodos: ordered.length,
+    openCount: openTodos.length,
+    doneCount: doneTodos.length,
+    hasMoreTodos: start + max < ordered.length,
+    notes: notes.slice(0, 20).map(({ id, at, text }) => ({ id, at, preview: text.slice(0, 180), more: text.length > 180 })),
+    totalNotes: notes.length,
+    knowledge: knowledge.slice(0, 60).map(({ name, kind, title, size }) => ({ name, kind, title, size })),
+    totalKnowledge: knowledge.length,
+    candidates: candidates.length,
+    git: repo,
   };
 }
 
@@ -1318,7 +1594,7 @@ async function panel({ dir }) {
   const todos = todosDoc ? parseTodos(todosDoc.content) : [];
   const notes = notesDoc ? parseNotes(notesDoc.content) : [];
   return {
-    todos: todos.filter((t) => !t.done).map(({ line, text, group, title, due, priority }) => ({ line, text, group, title, due, priority })),
+    todos: todos.filter((t) => !t.done).map(({ line, text, group, title, due, priority, repeat }) => ({ line, text, group, title, due, priority, repeat })),
     doneCount: todos.filter((t) => t.done).length,
     knowledge: knowledge.map(({ name, title, mtimeMs }) => ({ name, title, mtimeMs })),
     notes: notes.slice(0, 3).map(({ id, at, text }) => ({ id, at, text: text.slice(0, 300) })),
@@ -1336,6 +1612,9 @@ async function branch({ dir, workdir }) {
 
 const METHODS = {
   'project/references': references,
+  'project/todos': listTodos,
+  'project/read-note': readNote,
+  'project/mobile-snapshot': mobileSnapshot,
   'project/panel': panel,
   'project/branch': branch,
   'project/snapshot': snapshot,
