@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<title>项目看板 0.14 关键界面预览（示意数据）</title>
+<style>
+:root{
+  --bg:#f7f7f5;--card:#fff;--fg:#262626;--muted:#7a7a76;--line:#d7d7d4;--hover:#ececea;
+  --accent:#262626;--accent-fg:#fff;--danger:#d14343;--warn:#b7791f;--ok:#2f855a;--run:#2b6cb0;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#9a9a96;font:13px/1.55 system-ui,"Noto Sans CJK SC",sans-serif;color:var(--fg)}
+.frame{background:var(--bg);margin:20px;border-radius:12px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.15)}
+.cap{background:#2d2d2b;color:#eee;padding:9px 16px;font-size:12.5px}
+.cap b{font-size:14px;margin-right:8px}
+.main{padding:18px 22px 24px}
+.row{display:flex;gap:18px;align-items:flex-start}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.card h2{font-size:14px;margin:0 0 10px;display:flex;align-items:center;gap:6px}
+.card h2 .acts{margin-left:auto;display:flex;gap:6px;font-weight:400}
+.count{color:var(--muted);font-weight:400;font-size:12px}
+.btn{display:inline-flex;align-items:center;gap:4px;font:inherit;border-radius:999px;border:1px solid var(--line);background:var(--card);padding:2px 10px;color:var(--fg);white-space:nowrap;font-size:12px}
+.btn.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.btn.ghost{background:transparent}
+.btn.ai::before{content:"✦ "}
+.btn.danger{color:var(--danger);border-color:#e9b3b3}
+.hint{font-size:12px;color:var(--muted);margin:6px 0 0}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.dot.run{background:var(--run)}.dot.done{background:var(--ok)}.dot.att{background:#d69e2e}.dot.err{background:var(--danger)}
+.dl{font-size:11.5px;border-radius:6px;padding:0 6px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.dl.over{border-color:#e9a5a5;color:var(--danger);background:#fdf0f0}
+.dl.today{border-color:#e7c37a;color:#8a5a00;background:#fff7e6}
+.rep{font-size:11.5px;border-radius:6px;padding:0 6px;border:1px solid #c9d8ef;color:#24528a;background:#eef4ff;white-space:nowrap}
+.pri{font-size:11.5px;color:var(--danger);font-weight:600}
+.pri.mid{color:var(--warn)}
+.donechip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;border-radius:999px;padding:1px 5px 1px 8px;background:#dcefe2;color:#256a43;border:1px solid #b9dcc5;white-space:nowrap}
+.donechip b{font-weight:600;padding:0 6px;border-radius:999px;background:#fff}
+.donechip i{font-style:normal;color:#5a8a6d;padding:0 3px}
+
+/* ① AI 查询与勾选对话 */
+.chat{flex:1.25;display:flex;flex-direction:column;gap:10px}
+.bubble{max-width:92%;padding:10px 13px;border-radius:14px;font-size:12.5px;line-height:1.55}
+.bubble.u{align-self:flex-end;background:#262626;color:#fff;border-bottom-right-radius:4px}
+.bubble.a{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-bottom-left-radius:4px}
+.bubble.a ul{margin:4px 0 2px;padding-left:18px}
+.tooltag{display:inline-block;font:11px/1.4 ui-monospace,monospace;background:#f0f2f5;color:#4a5568;border:1px solid #d9dfe8;border-radius:6px;padding:1px 6px;margin:0 4px 4px 0}
+.tools-list{flex:1}
+.titem{padding:7px 0;border-bottom:1px solid var(--hover)}
+.titem:last-child{border:0}
+.titem code{font:600 12px ui-monospace,monospace;color:#1f4f8a}
+.titem .tag{font-size:10.5px;border-radius:999px;padding:0 6px;margin-left:6px;background:var(--hover);color:var(--muted)}
+.titem .tag.w{background:#fff3d6;color:#8a5a00}
+.titem p{margin:2px 0 0;font-size:12px;color:var(--muted)}
+
+/* ② 持久化 + 侧栏联动 */
+.sb{width:300px;background:#efefed;border:1px solid var(--line);border-radius:14px;padding:10px 8px;font-size:12.5px;flex:none}
+.sb .nav{padding:5px 10px;border-radius:7px}
+.sb .sh{display:flex;align-items:center;gap:6px;padding:6px 10px;margin-top:4px;font-weight:600}
+.sb .sh small{font-weight:400;color:var(--muted);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb .grph{font-size:11.5px;color:var(--muted);margin:9px 10px 3px;display:flex;justify-content:space-between;font-weight:600}
+.sb .it{display:flex;gap:6px;align-items:center;padding:4px 8px 4px 12px;border-radius:7px}
+.sb .it .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb .it small{color:var(--muted);font-size:11px}
+.sb .tickbtn{font-size:11px;border-radius:999px;padding:0 7px;background:#dcefe2;color:#256a43;border:1px solid #b9dcc5;white-space:nowrap}
+.archbox{flex:1;display:flex;flex-direction:column;gap:12px}
+.flow{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.fbox{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg)}
+.fbox b{display:block;font-size:12.5px;margin-bottom:4px}
+.fbox span{font-size:12px;color:var(--muted)}
+
+/* ③ 手机端轻看板（3 台手机并排：浅色今天 / 深色项目 / 浅色随手记） */
+.phones{display:flex;gap:20px;justify-content:center;align-items:flex-start;flex-wrap:nowrap}
+.phone{width:320px;border-radius:30px;border:6px solid #222;background:#f7f7f5;color:#1f1f1f;overflow:hidden;box-shadow:0 10px 24px rgba(0,0,0,.18);flex:none}
+.phone.dark{background:#16171a;color:#eceef2;border-color:#0d0e10}
+.p-bar{display:flex;align-items:center;justify-content:space-between;padding:8px 16px 4px;font-size:11px;font-weight:600;opacity:.75}
+.p-head{display:flex;align-items:center;gap:8px;padding:6px 14px 10px;border-bottom:1px solid rgba(128,128,128,.2)}
+.p-head h3{margin:0;font-size:15px;flex:1}
+.p-seg{display:flex;gap:4px;padding:3px;border-radius:10px;background:rgba(128,128,128,.12);margin:10px 12px 6px}
+.p-seg span{flex:1;text-align:center;padding:5px 0;border-radius:8px;font-size:12px;font-weight:500;opacity:.72}
+.p-seg span.on{background:#fff;color:#111;opacity:1;box-shadow:0 1px 2px rgba(0,0,0,.1)}
+.phone.dark .p-seg span.on{background:#2a2c33;color:#fff}
+.p-body{padding:8px 12px 14px;min-height:430px;position:relative}
+.p-sec{font-size:11.5px;font-weight:600;opacity:.65;margin:10px 2px 5px;display:flex;justify-content:space-between}
+.p-sec:first-child{margin-top:2px}
+.p-card{background:#fff;border:1px solid rgba(128,128,128,.18);border-radius:12px;padding:2px 10px;margin-bottom:8px}
+.phone.dark .p-card{background:#202228;border-color:#2f323c}
+.p-row{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid rgba(128,128,128,.14);font-size:12.5px}
+.p-row:last-child{border:0}
+.p-chk{width:18px;height:18px;border-radius:5px;border:1.5px solid rgba(128,128,128,.55);flex:none}
+.p-chk.on{background:#2f855a;border-color:#2f855a;color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px}
+.p-row .t{flex:1;line-height:1.35}
+.p-row .t small{display:block;font-size:11px;opacity:.62;margin-top:1px}
+.p-fab{position:absolute;right:14px;bottom:14px;background:#262626;color:#fff;border-radius:999px;padding:8px 14px;font-size:12.5px;font-weight:600;box-shadow:0 4px 12px rgba(0,0,0,.22)}
+.phone.dark .p-fab{background:#4f8cff;color:#fff}
+.p-sheet{background:#fff;border-radius:16px;border:1px solid var(--line);padding:12px;margin-top:6px;box-shadow:0 4px 16px rgba(0,0,0,.08)}
+.p-input{width:100%;border:1px solid var(--line);border-radius:10px;padding:9px 10px;font-size:13px;background:#fafafa;margin:6px 0 8px}
+.p-chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}
+.p-chip{font-size:11.5px;border:1px solid var(--line);border-radius:999px;padding:3px 9px;background:#fff}
+.p-chip.on{background:#262626;color:#fff;border-color:#262626}
+.p-foot{display:flex;justify-content:space-between;align-items:center;margin-top:8px}
+
+/* ④ 重复待办 + 体检一键动作 */
+.todo{display:flex;align-items:flex-start;gap:8px;padding:6px 2px;border-bottom:1px solid var(--hover)}
+.todo:last-child{border:0}
+.todo.sub{padding-left:24px;font-size:12.5px}
+.todo .t{flex:1}
+.editbox{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:10px;font-size:12px}
+.editrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.sel{border:1px solid var(--line);border-radius:7px;padding:2px 8px;background:var(--card);font-size:12px}
+.pc{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--card);margin-bottom:10px}
+.pc:last-child{margin-bottom:0}
+.pc-top{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.pc-top strong{font-size:13.5px}
+.pc-top small{color:var(--muted);margin-left:auto}
+.hrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px dashed var(--line);font-size:12px}
+.hrow .msg{flex:1;color:var(--warn)}
+.hrow .msg.info{color:var(--muted)}
+.hrow .acts{display:flex;gap:5px;flex:none}
+pre.mdcode{margin:8px 0 0;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:11.5px/1.6 ui-monospace,monospace;white-space:pre-wrap}
+</style>
+
+<!-- ① AI 查询与勾选闭环 -->
+<section class="frame" id="f-ai-tools">
+  <div class="cap"><b>① AI 查询与勾选工具（读写闭环）</b>微信 / 伙伴对话可直接查今天到期、搜资料、一句话勾待办；新建待办直接带截止日期、重要程度和重复周期（功能 1）</div>
+  <div class="main row">
+    <div class="chat">
+      <div class="bubble u">今天有哪些到期的？还有之前记的关于 RK628 驱动的笔记帮我翻一下</div>
+      <div class="bubble a">
+        <div><span class="tooltag">get_today()</span><span class="tooltag">search_board(query="RK628 驱动")</span></div>
+        今天有 <b>2 条到期</b>，另有 <b>1 条任务已跑完可勾</b>：
+        <ul>
+          <li><span class="dl over">已过期 12-10</span> <b>桌面机械臂</b>：给底座换 M4 螺丝孔 <span class="pri">⏫</span></li>
+          <li><span class="dl today">今天</span> <b>项目看板</b>：确认 0.14 设计稿</li>
+          <li><span class="dot done"></span> <b>可勾待办</b>：修 Windows 路径测试（关联任务已完成）</li>
+        </ul>
+        翻到 1 条 <b>AIKVM</b> 资料（11-05）：「Aura-01008 已重编内核内置 RK628，HDMI→CSI0 接通…」
+      </div>
+      <div class="bubble u">把“修 Windows 路径测试”勾掉，再给项目看板加一条每周五巡检市场反馈的待办</div>
+      <div class="bubble a">
+        <div><span class="tooltag">complete_todo(project, todo)</span><span class="tooltag">add_todo(project, text, due="2026-12-18", repeat="every week")</span></div>
+        已勾掉「修 Windows 路径测试」（写入 <code>✅ 2026-12-12</code>），并在「项目看板」新增重复待办：巡检市场反馈（每周，下次 12-18）。
+      </div>
+    </div>
+    <div class="card tools-list">
+      <h2>0.14 新增 / 扩充工具 <span class="count">共 19 个工具，无 auto 免批权限</span></h2>
+      <div class="titem"><code>get_today</code><span class="tag">只读</span><p>跨所有未归档项目查到期、任务完工可勾待办，以及等你处理 / 运行中 / 刚完成任务（不含对话内容）。</p></div>
+      <div class="titem"><code>list_todos</code><span class="tag">只读</span><p>读指定项目待办清单，支持按未完成/已完成/全部筛选，返回行号、分组、到期、重要程度与重复规则。</p></div>
+      <div class="titem"><code>search_board</code><span class="tag">只读</span><p>跨项目或单项目搜索待办、收集资料和知识库 Markdown，返回精简片段。</p></div>
+      <div class="titem"><code>complete_todo</code><span class="tag w">轻写</span><p>规范勾选 / 取消勾选，自动写 <code>✅ 日期</code>；重复待办自动生成下一期；支持唯一标题容错匹配。</p></div>
+      <div class="titem"><code>add_todo（扩充）</code><span class="tag w">兼容</span><p>新增可选参数 <code>due</code>、<code>priority</code>、<code>repeat</code>，旧调用方式完全不变。</p></div>
+      <p class="hint">同步更新 <code>manual/capture/MANUAL.md</code>（仍限主人本人写入）与派发任务的提示词，让 AI 做完任务直接调工具勾选。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ② 待办↔任务关联持久化 + 侧栏一键勾 -->
+<section class="frame" id="f-persist">
+  <div class="cap"><b>② 「待办 ↔ 任务」关联持久化 &amp; 侧栏联动</b>关联迁入本机插件 <code>/kv</code>（不污染项目 git），重启 Cindy 或不开看板页，在侧栏、「今天」、手机端和 AI 查询里都能看到可勾待办（功能 2）</div>
+  <div class="main row">
+    <div class="sb">
+      <div class="nav">＋ 新建任务</div>
+      <div class="nav">全部任务</div>
+      <div class="sh">▾ <span>任务</span> <small>2 到期 · 2 可勾 · 1 运行中</small></div>
+      <div class="grph"><span style="color:var(--danger)">到期</span><span>2</span></div>
+      <div class="it"><span class="dl over">过期</span><span class="t">给底座换 M4 螺丝孔</span><span class="tickbtn">✓ 勾</span></div>
+      <div class="it"><span class="dl today">今天</span><span class="t">确认 0.14 设计稿</span><span class="tickbtn">✓ 勾</span></div>
+      <div class="grph"><span style="color:var(--ok)">可以勾掉（任务已完成）</span><span>2</span></div>
+      <div class="it"><span class="dot done"></span><span class="t">修 Windows 路径测试</span><span class="tickbtn">✓ 勾上</span></div>
+      <div class="it"><span class="dot done"></span><span class="t">导出收纳盒 STL</span><span class="tickbtn">✓ 勾上</span></div>
+      <div class="grph"><span>运行中</span><span>1</span></div>
+      <div class="it"><span class="dot run"></span><span class="t">0.14 手机端轻看板</span><small>项目看板</small></div>
+      <div class="nav" style="margin-top:8px">项目看板</div>
+    </div>
+    <div class="archbox">
+      <div class="card">
+        <h2>持久化架构（本机 <code>/kv</code>，零项目文件污染）</h2>
+        <div class="flow">
+          <div class="fbox"><b>1. 唯一真相源</b><span><code>main.js</code> 维护 <code>/kv.todoLinks</code>（串行队列写入），桌面首次打开自动迁移旧 <code>localStorage</code>。</span></div>
+          <div class="fbox"><b>2. 自动瘦身守门</b><span>待办已勾/被删或任务已归档时自动清理；最多留 200 条（&lt;20 KiB），远低于 64 KiB <code>/kv</code> 上限。</span></div>
+          <div class="fbox"><b>3. 四端实时同步</b><span>桌面主视图、侧栏分区、手机端轻看板与 AI <code>get_today</code> 共用同一份 <code>tickable</code> 列表。</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>侧栏一键勾（问题 2 推荐方案 A）</h2>
+        <p style="margin:0;font-size:12.5px">复用已有页面专用工具 <code>board_panel_toggle_todo</code>（不新增任何工具和权限），侧栏展开就能直接把到期或任务已完成的待办勾掉，自动写入 <code>✅ 日期</code> 并刷新「今天」与手机端。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ③ 手机端轻看板 -->
+<section class="frame" id="f-mobile">
+  <div class="cap"><b>③ 手机端轻看板（Cindy <code>mobile</code> 页面扩展）</b>独立轻频道 <code>project-board-mobile</code>（严格 ≤ 40 KiB/条），竖屏大触控，支持浅/深色、原生返回与手机端任务跳转（功能 3）</div>
+  <div class="main phones">
+    <!-- 手机 1：浅色「今天」 -->
+    <div class="phone">
+      <div class="p-bar"><span>20:10</span><span>5G 100%</span></div>
+      <div class="p-head"><h3>项目看板</h3><span class="btn ghost" style="font-size:11px">刷新</span></div>
+      <div class="p-seg"><span class="on">今天</span><span>项目 (8)</span></div>
+      <div class="p-body">
+        <div class="p-sec"><span>到期待办</span><span>已过期 1 · 今天 1</span></div>
+        <div class="p-card">
+          <div class="p-row"><span class="p-chk"></span><span class="t">给底座换 M4 螺丝孔 <span class="pri">⏫</span><small>桌面机械臂 · <span style="color:var(--danger)">已过期 12-10</span></small></span></div>
+          <div class="p-row"><span class="p-chk"></span><span class="t">确认 0.14 设计稿<small>项目看板 · 今天</small></span></div>
+        </div>
+        <div class="p-sec"><span>任务完成可勾</span><span>1</span></div>
+        <div class="p-card">
+          <div class="p-row"><span class="dot done"></span><span class="t">修 Windows 路径测试<small>项目看板 · 刚完成</small></span><span class="donechip"><b>✓ 勾上</b><i>×</i></span></div>
+        </div>
+        <div class="p-sec"><span>进行中任务（点击跳转手机任务页）</span><span>2</span></div>
+        <div class="p-card">
+          <div class="p-row"><span class="dot att"></span><span class="t">0.14 方案确认<small>项目看板 · 等你处理</small></span><span style="opacity:.45">›</span></div>
+          <div class="p-row"><span class="dot run"></span><span class="t">夜间测试脚本优化<small>hdhrss · 运行中</small></span><span style="opacity:.45">›</span></div>
+        </div>
+        <div class="p-fab">＋ 随手记</div>
+      </div>
+    </div>
+
+    <!-- 手机 2：深色「单项目」 -->
+    <div class="phone dark">
+      <div class="p-bar"><span>20:10</span><span>5G 100%</span></div>
+      <div class="p-head"><span style="font-size:16px">‹</span><h3>项目看板</h3><span style="font-size:11px;opacity:.6">main</span></div>
+      <div class="p-seg"><span class="on">待办 (5)</span><span>资料 (6)</span><span>任务 (2)</span></div>
+      <div class="p-body">
+        <div class="p-sec"><span>未分组</span><span>2</span></div>
+        <div class="p-card">
+          <div class="p-row"><span class="p-chk"></span><span class="t">每周巡检市场反馈<small><span class="rep" style="background:#1c2d47;border-color:#2f4c78;color:#8cb8ff">🔁 每周</span> · 12-18</small></span></div>
+          <div class="p-row"><span class="p-chk"></span><span class="t">0.14 设计稿确认<small>今天 · <span style="color:#ff8484">⏫ 高</span></small></span></div>
+        </div>
+        <div class="p-sec"><span>0.14 规划</span><span>3</span></div>
+        <div class="p-card">
+          <div class="p-row"><span class="p-chk on">✓</span><span class="t" style="opacity:.55;text-decoration:line-through">核验 v0.1.170 移动契约<small>✅ 2026-12-12</small></span></div>
+          <div class="p-row"><span class="p-chk"></span><span class="t">补齐 AI 查询工具<small>子项 2/4</small></span></div>
+          <div class="p-row"><span class="p-chk"></span><span class="t">手机端轻看板<small>触控 + 深浅色</small></span></div>
+        </div>
+        <div class="p-fab">＋ 记一条</div>
+      </div>
+    </div>
+
+    <!-- 手机 3：随手记抽屉 -->
+    <div class="phone">
+      <div class="p-bar"><span>20:11</span><span>5G 100%</span></div>
+      <div class="p-head"><h3>随手记</h3><span class="btn ghost" style="font-size:11px">关闭</span></div>
+      <div class="p-body">
+        <div class="p-seg" style="margin:0 0 8px"><span class="on">记待办</span><span>存资料</span></div>
+        <div class="p-sheet">
+          <div style="font-size:12px;color:var(--muted)">目标项目</div>
+          <div class="p-chips"><span class="p-chip on">收集箱</span><span class="p-chip">项目看板</span><span class="p-chip">桌面机械臂</span></div>
+          <div class="p-input">每周五检查各项目未合并的 worktree</div>
+          <div style="font-size:12px;color:var(--muted)">截止日期 / 重要 / 重复</div>
+          <div class="p-chips">
+            <span class="p-chip">今天</span><span class="p-chip on">📅 12-18</span>
+            <span class="p-chip">⏫ 高</span><span class="p-chip on">🔁 每周</span>
+          </div>
+          <div class="p-foot">
+            <span style="font-size:11.5px;color:var(--muted)">草稿已存手机本地</span>
+            <span class="btn primary">保存待办</span>
+          </div>
+        </div>
+        <p class="hint" style="padding:8px 4px 0">资料区支持纯 Markdown 阅读；PDF / 图片 / Office 等文件提示在电脑端看板打开。不搬运公开访问与文件上传等桌面重功能。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ④ 重复待办 + 项目体检一键动作 -->
+<section class="frame" id="f-repeat-health">
+  <div class="cap"><b>④ 重复待办 + 项目体检一键处理</b>兼容 Obsidian Tasks <code>🔁</code> 周期标记；总览体检行补齐安全快捷动作，不静默删文件或分支（功能 4）</div>
+  <div class="main row">
+    <div class="card" style="flex:1.05">
+      <h2>重复待办（兼容 Obsidian Tasks）</h2>
+      <div class="todo"><input type="checkbox"><span class="t">每周五巡检市场反馈 <span class="dl today">今天</span> <span class="rep">🔁 每周</span></span><span class="btn">编辑</span></div>
+      <div class="todo sub"><input type="checkbox" checked><span class="t" style="color:var(--muted);text-decoration:line-through">查看审核记录与驳回原因</span></div>
+      <div class="todo sub"><input type="checkbox"><span class="t">整理新一周待办优先级</span></div>
+      <div class="todo"><input type="checkbox"><span class="t">月度清理归档项目 <span class="dl">12-31</span> <span class="rep">🔁 每月</span></span><span class="btn">编辑</span></div>
+
+      <div class="editbox">
+        <b>待办编辑区新增「重复」选择</b>
+        <div class="editrow">
+          <span>截止 <span class="sel">2026-12-12</span></span>
+          <span>重要 <span class="sel">中 🔼 ▾</span></span>
+          <span>重复 <span class="sel">每周（every week）▾</span></span>
+          <span class="btn primary" style="margin-left:auto">保存</span>
+        </div>
+      </div>
+
+      <pre class="mdcode"># 勾掉「每周五巡检市场反馈」后 todos.md 自动变为：
+- [ ] 每周五巡检市场反馈 📅 2026-12-19 🔁 every week
+  - [ ] 查看审核记录与驳回原因
+  - [ ] 整理新一周待办优先级
+- [x] 每周五巡检市场反馈 📅 2026-12-12 🔁 every week ✅ 2026-12-12
+  - [x] 查看审核记录与驳回原因
+  - [ ] 整理新一周待办优先级</pre>
+    </div>
+
+    <div class="card" style="flex:1">
+      <h2>总览卡片：项目体检一键动作</h2>
+      <div class="pc">
+        <div class="pc-top"><strong>项目看板</strong><small>main · 3 处改动</small></div>
+        <div class="hrow">
+          <span class="msg">⚠ 3 处改动 9 天没提交</span>
+          <span class="acts"><span class="btn ai">派 AI 整理</span><span class="btn ghost">查看</span></span>
+        </div>
+        <div class="hrow">
+          <span class="msg">⚠ 可清理的 worktree 2 个（已合入 main）</span>
+          <span class="acts"><span class="btn ai">派 AI 清理</span></span>
+        </div>
+        <div class="hrow">
+          <span class="msg info">ⓘ 登记了端口 web 4100，现在没在跑</span>
+          <span class="acts"><span class="btn danger">释放端口</span></span>
+        </div>
+      </div>
+
+      <div class="pc">
+        <div class="pc-top"><strong>旧版实验原型</strong><small>main · 干净</small></div>
+        <div class="hrow">
+          <span class="msg info">ⓘ 45 天没动过，要不要归档？</span>
+          <span class="acts"><span class="btn">归档项目</span></span>
+        </div>
+      </div>
+
+      <p class="hint">安全边界：「释放端口」仅清理本机端口登记并轻确认；「归档项目」仅改本机分组布局可随时恢复；「派 AI 清理 / 整理」只打开预填好提示词的确认弹窗，需你确认发送后才建任务，绝不静默删文件或删分支。</p>
+    </div>
+  </div>
+</section>
+
+<script>
+function applyHash() {
+  if (location.hash) for (const f of document.querySelectorAll('.frame')) f.hidden = '#' + f.id !== location.hash;
+  else for (const f of document.querySelectorAll('.frame')) f.hidden = false;
+}
+applyHash();
+window.addEventListener('hashchange', applyHash);
+</script>
+</html>
