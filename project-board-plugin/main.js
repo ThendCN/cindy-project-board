@@ -203,10 +203,12 @@ async function setProjectGroup({ dir, group }) {
 async function setArchived({ dir, archived }) {
   // 取消归档不核对项目：项目刚从 Cindy 移除时也能清掉记录。
   if (archived) await requireProject(dir);
-  return changeLayout((layout) => {
-    if (archived) layout.archived[dir] = true;
-    else delete layout.archived[dir];
+  const layout = await changeLayout((l) => {
+    if (archived) l.archived[dir] = true;
+    else delete l.archived[dir];
   });
+  scheduleDue();
+  return layout;
 }
 
 // ---------- 待办 ↔ 任务关联持久化：存本机插件 /kv 的 todoLinks 键，不写进项目目录 ----------
@@ -320,6 +322,7 @@ async function linkTodoTask({ dir, todos, taskId }) {
     }
   });
   scheduleSection();
+  scheduleDue();
   return { todoLinks: next };
 }
 
@@ -540,8 +543,8 @@ const OPS = {
     return todosTouched(r);
   }),
   addTodo: (args) => node('project/add-todo', args).then(todosTouched),
-  addNote: (args) => node('project/add-note', args),
-  removeNote: (args) => node('project/remove-note', args),
+  addNote: (args) => node('project/add-note', args).then((r) => { scheduleDue(); return r; }),
+  removeNote: (args) => node('project/remove-note', args).then((r) => { scheduleDue(); return r; }),
   readKnowledge: (args) => node('project/read-knowledge', args),
   removeFile: (args) => node('project/remove-file', args),
   uploadBegin: (args) => node('project/upload-begin', args),
@@ -553,8 +556,8 @@ const OPS = {
   exportProject: (args) => node('project/export', args),
   writeDoc: (args) => node('project/write-doc', args),
   addEntry: (args) => node('project/add-entry', args),
-  acceptCandidate: (args) => node('project/accept-candidate', args),
-  rejectCandidate: (args) => node('project/reject-candidate', args),
+  acceptCandidate: (args) => node('project/accept-candidate', args).then((r) => { scheduleDue(); return r; }),
+  rejectCandidate: (args) => node('project/reject-candidate', args).then((r) => { scheduleDue(); return r; }),
   tasks,
   openTask: ({ taskId }) => cindy.observe.openTask({ taskId }),
   askAi,
@@ -852,11 +855,14 @@ const EXTRACT_PROMPTS = {
   'pt-PT': 'Reveja a conversa desta sessão e as alterações que fez, e encontre o conhecimento do projeto que vale a pena manter. Submeta cada item como candidato com a ferramenta propose_knowledge do plugin Project Board (ghost_id: project-board), indicando o projeto de list_projects que contém o seu diretório de trabalho atual (se não houver, não submeta nada e diga-me) como project. Submeta apenas três tipos: termos de negócio estáveis (term), conhecimento duradouro de arquitetura ou de sistema (architecture) e correções de conhecimento existente que o código ou os testes provam estar desatualizado (correction). Primeiro compare com o que já existe em .cindy/project-knowledge/ do projeto, confirme cada um com o código, a configuração ou os testes atuais e indique a prova em evidence; deixe de fora detalhes pontuais de implementação, suposições, segredos e dados pessoais. Submeta no máximo 5. Se nada valer a pena manter, não submeta nada e diga-me. Não edite .cindy/project-knowledge/ diretamente; os candidatos só são escritos depois de eu os aceitar no Project Board.',
 };
 
+const WORKDIR_ID = 'workdir-board';
+
 function publishEntryTitles() {
   const title = pickFrom(EXTRACT_TITLES, uiLocale);
   cindy.ui?.updateContribution?.('extract-knowledge', () => ({ title }))?.catch(() => {});
   const panelTitle = pickFrom(PANEL_TITLES, uiLocale);
   cindy.ui?.updateContribution?.('panel-header', () => ({ title: panelTitle }))?.catch(() => {});
+  cindy.ui?.updateContribution?.(WORKDIR_ID, () => ({ title: panelTitle }))?.catch(() => {});
 }
 
 async function extractKnowledge(args) {
@@ -1328,6 +1334,7 @@ cindy.onHostMessage((msg) => {
     uiLocale = msg.context.locale;
     publishEntryTitles();
     scheduleQuickTitles();
+    if (lastRecState) void syncRecommendations(lastRecState).catch(() => {});
     return publishTitle();
   }
   if (msg?.type === 'ui-consumers') {
@@ -1398,15 +1405,237 @@ function dueSummary(rows, today) {
   return { today, counts, items: items.slice(0, DUE_LIST_MAX), byProject };
 }
 
+// ---------- 首页动态推荐（recommendations）：按看板实时状态分层聚焦，清空即传 [] 撤下 ----------
+// 第一梯队（紧急/可收尾）：过期或今天到期待办、关联任务已停下的可勾待办；
+// 第二梯队（仅第一梯队清空时推送）：收集箱待分拣条目、待确认项目知识候选；
+// 绝不放具体待办正文、文件路径或笔记内容，全部交由点进任务后的 AI 调现有工具现查。
+// 收集箱英文文案刻意避开 "inbox"（宿主按正则将 inbox 归入 email 类，会与邮件插件争名额）。
+const REC_LOCALES = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-BR', 'pt-PT'];
+const REC_COPY = {
+  en: {
+    dueBoth: 'Handle {o} overdue and {t} due-today to-dos',
+    dueOver: 'Handle {o} overdue project to-dos',
+    dueToday: 'Handle {t} project to-dos due today',
+    duePrompt: 'Call get_today from the Project Board plugin to list all overdue and due-today to-dos across unarchived projects, sort them by urgency and priority, and suggest a concrete action order. Wait for my confirmation before starting work or calling complete_todo; do not edit files before I confirm.',
+    tickLabel: 'Review {n} finished task to-dos ready to tick',
+    tickPrompt: 'Call get_today from the Project Board plugin to inspect tickable to-dos whose linked tasks have finished. Summarize each item and its finished task for me to review, then call complete_todo only for the ones I confirm.',
+    triageLabel: 'Sort {n} unsorted board items into projects',
+    triagePrompt: 'Call list_projects from the Project Board plugin to find the capture/unsorted board project and active projects, then call list_todos and search_board to read the unsorted to-dos and notes. Suggest which project each item belongs to and wait for my confirmation before moving items with add_todo/add_note and remove_item.',
+    knowledgeLabel: 'Review {n} pending project knowledge candidates',
+    knowledgePrompt: 'There are {n} pending knowledge candidates across {p} project(s) on the Project Board. Call list_projects to check the active projects, remind me to review, edit, accept or dismiss these candidates in Project Board -> Docs (knowledge candidates), and ask if I want to propose any additional lasting project knowledge with propose_knowledge. Do not edit .cindy/project-knowledge/ directly.',
+  },
+  'zh-CN': {
+    dueBoth: '处理 {o} 条过期、{t} 条今天到期的待办',
+    dueOver: '处理 {o} 条已过期的项目待办',
+    dueToday: '处理今天到期的 {t} 条项目待办',
+    duePrompt: '请先调用项目看板插件的 get_today 查看所有未归档项目中已过期和今天到期的待办，按截止时间与优先级整理成行动清单并给出处理建议。等我确认后再推进执行或调用 complete_todo 勾选，未确认前不要修改文件。',
+    tickLabel: '核对 {n} 条已完工待办并勾选',
+    tickPrompt: '请先调用项目看板插件的 get_today 查看关联任务已结束的可勾待办（tickable），逐条汇总待办与对应任务的完成情况请我核对，只在我确认后再调用 complete_todo 勾掉。',
+    triageLabel: '整理收集箱里的 {n} 条待分拣内容',
+    triagePrompt: '请先调用项目看板插件的 list_projects 找到收集箱和各活跃项目，再用 list_todos 和 search_board 读出收集箱里未分拣的待办与收集资料，结合各项目简介给出归属建议清单；等我确认后再用 add_todo / add_note 与 remove_item 移动，未确认前不要改动文件。',
+    knowledgeLabel: '回顾 {n} 条待确认的项目知识候选',
+    knowledgePrompt: '当前项目看板的 {p} 个项目共有 {n} 条待确认的知识候选。请先调用 list_projects 核对活跃项目，提醒我到「项目看板 → 资料库」逐条确认、修改或忽略这些候选，并询问是否需要针对近期改动补充新的 propose_knowledge 知识候选；不要直接修改 .cindy/project-knowledge/。',
+  },
+  'zh-TW': {
+    dueBoth: '處理 {o} 條逾期、{t} 條今天到期的待辦',
+    dueOver: '處理 {o} 條已逾期的專案待辦',
+    dueToday: '處理今天到期的 {t} 條專案待辦',
+    duePrompt: '請先呼叫專案看板外掛的 get_today 查看所有未歸檔專案中已逾期和今天到期的待辦，依截止時間與優先度整理成行動清單並提供建議。等我確認後再推進或呼叫 complete_todo 勾選，未確認前不要修改檔案。',
+    tickLabel: '核對 {n} 條已完工待辦並勾選',
+    tickPrompt: '請先呼叫專案看板外掛的 get_today 查看關聯任務已結束的可勾待辦（tickable），逐條摘要待辦與對應任務狀態請我核對，確認後再呼叫 complete_todo 勾選。',
+    triageLabel: '整理收集箱裡的 {n} 條待分揀內容',
+    triagePrompt: '請先呼叫專案看板外掛的 list_projects 找到收集箱與各活躍專案，再用 list_todos 與 search_board 讀出未分揀的待辦和資料，結合各專案簡介提出歸屬建議清單；等我確認後再以 add_todo / add_note 與 remove_item 移動。',
+    knowledgeLabel: '回顧 {n} 條待確認的專案知識候選',
+    knowledgePrompt: '目前專案看板共有 {p} 個專案、{n} 條待確認的知識候選。請先呼叫 list_projects 核對活躍專案，提醒我到「專案看板 → 資料庫」逐條確認、修改或忽略，並詢問是否需要用 propose_knowledge 補充新候選；不要直接修改 .cindy/project-knowledge/。',
+  },
+  ja: {
+    dueBoth: '期限切れ {o} 件・今日期限 {t} 件の ToDo を整理',
+    dueOver: '期限切れのプロジェクト ToDo {o} 件を整理',
+    dueToday: '今日期限のプロジェクト ToDo {t} 件を整理',
+    duePrompt: 'プロジェクトボードの get_today を呼び出し、アーカイブ以外のプロジェクトで期限切れ・今日期限の ToDo を一覧化し、優先順位と対応案を提案してください。確認前にファイルを変更したり complete_todo を呼ばないでください。',
+    tickLabel: '完了済みタスクに紐づく ToDo {n} 件を確認',
+    tickPrompt: 'プロジェクトボードの get_today で tickable 一覧を確認し、完了したタスクに紐づく未完了 ToDo を一覧で提示してください。私が確認した項目だけ complete_todo で完了にしてください。',
+    triageLabel: '未分類ボードの {n} 件をプロジェクトへ振り分け',
+    triagePrompt: 'プロジェクトボードの list_projects、list_todos、search_board を使って未分類の ToDo とメモを読み取り、各プロジェクト概要に合わせて振り分け案を作成してください。確認後に add_todo / add_note と remove_item で移動してください。',
+    knowledgeLabel: '確認待ちのナレッジ候補 {n} 件を見直す',
+    knowledgePrompt: 'プロジェクトボードの {p} 件のプロジェクトに、確認待ちのナレッジ候補が合計 {n} 件あります。list_projects でアクティブなプロジェクトを確認し、プロジェクトボードの資料欄で承認・修正・却下するよう案内してください。.cindy/project-knowledge/ を直接編集しないでください。',
+  },
+  ko: {
+    dueBoth: '기한 지난 {o}개·오늘 마감 {t}개 할 일 정리',
+    dueOver: '기한 지난 프로젝트 할 일 {o}개 정리',
+    dueToday: '오늘 마감 프로젝트 할 일 {t}개 정리',
+    duePrompt: '프로젝트 보드의 get_today를 호출해 보관되지 않은 프로젝트의 마감 지남·오늘 마감 할 일을 정리하고 우선순위와 실행 순서를 제안해 주세요. 확인 전에는 파일을 수정하거나 complete_todo를 호출하지 마세요.',
+    tickLabel: '완료된 작업의 할 일 {n}개 확인 및 체크',
+    tickPrompt: '프로젝트 보드의 get_today에서 tickable 항목을 조회해 연결된 작업이 끝난 할 일을 요약해 주세요. 제가 확인한 항목만 complete_todo로 완료 처리하세요.',
+    triageLabel: '미분류 보드 항목 {n}개 프로젝트별 정리',
+    triagePrompt: '프로젝트 보드의 list_projects, list_todos, search_board로 미분류 할 일과 메모를 읽고 각 프로젝트 소개에 맞춰 이동 제안을 만들어 주세요. 확인 후에만 add_todo / add_note와 remove_item으로 옮기세요.',
+    knowledgeLabel: '승인 대기 프로젝트 지식 후보 {n}개 검토',
+    knowledgePrompt: '프로젝트 보드의 {p}개 프로젝트에 승인 대기 중인 지식 후보가 {n}개 있습니다. list_projects로 활성 프로젝트를 확인하고, 프로젝트 보드 자료 영역에서 검토·승인하도록 안내해 주세요. .cindy/project-knowledge/를 직접 수정하지 마세요.',
+  },
+  es: {
+    dueBoth: 'Atender {o} pendientes vencidos y {t} de hoy',
+    dueOver: 'Atender {o} pendientes vencidos del proyecto',
+    dueToday: 'Atender {t} pendientes que vencen hoy',
+    duePrompt: 'Llama a get_today de Project Board para listar los pendientes vencidos y de hoy en proyectos activos, ordénalos por prioridad y sugiere el orden de trabajo. No modifiques archivos ni llames a complete_todo antes de mi confirmación.',
+    tickLabel: 'Revisar {n} pendientes de tareas ya terminadas',
+    tickPrompt: 'Llama a get_today de Project Board para revisar los pendientes marcables (tickable) cuyas tareas ya finalizaron. Resúmelos para mi confirmación y llama a complete_todo solo en los que apruebe.',
+    triageLabel: 'Clasificar {n} elementos sin asignar del tablero',
+    triagePrompt: 'Llama a list_projects, list_todos y search_board de Project Board para leer los pendientes y notas sin clasificar y sugerir a qué proyecto mover cada uno. Espera mi confirmación antes de usar add_todo/add_note y remove_item.',
+    knowledgeLabel: 'Revisar {n} candidatos de conocimiento pendientes',
+    knowledgePrompt: 'Hay {n} candidatos de conocimiento pendientes en {p} proyecto(s) de Project Board. Llama a list_projects para comprobar los proyectos activos y recuérdame revisarlos y aprobarlos en Project Board -> Documentos. No edites .cindy/project-knowledge/ directamente.',
+  },
+  fr: {
+    dueBoth: 'Traiter {o} tâches en retard et {t} pour aujourd’hui',
+    dueOver: 'Traiter {o} tâches de projet en retard',
+    dueToday: 'Traiter {t} tâches de projet dues aujourd’hui',
+    duePrompt: 'Appelez get_today de Project Board pour lister les tâches en retard et dues aujourd’hui sur les projets actifs, puis proposez un ordre de priorité. Ne modifiez aucun fichier et n’appelez pas complete_todo avant ma confirmation.',
+    tickLabel: 'Vérifier {n} tâches prêtes à être cochées',
+    tickPrompt: 'Appelez get_today de Project Board pour examiner les tâches cochables (tickable) dont la session liée est terminée. Présentez-les pour validation puis appelez complete_todo uniquement pour celles que je confirme.',
+    triageLabel: 'Trier {n} éléments non classés du tableau',
+    triagePrompt: 'Appelez list_projects, list_todos et search_board de Project Board pour lire les tâches et notes non classées et proposer le projet cible pour chacune. Attendez ma confirmation avant d’utiliser add_todo/add_note et remove_item.',
+    knowledgeLabel: 'Examiner {n} propositions de connaissances en attente',
+    knowledgePrompt: 'Il y a {n} propositions de connaissances en attente dans {p} projet(s) sur Project Board. Appelez list_projects pour vérifier les projets actifs et rappelez-moi de les valider dans Project Board -> Docs. Ne modifiez pas directement .cindy/project-knowledge/.',
+  },
+  de: {
+    dueBoth: '{o} überfällige und {t} heute fällige To-dos prüfen',
+    dueOver: '{o} überfällige Projekt-To-dos prüfen',
+    dueToday: '{t} heute fällige Projekt-To-dos prüfen',
+    duePrompt: 'Rufe get_today von Project Board auf, um überfällige und heute fällige To-dos aller aktiven Projekte nach Priorität zu ordnen und einen Plan vorzuschlagen. Ändere vor meiner Bestätigung keine Dateien und rufe complete_todo nicht auf.',
+    tickLabel: '{n} erledigungsbereite To-dos prüfen und abhaken',
+    tickPrompt: 'Rufe get_today von Project Board auf, um abhakbare To-dos (tickable) abgeschlossener Aufgaben anzuzeigen. Fasse sie zur Prüfung zusammen und rufe complete_todo nur nach meiner Bestätigung auf.',
+    triageLabel: '{n} unsortierte Board-Einträge Projekten zuordnen',
+    triagePrompt: 'Rufe list_projects, list_todos und search_board von Project Board auf, um unsortierte To-dos und Notizen zu lesen und passende Zielprojekte vorzuschlagen. Verschiebe sie erst nach meiner Bestätigung mit add_todo/add_note und remove_item.',
+    knowledgeLabel: '{n} offene Projektwissen-Vorschläge prüfen',
+    knowledgePrompt: 'In {p} Projekt(en) warten {n} Wissensvorschläge im Project Board auf Bestätigung. Rufe list_projects auf und erinnere mich daran, sie in Project Board -> Doku zu prüfen. Bearbeite .cindy/project-knowledge/ nicht direkt.',
+  },
+  'pt-BR': {
+    dueBoth: 'Resolver {o} pendências atrasadas e {t} de hoje',
+    dueOver: 'Resolver {o} pendências atrasadas do projeto',
+    dueToday: 'Resolver {t} pendências que vencem hoje',
+    duePrompt: 'Chame get_today do Project Board para listar pendências atrasadas e de hoje em projetos ativos, ordenando por urgência e prioridade. Aguarde minha confirmação antes de alterar arquivos ou chamar complete_todo.',
+    tickLabel: 'Revisar {n} pendências de tarefas concluídas',
+    tickPrompt: 'Chame get_today do Project Board para ver pendências marcáveis (tickable) cujas tarefas já terminaram. Resuma para minha conferência e chame complete_todo apenas para as que eu confirmar.',
+    triageLabel: 'Organizar {n} itens sem projeto no quadro',
+    triagePrompt: 'Chame list_projects, list_todos e search_board do Project Board para ler pendências e notas ainda sem destino e sugerir o projeto de cada item. Aguarde minha confirmação antes de mover com add_todo/add_note e remove_item.',
+    knowledgeLabel: 'Revisar {n} candidatos de conhecimento pendentes',
+    knowledgePrompt: 'Há {n} candidatos de conhecimento pendentes em {p} projeto(s) no Project Board. Chame list_projects para conferir os projetos ativos e lembre-me de revisar e aprovar em Project Board -> Docs. Não edite .cindy/project-knowledge/ diretamente.',
+  },
+  'pt-PT': {
+    dueBoth: 'Tratar {o} tarefas em atraso e {t} de hoje',
+    dueOver: 'Tratar {o} tarefas em atraso do projeto',
+    dueToday: 'Tratar {t} tarefas que terminam hoje',
+    duePrompt: 'Chame get_today do Project Board para listar tarefas em atraso e de hoje nos projetos ativos, ordenando por urgência e prioridade. Aguarde a minha confirmação antes de alterar ficheiros ou chamar complete_todo.',
+    tickLabel: 'Rever {n} tarefas prontas a concluir',
+    tickPrompt: 'Chame get_today do Project Board para ver tarefas marcáveis (tickable) cujas sessões já terminaram. Resuma para a minha confirmação e chame complete_todo apenas nas que eu aprovar.',
+    triageLabel: 'Organizar {n} itens por classificar no quadro',
+    triagePrompt: 'Chame list_projects, list_todos e search_board do Project Board para ler tarefas e notas por classificar e sugerir o projeto adequado para cada uma. Aguarde a minha confirmação antes de mover com add_todo/add_note e remove_item.',
+    knowledgeLabel: 'Rever {n} candidatos de conhecimento pendentes',
+    knowledgePrompt: 'Existem {n} candidatos de conhecimento pendentes em {p} projeto(s) no Project Board. Chame list_projects para verificar os projetos ativos e lembre-me de os rever em Project Board -> Docs. Não edite .cindy/project-knowledge/ diretamente.',
+  },
+};
+
+const fillVars = (text, vars) => String(text).replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''));
+const clampText = (text, max) => String(text || '').trim().slice(0, max);
+
+function makeRecItem(id, labelKey, promptKey, vars, locale) {
+  const locales = {};
+  for (const code of REC_LOCALES) {
+    const dict = REC_COPY[code];
+    locales[code] = {
+      label: clampText(fillVars(dict[labelKey], vars), 120),
+      prompt: clampText(fillVars(dict[promptKey], vars), 8000),
+    };
+  }
+  const active = pickFrom(locales, locale);
+  return { id, label: active.label, prompt: active.prompt, locales };
+}
+
+/** 按看板实时汇总生成首页动态推荐（分层聚焦：紧急/可勾优先，清空后再推整理/知识候选，全空返 [] 撤下）。 */
+function buildRecommendations(state, locale = uiLocale) {
+  const overdue = Math.max(0, Number(state?.overdue) || 0);
+  const today = Math.max(0, Number(state?.today) || 0);
+  const tickable = Math.max(0, Number(state?.tickable) || 0);
+  const inbox = Math.max(0, Number(state?.inbox) || 0);
+  const candidates = Math.max(0, Number(state?.candidates) || 0);
+  const candidateProjects = Math.max(candidates > 0 ? 1 : 0, Number(state?.candidateProjects) || 0);
+
+  const urgent = [];
+  if (overdue > 0 || today > 0) {
+    const labelKey = overdue > 0 && today > 0 ? 'dueBoth' : overdue > 0 ? 'dueOver' : 'dueToday';
+    urgent.push(makeRecItem('due-todos', labelKey, 'duePrompt', { o: overdue, t: today }, locale));
+  }
+  if (tickable > 0) {
+    urgent.push(makeRecItem('tickable-todos', 'tickLabel', 'tickPrompt', { n: tickable }, locale));
+  }
+  if (urgent.length) return urgent;
+
+  const secondary = [];
+  if (inbox > 0) {
+    secondary.push(makeRecItem('triage-capture', 'triageLabel', 'triagePrompt', { n: inbox }, locale));
+  }
+  if (candidates > 0) {
+    secondary.push(makeRecItem('review-knowledge', 'knowledgeLabel', 'knowledgePrompt', { n: candidates, p: candidateProjects }, locale));
+  }
+  return secondary;
+}
+
+let lastRecState = null;
+let lastRecPayload = null;
+
+async function syncRecommendations(state) {
+  lastRecState = state;
+  if (typeof cindy.recommendations !== 'function') return { ok: false, skipped: true };
+  const items = buildRecommendations(state, uiLocale);
+  const serialized = JSON.stringify(items);
+  if (serialized === lastRecPayload) return { ok: true, unchanged: true };
+  const res = await cindy.recommendations(items);
+  if (res?.ok === true) lastRecPayload = serialized;
+  return res;
+}
+
+async function countTickableForRecs(rows) {
+  if (typeof cindy.observe?.projectTasks !== 'function') return 0;
+  const linksMap = await readTodoLinks().catch(() => ({}));
+  const linkedRows = [];
+  for (const row of rows) {
+    const bucket = linksMap[row.project.id];
+    if (!bucket || !Object.keys(bucket).length) continue;
+    const list = await taskList(row.project.id);
+    linkedRows.push({ project: row.project, todos: row.todos, tasks: list });
+  }
+  return linkedRows.length ? computeTickable(linkedRows, linksMap).length : 0;
+}
+
 async function refreshDue() {
   const [all, layout] = await Promise.all([listProjects(), readLayout().catch(() => ({ archived: {} }))]);
   const rows = [];
+  let inboxCount = 0;
+  let candidateCount = 0;
+  let candidateProjects = 0;
   // 逐个项目读：单插件的在途 Node 请求有上限。读不到的项目跳过。
   for (const p of all.filter((x) => !layout.archived[x.id])) {
     const refs = await node('project/references', { dir: p.id }).catch(() => null);
-    if (refs) rows.push({ project: { id: p.id, label: p.label }, todos: refs.todos });
+    if (!refs) continue;
+    const todos = Array.isArray(refs.todos) ? refs.todos : [];
+    const noteCount = Number.isInteger(refs.noteCount) ? refs.noteCount : (refs.notes ? 1 : 0);
+    const candCount = Number.isInteger(refs.candidateCount) ? refs.candidateCount : 0;
+    if (isInbox(p)) inboxCount += todos.length + noteCount;
+    if (candCount > 0) {
+      candidateCount += candCount;
+      candidateProjects += 1;
+    }
+    rows.push({ project: { id: p.id, label: p.label }, todos });
   }
   const next = dueSummary(rows, localDay());
+  const tickableCount = await countTickableForRecs(rows);
+  await syncRecommendations({
+    overdue: next.counts.overdue,
+    today: next.counts.today,
+    tickable: tickableCount,
+    inbox: inboxCount,
+    candidates: candidateCount,
+    candidateProjects,
+  }).catch(() => {});
   if (JSON.stringify(next) === JSON.stringify(dueState)) return;
   dueState = next;
   scheduleSection();

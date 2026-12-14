@@ -5,10 +5,59 @@
   "name": "Project Board",
   "description": "Per-project tasks, to-dos, docs and Git, plus an overview. Sidebar shows tasks, teammates and chats by status (titles and status only). Once you confirm, it can share a local port via Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to it.",
   "whenToUse": "When the user wants an overview of projects, today's due items and active tasks, to search or list to-dos and notes, to save or tick off a to-do (including via WeChat), to propose lasting knowledge, or to reserve a local port.",
-  "version": "0.14.0",
-  "releaseNotes": "Four additions. 1) AI read and tick tools: list_todos, get_today, search_board, complete_todo, plus optional due, priority and repeat parameters on add_todo. 2) Persistent to-do-to-task links stored in local plugin KV, shared across Today, the sidebar (with one-click tick), AI tools and mobile. 3) Mobile light board (Today, projects, to-dos, notes, Markdown docs and quick capture, Light and Dark themes). 4) Recurring to-dos (Obsidian Tasks repeat syntax) and safe quick actions on project health hints (release idle port, archive project, or open a confirmation dialog to ask AI to review stale worktrees or uncommitted changes). No new host permissions.",
+  "version": "0.15.0",
+  "releaseNotes": "Two additions. 1) Dynamic home task recommendations: updates home suggestions from live board state in priority tiers (overdue/due-today to-dos and finished task to-dos first, then unsorted Inbox items and pending knowledge candidates) and withdraws all suggestions once clear. 2) Working directory menu shortcut (workdir.menu): opens a compact project popover (branch/worktree, ports, to-dos, quick capture, and one-click open in the sidebar) using existing sessionContext without requesting the context capability. No new sensitive permissions.",
   "entry": "main.js",
   "icon": "assets/icon.png",
+  "recommendations": [
+    {
+      "id": "today-overview",
+      "label": "Review today's project to-dos and active tasks",
+      "prompt": "Call get_today from the Project Board plugin to summarize overdue/today to-dos, finished task to-dos ready to tick, and active tasks across unarchived projects, then suggest a priority order. Wait for my confirmation before modifying files or calling complete_todo.",
+      "locales": {
+        "en": {
+          "label": "Review today's project to-dos and active tasks",
+          "prompt": "Call get_today from the Project Board plugin to summarize overdue/today to-dos, finished task to-dos ready to tick, and active tasks across unarchived projects, then suggest a priority order. Wait for my confirmation before modifying files or calling complete_todo."
+        },
+        "zh-CN": {
+          "label": "查看今天的项目待办与进行中任务",
+          "prompt": "请先调用项目看板插件的 get_today 汇总所有未归档项目中已过期/今天到期的待办、关联任务已结束的可勾待办以及进行中的任务，并给出优先处理顺序。等我确认后再修改文件或调用 complete_todo。"
+        },
+        "zh-TW": {
+          "label": "查看今天的專案待辦與進行中任務",
+          "prompt": "請先呼叫專案看板外掛的 get_today 彙總所有未歸檔專案中已逾期/今天到期的待辦、已完工可勾待辦以及進行中的任務，並提供優先順序。等我確認後再修改檔案或呼叫 complete_todo。"
+        },
+        "ja": {
+          "label": "今日のプロジェクト ToDo と進行中タスクを確認",
+          "prompt": "プロジェクトボードの get_today を呼び出し、期限切れ・今日期限の ToDo、完了済みタスクに紐づく ToDo、進行中タスクをまとめて優先順位を提案してください。確認前にファイルを変更したり complete_todo を呼ばないでください。"
+        },
+        "ko": {
+          "label": "오늘의 프로젝트 할 일과 진행 중 작업 보기",
+          "prompt": "프로젝트 보드의 get_today를 호출해 마감 지남/오늘 마감 할 일, 완료된 작업의 체크 가능한 할 일, 진행 중인 작업을 정리하고 우선순위를 제안해 주세요. 확인 전에는 파일을 수정하거나 complete_todo를 호출하지 마세요."
+        },
+        "es": {
+          "label": "Revisar pendientes de hoy y tareas activas",
+          "prompt": "Llama a get_today de Project Board para resumir los pendientes vencidos y de hoy, los pendientes listos para marcar y las tareas activas en proyectos abiertos, y sugiere prioridades. Espera mi confirmación antes de editar archivos o llamar a complete_todo."
+        },
+        "fr": {
+          "label": "Consulter les tâches du jour et sessions actives",
+          "prompt": "Appelez get_today de Project Board pour résumer les tâches en retard ou du jour, celles prêtes à être cochées et les sessions actives des projets ouverts, puis proposez un ordre de priorité. Attendez ma confirmation avant toute modification."
+        },
+        "de": {
+          "label": "Heutige Projekt-To-dos und aktive Aufgaben prüfen",
+          "prompt": "Rufe get_today von Project Board auf, um überfällige und heutige To-dos, abhakbare To-dos abgeschlossener Aufgaben und aktive Sitzungen zusammenzufassen und eine Reihenfolge vorzuschlagen. Ändere vor meiner Bestätigung keine Dateien."
+        },
+        "pt-BR": {
+          "label": "Ver pendências de hoje e tarefas ativas",
+          "prompt": "Chame get_today do Project Board para resumir pendências atrasadas e de hoje, pendências prontas para marcar e tarefas ativas dos projetos abertos, sugerindo a ordem de prioridade. Aguarde minha confirmação antes de alterar arquivos."
+        },
+        "pt-PT": {
+          "label": "Ver tarefas de hoje e sessões ativas",
+          "prompt": "Chame get_today do Project Board para resumir tarefas em atraso e de hoje, tarefas prontas a concluir e sessões ativas dos projetos abertos, sugerindo prioridades. Aguarde a minha confirmação antes de alterar ficheiros."
+        }
+      }
+    }
+  ],
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -283,6 +332,7 @@
         { "id": "sidebar-tasks", "title": "Tasks", "position": "sidebar.section", "view": "sidebar" },
         { "id": "reference", "title": "Project Board", "position": "composer.completion", "tool": "board_complete", "trigger": "@" },
         { "id": "panel-header", "title": "This Project", "position": "session.header", "view": "panel" },
+        { "id": "workdir-board", "title": "This Project", "position": "workdir.menu", "view": "panel", "presentation": "popover", "arguments": { "mode": "workdir" } },
         { "id": "composer-quick", "title": "To-dos", "position": "composer.toolbar", "view": "panel", "presentation": "popover", "arguments": { "mode": "compact" } },
         { "id": "extract-knowledge", "title": "Extract knowledge to Project Board (asks the AI in this task)", "position": "session.menu", "tool": "board_extract_knowledge" }
       ],
