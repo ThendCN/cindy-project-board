@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<title>项目看板 0.15 关键界面预览（示意数据）</title>
+<style>
+:root{
+  --bg:#f7f7f5;--card:#fff;--fg:#222325;--muted:#6f7278;--line:#dcdde0;--hover:#f0f1f3;
+  --accent:#1f2328;--accent-fg:#fff;--danger:#d14343;--warn:#b7791f;--ok:#2a8552;--run:#2b6cb0;
+  --soft-red:#fdf1f1;--soft-amber:#fff8e8;--soft-green:#edf8f1;--soft-blue:#eef4ff;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#8f9298;font:13px/1.5 system-ui,"Noto Sans CJK SC","PingFang SC",sans-serif;color:var(--fg)}
+.frame{width:1160px;background:var(--bg);margin:24px auto;border-radius:14px;overflow:hidden;box-shadow:0 6px 24px rgba(0,0,0,.18)}
+.cap{background:#232529;color:#f1f3f5;padding:11px 18px;font-size:12.5px;display:flex;align-items:center;gap:10px}
+.cap b{font-size:14px}
+.cap span{opacity:.78}
+.main{padding:20px 22px 24px}
+.grid2{display:grid;grid-template-columns:1.18fr .92fr;gap:18px;align-items:start}
+.grid-eq{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:15px 16px}
+.card.dark{background:#181a1f;border-color:#2d313a;color:#eceef2}
+.card.dark .muted{color:#9ca3af}
+.card.dark .subcard{background:#21242b;border-color:#303542}
+.card.dark .chip{background:#252932;border-color:#353b4a;color:#d6dae2}
+.card.dark .pill{background:#252932;border-color:#353b4a;color:#eceef2}
+.card.dark .pill.primary{background:#e5e7eb;color:#111;border-color:#e5e7eb}
+.h3{font-size:13.5px;font-weight:650;margin:0 0 10px;display:flex;align-items:center;gap:7px}
+.badge{font-size:11px;font-weight:600;padding:1px 8px;border-radius:999px;background:var(--hover);color:var(--muted)}
+.badge.rec{background:#e6f4ea;color:#1f6e3f}
+.badge.alt{background:#eef2f7;color:#475569}
+.badge.warn{background:var(--soft-amber);color:var(--warn)}
+.badge.red{background:var(--soft-red);color:var(--danger)}
+.muted{color:var(--muted)}
+.pill{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:3px 11px;font-size:12px;white-space:nowrap}
+.pill.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.subcard{background:#fafaf9;border:1px solid var(--line);border-radius:11px;padding:10px 12px}
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:2px 8px;border-radius:7px;border:1px solid var(--line);background:#fff;color:var(--fg)}
+.chip.over{background:var(--soft-red);border-color:#ebb4b4;color:var(--danger)}
+.chip.today{background:var(--soft-amber);border-color:#ecd095;color:#8a5a00}
+.chip.ok{background:var(--soft-green);border-color:#b9dfc6;color:var(--ok)}
+.chip.port{font-family:ui-monospace,SFMono-Regular,monospace;font-size:11px;background:var(--soft-blue);border-color:#c6d9f7;color:#1e4e8c}
+
+/* Frame 1: Home recommendations */
+.home-shell{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+.home-greet{text-align:center;font-size:16px;font-weight:650;margin:2px 0 12px}
+.composer-mock{border:1px solid var(--line);border-radius:14px;padding:11px 14px;background:#fcfcfb;margin-bottom:14px}
+.composer-ph{color:#8c9099;font-size:13px;min-height:36px}
+.composer-foot{display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:11.5px;color:var(--muted)}
+.sug-head{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);margin:0 2px 8px}
+.sug-list{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sug-item{border:1px solid var(--line);border-radius:11px;padding:9px 11px;background:#fff;display:flex;flex-direction:column;gap:4px}
+.sug-item.active{border-color:#2b6cb0;background:#f5f9ff;box-shadow:0 0 0 2px rgba(43,108,176,.12)}
+.sug-title{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}
+.sug-meta{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.preview-box{margin-top:12px;border:1px dashed #9fbbe3;background:#f7faff;border-radius:11px;padding:10px 12px;font-size:12px}
+.preview-box b{display:block;font-size:11.5px;color:#1f4f8a;margin-bottom:4px}
+.preview-box code{background:#e7f0fb;padding:1px 5px;border-radius:4px;font-size:11px}
+
+.state-list{display:flex;flex-direction:column;gap:9px}
+.srow{border:1px solid var(--line);border-radius:11px;padding:9px 11px;background:#fff}
+.srow-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.srow-top code{font:600 11.5px ui-monospace,monospace;color:#1f4f8a}
+.srow p{margin:0;font-size:12px;color:var(--muted)}
+.empty-withdraw{margin-top:10px;border:1px dashed #b9dfc6;background:#f2faf5;border-radius:11px;padding:10px 12px;font-size:12px}
+.empty-withdraw b{color:#1f6e3f}
+
+/* Frame 2: workdir.menu */
+.chat-area{background:#f3f4f6;border:1px solid var(--line);border-radius:13px;padding:12px;display:flex;flex-direction:column;gap:10px}
+.chat-area.dark{background:#121418;border-color:#2a2e38}
+.popover-wrap{position:relative;padding-top:4px}
+.popover{background:#fff;border:1px solid #cfd3da;border-radius:13px;padding:12px 13px;box-shadow:0 12px 30px rgba(0,0,0,.14);width:100%}
+.card.dark .popover{background:#1d2027;border-color:#343a47;box-shadow:0 12px 30px rgba(0,0,0,.45)}
+.pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.card.dark .pop-head{border-color:#2f3440}
+.pop-title{font-weight:650;font-size:14px}
+.pop-branch{font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:6px;margin-top:2px}
+.ports-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0}
+.tlist{display:flex;flex-direction:column;gap:4px;margin:8px 0}
+.trow{display:flex;align-items:center;gap:8px;padding:6px 7px;border-radius:8px;background:var(--hover);font-size:12px}
+.card.dark .trow{background:#252933}
+.trow .txt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trow .chk{width:14px;height:14px;border:1.5px solid #9aa0a6;border-radius:4px;flex:none}
+.cap-bar{display:flex;gap:6px;margin-top:8px}
+.cap-in{flex:1;border:1px solid var(--line);border-radius:8px;padding:5px 9px;font-size:12px;background:#fff;color:var(--muted)}
+.card.dark .cap-in{background:#161920;border-color:#353b4a;color:#9ca3af}
+.pop-foot{display:flex;justify-content:space-between;align-items:center;margin-top:9px;padding-top:8px;border-top:1px solid var(--line);font-size:11.5px}
+.card.dark .pop-foot{border-color:#2f3440}
+
+.menu-demo{display:flex;align-items:flex-end;gap:12px;margin-top:10px}
+.dropdown{background:#fff;border:1px solid #cfd3da;border-radius:10px;padding:5px;width:270px;box-shadow:0 8px 20px rgba(0,0,0,.12)}
+.card.dark .dropdown{background:#20232b;border-color:#353b4a}
+.dd-item{padding:6px 9px;border-radius:7px;font-size:12px;display:flex;align-items:center;gap:7px}
+.dd-item.hl{background:#eef4ff;color:#1b4f91;font-weight:600}
+.card.dark .dd-item.hl{background:#26354d;color:#93c5fd}
+.dd-sep{height:1px;background:var(--line);margin:4px 4px}
+.card.dark .dd-sep{background:#323744}
+.statusbar{display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-radius:9px;background:#fff;border:1px solid var(--line);font-size:12px;margin-top:8px}
+.card.dark .statusbar{background:#1a1d24;border-color:#2f3440}
+.wd-btn{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;background:#eef4ff;color:#1f4f8a;font-weight:600;border:1px solid #c5daf7}
+.card.dark .wd-btn{background:#223047;color:#93c5fd;border-color:#354f78}
+.sb-mock{background:#fff;border:1px solid var(--line);border-radius:12px;padding:11px 12px}
+.tabs-mock{display:flex;gap:4px;padding:3px;background:var(--hover);border-radius:8px;margin:8px 0}
+.tabs-mock span{flex:1;text-align:center;font-size:11.5px;padding:4px 0;border-radius:6px;color:var(--muted)}
+.tabs-mock span.on{background:#fff;color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.callout{margin-top:12px;padding:9px 12px;border-radius:10px;background:#f8fafc;border:1px solid #d8e1ec;font-size:12px;color:#334155}
+.callout b{color:#0f172a}
+</style>
+
+<!-- 示意图 1：首页动态推荐 -->
+<section class="frame" id="frame-recommendations">
+  <div class="cap">
+    <b>① 首页动态推荐（recommendations）</b>
+    <span>按看板实时状态动态更新 · 不泄露私密待办正文 · 全部清空即传 [] 撤下 · 零权限变化</span>
+  </div>
+  <div class="main grid2">
+    <div class="home-shell">
+      <div class="home-greet">今天想推进什么？</div>
+      <div class="composer-mock">
+        <div class="composer-ph">输入任务，或从下方推荐一键开始…</div>
+        <div class="composer-foot">
+          <span>默认模型 · 本机工作区</span>
+          <span class="pill primary">发送</span>
+        </div>
+      </div>
+
+      <div class="sug-head">
+        <span>首页任务推荐（同批每插件最多 1 条 · 每次换批读最新列表）</span>
+        <span>↻ 换一批</span>
+      </div>
+      <div class="sug-list">
+        <div class="sug-item active">
+          <div class="sug-title">📌 处理 1 条过期、2 条今天到期的待办</div>
+          <div class="sug-meta"><span class="badge rec">项目看板 · 动态</span><span>悬停预览 Prompt ↓</span></div>
+        </div>
+        <div class="sug-item">
+          <div class="sug-title">🗂️ 整理桌面和下载目录</div>
+          <div class="sug-meta"><span class="badge">Cindy 内置</span><span>documents</span></div>
+        </div>
+        <div class="sug-item">
+          <div class="sug-title">✉️ 汇总今天需要回复的邮件</div>
+          <div class="sug-meta"><span class="badge">Gmail</span><span>email</span></div>
+        </div>
+        <div class="sug-item">
+          <div class="sug-title">🔎 检查当前仓库未提交的改动</div>
+          <div class="sug-meta"><span class="badge">Cindy 内置</span><span>development</span></div>
+        </div>
+      </div>
+
+      <div class="preview-box">
+        <b>点击后自动发出的 Prompt（自动附带 project-board 插件指引，不暴露隐私明细）</b>
+        <div>请先调用项目看板插件的 <code>get_today</code> 查看所有未归档项目中已过期和今天到期的待办，按截止时间与优先级整理成行动清单，并给出处理建议。等我确认后再推进执行或调用 <code>complete_todo</code> 勾选，未确认前不要修改文件。</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="h3">动态状态机与撤下机制 <span class="badge rec">零新增权限</span></div>
+      <div class="state-list">
+        <div class="srow">
+          <div class="srow-top"><code>due-todos</code> <span class="chip over">第一梯队 · 紧急</span></div>
+          <p><b>触发</b>：存在过期或今天到期的未完成待办。<br><b>工具闭环</b>：<code>get_today</code> → 排优先级 → 确认后 <code>complete_todo</code>。</p>
+        </div>
+        <div class="srow">
+          <div class="srow-top"><code>tickable-todos</code> <span class="chip ok">第一梯队 · 可收尾</span></div>
+          <p><b>触发</b>：关联任务已停下（<code>todoLinks</code>），待办尚未勾选。<br><b>工具闭环</b>：<code>get_today</code> → 核对进展 → 确认后一键 <code>complete_todo</code>。</p>
+        </div>
+        <div class="srow">
+          <div class="srow-top"><code>triage-capture</code> <span class="chip today">第二梯队 · 整理</span></div>
+          <p><b>触发</b>：收集箱存在待分拣待办或资料（英文避开 <code>inbox</code>，防与 Gmail 撞 <code>email</code> 类）。<br><b>工具闭环</b>：<code>list_projects</code> + <code>list_todos</code> + <code>search_board</code> → 确认后移动。</p>
+        </div>
+        <div class="srow" style="opacity:.78;border-style:dashed">
+          <div class="srow-top"><code>review-knowledge</code> <span class="badge alt">拍板项 · 默认暂不推</span></div>
+          <p>有待确认知识候选时提醒（因尚无 AI 审候选工具，建议先聚焦前 3 类 100% 闭环项）。</p>
+        </div>
+      </div>
+      <div class="empty-withdraw">
+        <b>全部清空即撤下：</b>当过期/今日到期、可勾待办与待分拣项均为 0 时，主动调用 <code>cindy.recommendations([])</code> 明确撤下，<b>不会回退到静态默认项</b>，首页彻底干净。
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 示意图 2：工作目录菜单入口 -->
+<section class="frame" id="frame-workdir">
+  <div class="cap">
+    <b>② 工作目录菜单入口（workdir.menu）</b>
+    <span>点输入框下方工作目录名顺手进入 · 复用 sessionContext 不加 context 权限 · 支持 10 种语言与深浅色</span>
+  </div>
+  <div class="main grid-eq">
+    <!-- 左：推荐方案 A（弹层速查，暗色示例） -->
+    <div class="card dark">
+      <div class="h3">方案 A：轻弹层速查 + 一键进侧栏 <span class="badge rec">推荐 · 深色效果</span></div>
+      <div class="chat-area dark">
+        <div class="popover-wrap">
+          <div class="popover">
+            <div class="pop-head">
+              <div>
+                <div class="pop-title">cindy-project</div>
+                <div class="pop-branch"><span>⎇ cindy/earnest-stallman</span> <span class="chip">worktree</span></div>
+              </div>
+              <span class="chip today">2 条到期</span>
+            </div>
+
+            <div class="ports-bar">
+              <span class="muted" style="font-size:11.5px">端口</span>
+              <span class="chip port">web :4100</span>
+              <span class="chip port">api :4101</span>
+              <span class="pill" style="padding:1px 8px;font-size:11px">+ 分配</span>
+            </div>
+
+            <div class="tlist">
+              <div class="trow"><span class="chk"></span><span class="txt">补充 workdir.menu 自动化单测</span><span class="chip over">已过期</span></div>
+              <div class="trow"><span class="chk"></span><span class="txt">确认 0.15 设计稿与发版说明</span><span class="chip today">今天</span></div>
+              <div class="trow"><span class="chk"></span><span class="txt">验证浅色/深色模式下弹层滚动</span><span class="muted" style="font-size:11px">↳ 发输入框</span></div>
+            </div>
+
+            <div class="cap-bar">
+              <div class="cap-in">随手记一条待办或资料…（回车保存）</div>
+              <span class="pill primary">记下来</span>
+            </div>
+
+            <div class="pop-foot">
+              <span class="muted">共 6 条未完成待办 · 4 篇资料</span>
+              <span class="pill">◫ 在侧栏打开本项目看板</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="menu-demo">
+          <div class="dropdown">
+            <div class="dd-item">📂 在文件管理器中打开目录</div>
+            <div class="dd-sep"></div>
+            <div class="dd-item hl">🧩 本项目看板 · 项目看板</div>
+          </div>
+          <div class="muted" style="font-size:11.5px;line-height:1.45">
+            点击工作目录名 → 弹出菜单 → 点「本项目看板」直接在上方展开弹层，点外部即关，不挤占对话宽度。
+          </div>
+        </div>
+
+        <div class="statusbar">
+          <span class="wd-btn">📁 cindy-project ▾</span>
+          <span class="muted" style="font-size:11.5px">待办 6 · 2 到期 &nbsp;|&nbsp; 上下文 24%</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右：备选方案 B（直接开侧栏）+ 权限与边界说明 -->
+    <div class="card">
+      <div class="h3">方案 B：直接打开右侧栏完整「本项目看板」 <span class="badge alt">备选 · 浅色效果</span></div>
+      <div class="chat-area">
+        <div class="sb-mock">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <div>
+              <strong style="font-size:14px">cindy-project</strong>
+              <div class="muted" style="font-size:11.5px">⎇ cindy/earnest-stallman · worktree</div>
+            </div>
+            <span class="badge">右侧栏页签</span>
+          </div>
+          <div class="subcard" style="margin-bottom:8px;padding:8px 10px">
+            <div style="font-size:11.5px;font-weight:600;color:var(--muted);margin-bottom:4px">现在 · 2 个任务</div>
+            <div style="font-size:12px">🔵 项目看板 0.15 设计稿 &nbsp;<span class="muted">运行中</span></div>
+            <div style="font-size:12px">🟡 检查工作目录权限差异 &nbsp;<span class="muted">等你确认</span></div>
+          </div>
+          <div class="tabs-mock">
+            <span class="on">待办 6</span>
+            <span>资料 4</span>
+            <span>端口 2</span>
+          </div>
+          <div class="tlist" style="margin:4px 0">
+            <div class="trow"><span class="chk"></span><span class="txt">补充 workdir.menu 自动化单测</span><span class="chip over">已过期</span></div>
+            <div class="trow"><span class="chk"></span><span class="txt">确认 0.15 设计稿与发版说明</span><span class="chip today">今天</span></div>
+          </div>
+        </div>
+
+        <div class="statusbar">
+          <span class="wd-btn">📁 cindy-project ▾</span>
+          <span class="muted" style="font-size:11.5px">点击菜单项 → 展开/聚焦右侧栏页签</span>
+        </div>
+      </div>
+
+      <div class="callout">
+        <b>为什么能零新增敏感权限？</b><br>
+        不申请 <code>capabilities: ["context"]</code>（不碰任务消息投影和选区）。页面调用已有 <code>board_panel_snapshot</code> 时，宿主凭已批准的 <code>sessionContext: true</code> 自动带入真实 <code>workdir</code>（含 worktree 路径）。<br><br>
+        <b>升级确认诚实披露：</b>0.14 → 0.15 不新增任何敏感权限或工具；仅在升级确认列表多展示 1 条 <code>ui:host:contribution:workdir-board</code>（工作目录菜单入口声明）。
+      </div>
+    </div>
+  </div>
+</section>
+</html>
