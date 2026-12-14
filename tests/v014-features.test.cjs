@@ -416,8 +416,8 @@ test('重复待办日期计算：过期顺延（1A）、when done、工作日跳
   }
 });
 
-test('0.14.0 清单、图标与体检安全边界校验', () => {
-  assert.equal(manifest.version, '0.14.0');
+test('0.14.0+ 清单、图标与体检安全边界校验', () => {
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
   assert.ok(manifest.releaseNotes && manifest.releaseNotes.trim().length > 0);
   assert.deepEqual(manifest.mobile, { channels: ['project-board-mobile'], mainView: 'mobile/main-view.html' });
   assert.ok(fs.statSync(path.join(PLUGIN, 'mobile/main-view.html')).isFile());

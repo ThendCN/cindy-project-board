@@ -1474,14 +1474,21 @@ function serialized(fn) {
   };
 }
 
-/** 输入框 @ 引用的候选：资料库文档和未完成的待办。只读文件，不跑 git，保证 2 秒内答完。 */
+/** 输入框 @ 引用的候选：资料库文档和未完成的待办（顺带返回资料和知识候选条数供首页推荐复用）。只读文件，不跑 git，保证 2 秒内答完。 */
 async function references({ dir }) {
-  const todos = await readDoc(dir, DOCS.todos);
-  const knowledge = await listKnowledge(dir);
-  const notes = await readDoc(dir, DOCS.notes);
+  const [todos, knowledge, notes, candidates] = await Promise.all([
+    readDoc(dir, DOCS.todos),
+    listKnowledge(dir),
+    readDoc(dir, DOCS.notes),
+    readCandidates(dir),
+  ]);
+  const hasNotes = Boolean(notes?.content.trim());
+  const noteCount = hasNotes ? parseNotes(notes.content).length : 0;
   return {
     knowledge: knowledge.map(({ name, title }) => ({ name, title })),
-    notes: Boolean(notes?.content.trim()),
+    notes: hasNotes,
+    noteCount,
+    candidateCount: candidates.length,
     todos: todos ? parseTodos(todos.content).filter((t) => !t.done).map(({ line, text, group, title, due, priority, repeat }) => ({ line, text, group, title, due, priority, repeat })) : [],
   };
 }
