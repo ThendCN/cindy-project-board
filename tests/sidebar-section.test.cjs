@@ -87,7 +87,7 @@ function run({ projects, locale = 'zh-CN', consumers = true, kv = {}, statDelays
     if (!res) return { pending: true, callId, done: () => results.get(callId)?.result.structuredContent };
     return res.result.isError ? { error: res.result.content[0].text } : res.result.structuredContent;
   }
-  return { titles, opened, stats, lists, kvWrites, host, call, results, kv, event: (name) => hostMessage({ type: 'event', name }), message: (msg) => hostMessage(msg) };
+  return { titles, opened, stats, lists, kvWrites, host, call, results, kv, event: (name, data = { sessionId: 'a1' }) => hostMessage({ type: 'event', name, data }), message: (msg) => hostMessage(msg) };
 }
 
 const task = (id, status, lastActivityAt = 1, archived = false) => ({ id, title: `T-${id}`, status, lastActivityAt, archived });
