@@ -321,7 +321,8 @@ async function linkTodoTask({ dir, todos, taskId }) {
       links[dir][text] = { taskId, createdAt: now };
     }
   });
-  scheduleSection();
+  stale.dirs.add(dir);
+  scheduleSection('todos');
   scheduleDue();
   return { todoLinks: next };
 }
@@ -374,7 +375,7 @@ async function migrateTodoLinks({ links: legacyLinks, dismissed: legacyDismissed
     }
     return touched;
   });
-  if (Object.keys(next).length) scheduleSection();
+  if (Object.keys(next).length) scheduleSection('todos');
   return { todoLinks: next };
 }
 
@@ -635,6 +636,24 @@ let sectionTimer = null;
 let sectionRunning = false;
 let sectionDirty = false; // 统计期间又来了事件，结束后再算一次
 
+// 全量读取很贵：每个项目问宿主一次，再列一次最近的任务。所以上次读到的留在 board 里，平时只重读 stale 标出的部分：
+// - 任务事件只重读那个项目（或独立对话）；伙伴推送只重读伙伴。宿主每 5 秒的心跳、任何任务有动静都会推送伙伴变化，
+//   而且每次都带新的 seq，分不出有没有真变化。
+// - 没有事件的状态变化（自动化、协同、看过「刚完成」）靠每 10 秒一次的批量状态查询发现。
+// - 新任务、改名等靠 30 秒一次的全量兜底。
+const FULL_MS = 30000;
+const FULL_MIN_MS = 15000; // 丢过事件时补的全量，和上一次至少隔这么久
+const SWEEP_MS = 10000;
+const SWEEP_IDS = 100; // 宿主一次最多接受 200 个
+const COMPANION_MS = 2000;
+const freshStale = () => ({ full: false, force: false, dirs: new Set(), unknown: new Map(), dialogues: false, companions: false, sweep: false, todos: false, style: false });
+let stale = freshStale();
+let board = null; // { style, projects, lists, skipped, taskDir, dialogues, dialogueStatus, companions, tickable }；读取失败时为 null
+let fullAt = 0;
+let companionsAt = 0;
+const swept = new Map(); // 任务 ID → 批量查到、和任务列表不同的状态；已为它重读过一次，列表里的状态变了才清掉
+const strays = new Set(); // 查过、既不在已登记项目也不在对话列表里的任务（工作目录是 worktree、已隐藏等）
+
 function pickTitleLabels(locale) {
   const value = String(locale || '');
   if (TITLE_LABELS[value]) return TITLE_LABELS[value];
@@ -689,49 +708,123 @@ async function collectTickableForSidebar(tasksByDir, projectLabels) {
   }));
 }
 
-async function collectSnapshot() {
-  const { _tasksByDir, _projectLabels, ...base } = await collectTasks();
-  const tickable = base.error ? [] : await collectTickableForSidebar(_tasksByDir || new Map(), _projectLabels || new Map());
-  return { ...base, due: { counts: dueState.counts, items: dueState.items }, tickable };
-}
+const errorCode = (err) => err.code || (/^[A-Z_]+$/.test(err.message) ? err.message : 'FAILED');
+const dirKey = (dir) => {
+  const key = trimDir(String(dir)).replace(/\\/g, '/');
+  return /^[a-z]:/i.test(key) ? key.toLowerCase() : key;
+};
+const projectAt = (dir) => (dir ? board.projects.find((p) => dirKey(p.id) === dirKey(dir))?.id : undefined);
 
-async function collectTasks() {
-  const style = await readStyle();
-  const counts = { awaiting: 0, error: 0, running: 0, done: 0 };
-  if (typeof cindy.observe?.projectTasks !== 'function') return { style, counts, tasks: [], skipped: [], error: 'OBSERVE_UNSUPPORTED' };
-  const all = [];
-  const skipped = [];
-  const _tasksByDir = new Map();
-  const _projectLabels = new Map();
+async function collectSnapshot() {
+  const job = stale;
+  stale = freshStale();
+  const due = { counts: dueState.counts, items: dueState.items };
+  const age = Date.now() - fullAt;
   try {
-    for (const project of await listProjects()) {
-      _projectLabels.set(project.id, project.label);
-      let list;
-      try {
-        list = await tasks({ dir: project.id });
-      } catch (err) {
-        // 目录被删的项目跳过，不影响其它项目。
-        if (!/TARGET_UNAVAILABLE/.test(err.message)) throw err;
-        skipped.push({ project: { id: project.id, label: project.label }, code: 'TARGET_UNAVAILABLE' });
-        continue;
-      }
-      _tasksByDir.set(project.id, list);
-      for (const t of list) {
-        if (t.archived || !(t.status in counts)) continue;
-        counts[t.status] += 1;
-        all.push({ id: t.id, title: t.title, status: t.status, project: { id: project.id, label: project.label }, lastActivityAt: t.lastActivityAt });
-      }
+    if (typeof cindy.observe?.projectTasks !== 'function') throw codeError('OBSERVE_UNSUPPORTED');
+    if (!board || job.force || age >= FULL_MS || (job.full && age >= FULL_MIN_MS)) await readAll(job);
+    else {
+      if (job.full) stale.full = true; // 还没到间隔：留给之后的巡检
+      await readStale(job);
     }
   } catch (err) {
-    const code = err.code || (/^[A-Z_]+$/.test(err.message) ? err.message : 'FAILED');
-    return { style, counts, tasks: [], skipped, error: code };
+    board = null;
+    return { style: await readStyle(), counts: { awaiting: 0, error: 0, running: 0, done: 0 }, tasks: [], skipped: [], error: errorCode(err), due, tickable: [] };
   }
-  for (const item of [...await companionItems(), ...await dialogueItems()]) {
-    counts[item.status] += 1;
-    all.push(item);
+  return { ...boardTasks(), due, tickable: board.tickable };
+}
+
+async function readAll(job) {
+  const at = Date.now();
+  const next = { style: await readStyle(), projects: await listProjects(), lists: new Map(), skipped: new Set(), taskDir: new Map(), dialogues: board?.dialogues || [], dialogueStatus: new Map(), companions: [], tickable: [] };
+  for (const { id } of next.projects) await readProject(next, id);
+  board = next;
+  board.companions = await companionItems();
+  await readDialogues();
+  board.dialogueStatus = await sessionStatuses(board.dialogues.map((x) => x.id));
+  for (const id of job.unknown.keys()) if (!isKnown(id)) strays.add(id);
+  board.tickable = await collectTickableForSidebar(board.lists, new Map(board.projects.map((p) => [p.id, p.label])));
+  fullAt = at;
+}
+
+async function readStale(job) {
+  if (job.style) board.style = await readStyle();
+  if (job.unknown.size) {
+    // 先按工作目录认项目；认不出可能是刚加进 Cindy 的项目，再不行就从最近的任务里找。
+    if ([...job.unknown.values()].some((dir) => dir && !projectAt(dir))) board.projects = await listProjects();
+    const recent = await readDialogues();
+    const dirOf = new Map(recent.map((x) => [x.id, x.workingDir]));
+    for (const [id, workdir] of job.unknown) {
+      const dir = projectAt(workdir) || projectAt(dirOf.get(id));
+      if (dir) job.dirs.add(dir);
+      else if (!isKnown(id)) strays.add(id);
+    }
+  } else if (job.dialogues) await readDialogues();
+  if (job.sweep) await sweep(job.dirs);
+  else if (job.dialogues || job.unknown.size) board.dialogueStatus = await sessionStatuses(board.dialogues.map((x) => x.id));
+  for (const dir of job.dirs) await readProject(board, dir);
+  if (job.companions) {
+    if (Date.now() - companionsAt >= COMPANION_MS) board.companions = await companionItems();
+    else stale.companions = sectionDirty = true;
   }
+  if (job.dirs.size || job.todos) board.tickable = await collectTickableForSidebar(board.lists, new Map(board.projects.map((p) => [p.id, p.label])));
+}
+
+const isKnown = (id) => board.taskDir.has(id) || board.dialogues.some((x) => x.id === id);
+
+async function readProject(target, dir) {
+  try {
+    const list = await tasks({ dir });
+    const before = new Map((board?.lists.get(dir) || []).map((t) => [t.id, t.status]));
+    target.lists.set(dir, list);
+    target.skipped.delete(dir);
+    for (const t of list) {
+      target.taskDir.set(t.id, dir);
+      if (t.status !== before.get(t.id)) swept.delete(t.id);
+    }
+  } catch (err) {
+    // 目录被删的项目跳过，不影响其它项目。
+    if (!/TARGET_UNAVAILABLE/.test(err.message)) throw err;
+    target.lists.delete(dir);
+    target.skipped.add(dir);
+  }
+}
+
+// 批量查状态。任务只拿来发现变化，再重读它的项目：两个接口对自动化任务的「未读」口径不同，直接混用会来回跳。
+async function sweep(dirs) {
+  const candidates = [...board.lists].flatMap(([dir, list]) => list.filter((t) => !t.archived).map((t) => ({ dir, t })))
+    .sort((a, b) => STATUS_ORDER.includes(b.t.status) - STATUS_ORDER.includes(a.t.status) || b.t.lastActivityAt - a.t.lastActivityAt);
+  const talks = board.dialogues.map((x) => x.id).slice(0, 200 - SWEEP_IDS);
+  const status = await sessionStatuses([...talks, ...candidates.slice(0, SWEEP_IDS).map(({ t }) => t.id)]);
+  if (!status.size) return;
+  board.dialogueStatus = new Map([...board.dialogueStatus, ...status]);
+  for (const { dir, t } of candidates) {
+    const now = status.get(t.id);
+    if (!now || now === t.status || now === swept.get(t.id)) continue;
+    dirs.add(dir);
+    swept.set(t.id, now);
+  }
+}
+
+// 底稿 → 页面和标题用的任务列表
+function boardTasks() {
+  const counts = { awaiting: 0, error: 0, running: 0, done: 0 };
+  const all = [];
+  const skipped = [];
+  for (const { id, label } of board.projects) {
+    if (board.skipped.has(id)) skipped.push({ project: { id, label }, code: 'TARGET_UNAVAILABLE' });
+    for (const t of board.lists.get(id) || []) {
+      if (!t.archived && t.status in counts) all.push({ id: t.id, title: t.title, status: t.status, project: { id, label }, lastActivityAt: t.lastActivityAt });
+    }
+  }
+  all.push(...board.companions);
+  for (const x of board.dialogues) {
+    const status = board.dialogueStatus.get(x.id);
+    if (STATUS_ORDER.includes(status)) all.push({ kind: 'dialogue', id: x.id, title: x.title, status, project: { id: '@dialogues', label: '' }, lastActivityAt: x.lastActivityAt });
+  }
+  for (const item of all) counts[item.status] += 1;
   all.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
-  return { style, counts, tasks: all.slice(0, MAX_TASKS), skipped, _tasksByDir, _projectLabels };
+  return { style: board.style, counts, tasks: all.slice(0, MAX_TASKS), skipped };
 }
 
 const toMs = (value) => (typeof value === 'number' ? value : Date.parse(value) || 0);
@@ -748,29 +841,36 @@ async function historyCall(tool, args) {
   return JSON.parse(res?.content?.[0]?.text || '{}');
 }
 
-async function dialogueItems() {
+// 更新底稿里的独立对话，返回读到的最近任务（只用来给不认识的任务找项目）。读不到时沿用上次的。
+async function readDialogues() {
   if (typeof cindy.host?.call !== 'function' || typeof cindy.observe?.sessionStatus !== 'function') return [];
   try {
     const from = new Date(Date.now() - DIALOGUE_DAYS * 86400000).toISOString();
     const { sessions = [] } = await historyCall('list_sessions', { device: 'local', time_field: 'activity', from, limit: 200 });
-    // 立刻只留需要的字段，其余（目录、模型等）不往下传。
-    const dialogues = sessions
+    // 立刻只留需要的字段，其余（模型等）不往下传；目录只留给不认识的任务找项目，不进快照。
+    board.dialogues = sessions
       .filter((x) => x && x.workspaceKind === 'dialogue' && !x.companion && !x.hiddenAt && x.status !== 'archived' && x.status !== 'deleted' && typeof x.id === 'string')
       .map((x) => ({ id: x.id, title: String(x.title || ''), lastActivityAt: toMs(x.lastActivityAt || x.updatedAt) }));
-    if (!dialogues.length) return [];
-    const { sessions: states = [] } = await cindy.observe.sessionStatus({ sessionIds: dialogues.map((x) => x.id) });
-    const status = new Map(states.map((x) => [x.id, x.status]));
-    return dialogues.flatMap((x) => (STATUS_ORDER.includes(status.get(x.id))
-      ? [{ kind: 'dialogue', id: x.id, title: x.title, status: status.get(x.id), project: { id: '@dialogues', label: '' }, lastActivityAt: x.lastActivityAt }]
-      : []));
+    return sessions.filter((x) => x && x.workspaceKind === 'project').map((x) => ({ id: x.id, workingDir: x.workingDir }));
   } catch {
     return [];
+  }
+}
+
+async function sessionStatuses(ids) {
+  if (!ids.length || typeof cindy.observe?.sessionStatus !== 'function') return new Map();
+  try {
+    const { sessions = [] } = await cindy.observe.sessionStatus({ sessionIds: ids });
+    return new Map(sessions.map((x) => [x.id, x.status]));
+  } catch {
+    return new Map();
   }
 }
 
 // 伙伴：cindy.companions 的状态和侧边栏同源；有未读回复算「刚完成」。离线、空闲的不列。读不到就当没有。
 // 只用名字和状态，不读伙伴的回复和对话。
 async function companionItems() {
+  companionsAt = Date.now();
   if (typeof cindy.companions?.list !== 'function') return [];
   try {
     const { companions } = await cindy.companions.list();
@@ -784,7 +884,15 @@ async function companionItems() {
   }
 }
 
-async function refreshSnapshot() {
+// 排队依次算：页面、定时器和事件共用一份底稿。
+let refreshQueue = Promise.resolve();
+function refreshSnapshot() {
+  const run = refreshQueue.then(updateSnapshot);
+  refreshQueue = run.catch(() => {});
+  return run;
+}
+
+async function updateSnapshot() {
   const next = await collectSnapshot();
   if (next.error === 'HOST_NOT_READY') setTimeout(scheduleSection, 5000); // 启动时数据库可能还没好
   const same = snapshot && JSON.stringify({ ...snapshot, version: 0, generatedAt: 0 }) === JSON.stringify({ ...next, version: 0, generatedAt: 0 });
@@ -796,14 +904,31 @@ async function refreshSnapshot() {
   }
 }
 
-function scheduleSection() {
+// 记下任务事件影响的部分。没人看时也记，侧栏重新显示后一起补上。
+function markTask({ name, data, dropped }) {
+  if (dropped) stale.full = true;
+  // 插件自己的 Node 进程启停不是任务事件；子任务用量不改变状态
+  if (!name?.startsWith('did-') || name === 'did-subagent-usage') return;
+  const id = data?.sessionId;
+  if (!id) { stale.full = true; return; }
+  if (!board) return; // 还没读过，下次就是全量
+  const dir = board.taskDir.get(id) || projectAt(data.workdir);
+  if (dir) stale.dirs.add(dir);
+  else if (board.dialogues.some((x) => x.id === id)) stale.dialogues = true;
+  // 不认识的任务只是被点开看：侧栏没列它，不用找
+  else if (!strays.has(id) && name !== 'did-session-switched') stale.unknown.set(id, data.workdir || stale.unknown.get(id));
+}
+
+// part：除了已经记下的，还要重读的部分（stale 的键）。
+function scheduleSection(part) {
+  if (part) stale[part] = true;
   if (sectionTimer) return;
   if (sectionRunning) {
     sectionDirty = true;
     return;
   }
   if (!hasTitleConsumer() && waiters.size === 0) return;
-  // 统计串行，下一次至少隔 1 秒：一批任务同时结束只算一次。
+  // 下一次至少隔 1 秒：一批任务同时结束只算一次。
   sectionTimer = setTimeout(async () => {
     sectionTimer = null;
     sectionRunning = true;
@@ -1063,7 +1188,7 @@ function boardChanged() {
   if (mobileActive) mobileChannel.postMessage(evt);
   scheduleQuickTitles();
   scheduleDue();
-  scheduleSection();
+  scheduleSection('todos');
 }
 
 // 页面工具按 MCP 结果交卷：数据放 structuredContent，失败用 isError。
@@ -1081,15 +1206,17 @@ function finishWait(callId) {
 const PAGE_TOOLS = {
   // 页面打开、重试、切换样式后调用：总是现算，顺带读到刚写进 /kv 的样式。
   async board_sidebar_snapshot({ callId }) {
+    stale.force = true;
     await refreshSnapshot();
     sendResult(callId, snapshot);
   },
   async board_sidebar_wait({ callId, args }) {
     if (!snapshot) await refreshSnapshot();
     if (args.version !== snapshot.version) return sendResult(callId, snapshot);
-    // 到点重算一次再交卷，兼当兜底刷新（比如在 Cindy 设置里改了样式）。
+    // 到点再交卷，顺带读一次样式（可能在 Cindy 设置里改了）；任务的兜底刷新由巡检负责。
     waiters.set(callId, setTimeout(async () => {
       waiters.set(callId, null);
+      stale.style = true;
       await refreshSnapshot().catch(() => {});
       if (waiters.has(callId)) finishWait(callId);
     }, WAIT_MS));
@@ -1343,11 +1470,11 @@ cindy.onHostMessage((msg) => {
     setQuickConsumers(msg.consumers);
     return scheduleSection();
   }
-  // 伙伴有变化（心跳不带新的 seq）：重算侧栏分区
+  // 伙伴可能有变化（心跳也带新的 seq）：只重读伙伴，结果没变就不动标题和页面
   if (msg?.type === 'companions-changed') {
     if (msg.seq === companionSeq) return;
     companionSeq = msg.seq;
-    return scheduleSection();
+    return scheduleSection('companions');
   }
   if (msg?.type !== 'event' || msg.name?.startsWith('did-thinking-')) return;
   // 隧道连上、断开，或隧道进程停了（插件停用、崩溃）：只让主视图重读隧道状态，不当成任务事件。
@@ -1362,7 +1489,8 @@ cindy.onHostMessage((msg) => {
     return;
   }
   if (msg.name === 'did-turn-end') { scheduleQuickTitles(); scheduleDue(); } // AI 可能直接改了 todos.md
-  scheduleSection(); // 切换任务不用刷新看板，但看过「刚完成」的任务后侧栏分区要变
+  markTask(msg); // 切换任务不用刷新看板，但看过「刚完成」的任务后侧栏分区要变
+  scheduleSection();
   if (msg.name === 'did-session-switched') return;
   const evt = { type: 'event', name: msg.name, dropped: msg.dropped || 0 };
   channel.postMessage(evt);
@@ -1638,7 +1766,7 @@ async function refreshDue() {
   }).catch(() => {});
   if (JSON.stringify(next) === JSON.stringify(dueState)) return;
   dueState = next;
-  scheduleSection();
+  scheduleSection('todos');
   scheduleQuickTitles();
   channel.postMessage({ type: 'event', name: 'due-changed', dropped: 0 });
   if (mobileActive) mobileChannel.postMessage({ type: 'event', name: 'due-changed', dropped: 0 });
@@ -2073,4 +2201,5 @@ function startReminders() {
 let companionSeq;
 cindy.companions?.watch?.()?.catch?.(() => {});
 startSection().catch(() => {});
+background(setInterval(() => scheduleSection('sweep'), SWEEP_MS));
 startReminders();

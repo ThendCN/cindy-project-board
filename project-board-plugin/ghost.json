@@ -5,8 +5,8 @@
   "name": "Project Board",
   "description": "Per-project tasks, to-dos, docs and Git, plus an overview. Sidebar shows tasks, teammates and chats by status (titles and status only). Once you confirm, it can share a local port via Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to it.",
   "whenToUse": "When the user wants an overview of projects, today's due items and active tasks, to search or list to-dos and notes, to save or tick off a to-do (including via WeChat), to propose lasting knowledge, or to reserve a local port.",
-  "version": "0.15.0",
-  "releaseNotes": "Two additions. 1) Dynamic home task recommendations: updates home suggestions from live board state in priority tiers (overdue/due-today to-dos and finished task to-dos first, then unsorted Inbox items and pending knowledge candidates) and withdraws all suggestions once clear. 2) Working directory menu shortcut (workdir.menu): opens a compact project popover (branch/worktree, ports, to-dos, quick capture, and one-click open in the sidebar) using existing sessionContext without requesting the context capability. No new sensitive permissions.",
+  "version": "0.15.1",
+  "releaseNotes": "Performance fix: the sidebar section no longer re-reads every project on each teammate heartbeat. It now re-reads only the project or teammates that changed, with a full refresh every 30 seconds as a fallback. No new permissions.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "recommendations": [
