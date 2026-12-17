@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>项目看板 0.16 关键界面预览（示意数据）</title>
+<style>
+:root{--bg:#f7f7f5;--card:#fff;--fg:#262626;--muted:#75756f;--line:#d7d7d4;--hover:#ececea;--accent:#262626;--accent-fg:#fff;--danger:#c93a3a;--warn:#96650f;--ok:#2a7a4e;--run:#2b6cb0}
+*{box-sizing:border-box}
+body{margin:0;padding:1px 16px;background:#9a9b96;color:var(--fg);font:13px/1.55 system-ui,"Noto Sans CJK SC","PingFang SC",sans-serif}
+.frame{max-width:1140px;background:var(--bg);margin:20px auto;border-radius:14px;overflow:hidden;box-shadow:0 4px 18px rgba(0,0,0,.18)}
+.cap{background:#2b2b29;color:#fff;padding:11px 16px;font-size:12.5px}
+.cap b{font-size:14px;margin-right:8px}
+.btn{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:2px 11px;font-size:12px;white-space:nowrap;color:var(--fg)}
+.btn.on{background:var(--hover)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.btn.danger{color:var(--danger)}
+.btn.sure{background:var(--danger);border-color:var(--danger);color:#fff}
+.due{flex:none;font-size:11px;line-height:18px;padding:0 6px;border:1px solid var(--line);border-radius:6px;color:var(--muted);white-space:nowrap}
+.due.over{color:var(--danger);border-color:currentColor}.due.today{color:var(--warn);border-color:currentColor}
+.rep{flex:none;font-size:11px;color:var(--run);white-space:nowrap}
+.hi{flex:none;font-size:11px;color:var(--danger);font-weight:600}
+.chk{flex:none;width:15px;height:15px;border:1.5px solid #8e8e88;border-radius:4px;background:var(--card)}
+.muted{color:var(--muted)}
+/* ① */
+.ai{display:grid;grid-template-columns:1fr 1fr;gap:22px;padding:20px 22px 24px}
+.ai h3,.phones h3{margin:0 0 10px;font-size:13px}
+.msg{max-width:86%;border-radius:12px;padding:8px 12px;margin:0 0 10px;width:fit-content}
+.msg.me{margin-left:auto;background:#dcefd9}.msg.bot{background:var(--card);border:1px solid var(--line)}
+.file{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:12px/1.8 ui-monospace,"Noto Sans Mono CJK SC",monospace;overflow-wrap:anywhere;margin-bottom:14px}
+.file div{padding:0 6px;border-radius:4px}.file .del{background:#fbe9e9}.file .add{background:#e6f4ea}.file .same{color:var(--muted)}
+/* ② ③ */
+.desk{display:grid;grid-template-columns:200px minmax(0,1fr)}
+.rail{border-right:1px solid var(--line);padding:14px 8px}
+.ri{border-radius:8px;padding:6px 10px;margin-bottom:2px}.ri.on{background:var(--hover);font-weight:600}
+.ri small{display:block;font-weight:400;color:var(--muted);font-size:11px}
+.top{display:flex;align-items:center;gap:8px;padding:14px 20px;border-bottom:1px solid var(--line)}
+.top b{font-size:16px}.top .sp{flex:1}
+.page{padding:16px 20px 26px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+.sec{display:flex;gap:8px;align-items:center;margin:14px 0 4px;font-size:12px;font-weight:600;color:var(--muted)}
+.sec:first-child{margin-top:0}.sec span{font-weight:400}
+.row{display:flex;align-items:center;gap:8px;padding:6px 4px;border-bottom:1px solid var(--hover);position:relative}
+.row:last-child{border-bottom:0}
+.row .t{flex:1;min-width:0;overflow-wrap:anywhere}.row .t small{display:block;color:var(--muted);font-size:11.5px}
+.row .p{flex:none;color:var(--muted);font-size:11.5px}
+.menu{position:absolute;right:0;top:calc(100% + 2px);z-index:5;width:268px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 26px rgba(0,0,0,.18);padding:6px}
+.mi{display:flex;justify-content:space-between;padding:7px 10px;border-radius:8px}.mi.hl{background:var(--hover)}
+.mi span{color:var(--muted)}
+.note{border-top:1px solid var(--line);margin-top:4px;padding:7px 10px 4px;color:var(--muted);font-size:11.5px}
+.entry{display:flex;align-items:center;gap:10px;margin-top:12px;padding:11px 16px}
+.entry .t{flex:1}.entry small{display:block;color:var(--muted)}
+.acts{display:flex;gap:6px;flex:none}
+/* ④ */
+.phones{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding:20px 18px 24px}
+.ph{border:5px solid #20201f;border-radius:28px;background:var(--bg);overflow:hidden;min-height:590px;display:flex;flex-direction:column;position:relative}
+.ph.dark{--bg:#141518;--card:#1e2026;--fg:#eceef2;--muted:#a2a7b2;--line:#363943;--hover:#282b33;--accent:#4f8cff;--danger:#f07171;--warn:#e3a84f;--ok:#4cc38a;--run:#8ab8f7;color:var(--fg)}
+.pt{display:flex;align-items:center;gap:8px;padding:14px 13px 10px;border-bottom:1px solid var(--line)}.pt b{font-size:15.5px;flex:1}
+.tabs{display:flex;margin:10px 11px 0;background:var(--hover);border-radius:11px;padding:3px}.tabs span{flex:1;text-align:center;padding:6px 0;border-radius:9px;color:var(--muted)}.tabs .on{background:var(--card);color:var(--fg);font-weight:600}
+.pc{padding:10px 11px;flex:1}
+.pc .sec{margin:8px 2px 6px}
+.mcard{background:var(--card);border:1px solid var(--line);border-radius:13px;overflow:hidden;margin-bottom:10px}
+.mr{display:flex;align-items:center;gap:9px;padding:10px 11px;border-bottom:1px solid var(--line)}.mr:last-child{border-bottom:0}
+.mr .chk{width:20px;height:20px;border-radius:6px}
+.mr .t{flex:1;min-width:0;font-size:13.5px;line-height:1.4}.mr .t small{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:3px;color:var(--muted);font-size:11.5px}
+.mb{flex:none;white-space:nowrap;min-height:36px;padding:0 12px;border:1px solid var(--line);border-radius:999px;display:inline-flex;align-items:center;justify-content:center;font-size:12.5px;background:var(--card)}
+.old{padding:11px}.old .tt{display:flex;gap:9px;font-size:13.5px;line-height:1.4}.old small{display:block;color:var(--muted);font-size:11.5px;margin-top:2px}
+.old .a3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:9px}.old .mb{padding:0 4px;min-height:40px}
+.mb.danger{color:var(--danger)}.mb.sure{background:#c93a3a;border-color:#c93a3a;color:#fff;font-weight:600}
+.shade{position:absolute;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end}
+.sheet{background:var(--card);border-radius:18px 18px 0 0;width:100%;padding:15px 14px 18px}
+.sheet b{font-size:15px}.sheet .opt{display:flex;justify-content:space-between;align-items:center;min-height:48px;border:1px solid var(--line);border-radius:12px;padding:0 13px;margin-top:8px;font-size:14.5px}
+.sheet .opt span{color:var(--muted);font-size:13px}
+@media(max-width:900px){.phones{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){body{padding:1px 8px}.ai{grid-template-columns:1fr;padding:16px 14px}.desk{grid-template-columns:1fr}.rail{display:none}.phones{grid-template-columns:1fr;padding:16px 14px}.ph{width:100%;max-width:340px;margin:0 auto}.page{padding:12px}.desk .row{flex-wrap:wrap}.desk .row .t{flex-basis:60%}}
+</style>
+
+<section class="frame" id="f-ai">
+  <div class="cap"><b>① AI 能改待办</b>在微信、手机或电脑上用一句话改，AI 会说清从什么改成什么</div>
+  <div class="ai">
+    <div>
+      <h3>聊天里的效果</h3>
+      <div class="msg me">把换螺丝孔那条改到周五，标成重要</div>
+      <div class="msg bot">已改「桌面机械臂」的待办：给底座换 M4 螺丝孔<br>截止日期：12-10 → 12-18（周五）<br>重要程度：没有 → 高</div>
+      <div class="msg me">巡检那条不用定日期了</div>
+      <div class="msg bot">「项目看板」里有两条巡检待办，要改哪一条？<br>1. 巡检市场反馈（12-17）<br>2. 巡检隧道状态（12-21）</div>
+      <div class="msg me">第一条</div>
+      <div class="msg bot">已去掉「巡检市场反馈」的截止日期，原来是 12-17。</div>
+    </div>
+    <div>
+      <h3>待办文件里的变化：只动这一行</h3>
+      <div class="file">
+        <div class="same">- [ ] 画夹爪草图 🔼</div>
+        <div class="del">- [ ] 给底座换 M4 螺丝孔 📅 2026-12-10</div>
+        <div class="add">- [ ] 给底座换 M4 螺丝孔 📅 2026-12-18 ⏫</div>
+        <div class="same">&nbsp;&nbsp;- [ ] 先量一下孔距</div>
+        <div class="same">- [ ] 买 608 轴承</div>
+      </div>
+      <h3>能改什么</h3>
+      <div class="card">
+        <div class="row"><span class="t">文字</span><span class="muted">改写，其他标记保留</span></div>
+        <div class="row"><span class="t">截止日期</span><span class="muted">改或去掉</span></div>
+        <div class="row"><span class="t">重要程度</span><span class="muted">高 / 中 / 低，或去掉</span></div>
+        <div class="row"><span class="t">重复规则</span><span class="muted">改或去掉</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="frame" id="f-today">
+  <div class="cap"><b>② “今天”页：一键推迟</b>每条到期待办右侧多一个「推迟」；页面底部多一个旧待办入口</div>
+  <div class="desk">
+    <nav class="rail"><div class="ri on">今天<small>3 到期</small></div><div class="ri">全部项目</div><div class="ri">项目看板<small>1 运行中</small></div><div class="ri">桌面机械臂<small>7 条待办</small></div><div class="ri">个人网站<small>4 条待办</small></div><div class="ri">收集箱<small>5 条待分拣</small></div></nav>
+    <div>
+      <div class="top"><b>今天</b><span class="muted">12-17 周四</span><span class="sp"></span><span class="btn">日报 / 周报</span><span class="btn">刷新</span></div>
+      <div class="page">
+        <div class="card">
+          <div class="sec">到期待办 <span>已过期 1 · 今天 2 · 明天 1</span></div>
+          <div class="row"><i class="chk"></i><span class="due over">已过期 12-10</span><span class="t">给底座换 M4 螺丝孔</span><span class="p">桌面机械臂</span><span class="btn">推迟 ▾</span></div>
+          <div class="row"><i class="chk"></i><span class="due today">今天</span><span class="rep">🔁 每周</span><span class="t">巡检市场反馈</span><span class="p">项目看板</span><span class="btn on">推迟 ▾</span>
+            <div class="menu"><div class="mi hl">明天<span>12-18 周五</span></div><div class="mi">下周一<span>12-21</span></div><div class="mi">选日期…<span>📅</span></div><div class="note">只改这一期。勾掉后，下一期从新日期往后算。</div></div>
+          </div>
+          <div class="row"><i class="chk"></i><span class="due today">今天</span><span class="t">首页文案定稿</span><span class="p">个人网站</span><span class="btn">推迟 ▾</span></div>
+          <div class="row"><i class="chk"></i><span class="due">明天</span><span class="t">打印夹爪第二版</span><span class="p">桌面机械臂</span><span class="btn">推迟 ▾</span></div>
+          <div class="sec" style="margin-top:56px">正在跑 <span>1</span></div>
+          <div class="row"><span style="color:var(--run)">●</span><span class="t">整理 0.16 设计稿</span><span class="p">项目看板</span><span class="p">运行中 · 刚刚</span></div>
+        </div>
+        <div class="card entry"><span class="t">放了很久的待办<small>点开才检查所有项目，列出超过 30 天没动的</small></span><span class="btn">去清理</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="frame" id="f-clean">
+  <div class="cap"><b>③ 清理旧待办</b>逐条选保留、推迟或删除。不选就一直在，绝不自动删</div>
+  <div class="desk">
+    <nav class="rail"><div class="ri on">今天<small>3 到期</small></div><div class="ri">全部项目</div><div class="ri">项目看板<small>1 运行中</small></div><div class="ri">桌面机械臂<small>7 条待办</small></div><div class="ri">个人网站<small>4 条待办</small></div><div class="ri">收集箱<small>5 条待分拣</small></div></nav>
+    <div>
+      <div class="top"><span class="btn">‹ 返回今天</span><b>放了很久的待办</b><span class="muted">5 条</span><span class="sp"></span><span class="btn">重新检查</span></div>
+      <div class="page">
+        <p class="muted" style="margin:0 0 10px">超过 30 天没动的待办，放得最久的在前。点「保留」后，30 天内不再出现。</p>
+        <div class="card">
+          <div class="sec">桌面机械臂 <span>3</span></div>
+          <div class="row"><i class="chk"></i><span class="t">比较两种减速器的价格<small>62 天没动 · 上次改动 10-16（git 记录）</small></span><span class="acts"><span class="btn">保留</span><span class="btn">推迟 ▾</span><span class="btn danger">删除</span></span></div>
+          <div class="row"><i class="chk"></i><span class="t">画夹爪草图<small>44 天没动 · 上次改动 11-03（git 记录）· 有 2 条子待办</small></span><span class="acts"><span class="btn">保留</span><span class="btn">推迟 ▾</span><span class="btn sure">连同 2 条子待办删除？</span></span></div>
+          <div class="row"><i class="chk"></i><span class="due over">已过期 11-12</span><span class="t">约打印店看样品<small>过期 35 天没处理</small></span><span class="acts"><span class="btn">保留</span><span class="btn">推迟 ▾</span><span class="btn danger">删除</span></span></div>
+          <div class="sec">个人网站 <span>1</span></div>
+          <div class="row"><i class="chk"></i><span class="t">换掉首页配图<small>至少 40 天没动 · 待办文件从 11-07 起没变过</small></span><span class="acts"><span class="btn">保留</span><span class="btn">推迟 ▾</span><span class="btn danger">删除</span></span></div>
+          <div class="sec">收集箱 <span>1</span></div>
+          <div class="row"><i class="chk"></i><span class="t">研究一下语音输入<small>至少 31 天没动 · 看板从 11-16 开始记录</small></span><span class="acts"><span class="btn">保留</span><span class="btn">推迟 ▾</span><span class="btn danger">删除</span></span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="frame" id="f-mobile">
+  <div class="cap"><b>④ 手机端</b>推迟和清理都能用，按钮做大；支持浅色和深色</div>
+  <div class="phones">
+    <div><h3>今天</h3><div class="ph"><div class="pt"><b>项目看板</b><span class="btn">刷新</span></div><div class="tabs"><span class="on">今天</span><span>项目</span></div><div class="pc">
+      <div class="sec">到期待办 <span>3</span></div>
+      <div class="mcard">
+        <div class="mr"><i class="chk"></i><span class="t">给底座换 M4 螺丝孔<small><i class="due over" style="font-style:normal">已过期 12-10</i>桌面机械臂</small></span><span class="mb">推迟</span></div>
+        <div class="mr"><i class="chk"></i><span class="t">巡检市场反馈<small><i class="due today" style="font-style:normal">今天</i><i class="rep" style="font-style:normal">🔁 每周</i>项目看板</small></span><span class="mb">推迟</span></div>
+        <div class="mr"><i class="chk"></i><span class="t">首页文案定稿<small><i class="due today" style="font-style:normal">今天</i>个人网站</small></span><span class="mb">推迟</span></div>
+      </div>
+      <div class="sec">运行中 <span>1</span></div>
+      <div class="mcard"><div class="mr"><span style="color:var(--run)">●</span><span class="t">整理 0.16 设计稿<small>项目看板</small></span><span class="muted">›</span></div></div>
+      <div class="mcard"><div class="mr"><span class="t">放了很久的待办<small>点开检查超过 30 天没动的</small></span><span class="muted">›</span></div></div>
+    </div></div></div>
+
+    <div><h3>点「推迟」后</h3><div class="ph dark"><div class="pt"><b>项目看板</b><span class="btn">刷新</span></div><div class="tabs"><span class="on">今天</span><span>项目</span></div><div class="pc">
+      <div class="sec">到期待办 <span>3</span></div>
+      <div class="mcard"><div class="mr"><i class="chk"></i><span class="t">给底座换 M4 螺丝孔<small>桌面机械臂</small></span></div><div class="mr"><i class="chk"></i><span class="t">巡检市场反馈<small>项目看板</small></span></div></div></div>
+      <div class="shade"><div class="sheet"><b>推迟到哪天</b><div class="muted">巡检市场反馈 · 原来 12-17</div><div class="opt">明天<span>12-18 周五</span></div><div class="opt">下周一<span>12-21</span></div><div class="opt">选日期…<span>📅</span></div><div class="muted" style="margin-top:10px;font-size:12px">只改这一期。勾掉后，下一期从新日期往后算。</div></div></div>
+    </div></div>
+
+    <div><h3>清理旧待办</h3><div class="ph"><div class="pt"><span style="font-size:19px">‹</span><b>放了很久的待办</b><span class="muted">5 条</span></div><div class="pc">
+      <div class="sec">桌面机械臂 <span>3</span></div>
+      <div class="mcard old"><div class="tt"><i class="chk"></i><span>比较两种减速器的价格<small>62 天没动 · 上次改动 10-16</small></span></div><div class="a3"><span class="mb">保留</span><span class="mb">推迟</span><span class="mb danger">删除</span></div></div>
+      <div class="mcard old"><div class="tt"><i class="chk"></i><span>画夹爪草图<small>44 天没动 · 有 2 条子待办</small></span></div><div class="a3"><span class="mb">保留</span><span class="mb">推迟</span><span class="mb sure">确认删？</span></div></div>
+      <div class="mcard old"><div class="tt"><i class="chk"></i><span>约打印店看样品<small>过期 35 天没处理</small></span></div><div class="a3"><span class="mb">保留</span><span class="mb">推迟</span><span class="mb danger">删除</span></div></div>
+    </div></div></div>
+
+    <div><h3>项目里的待办也能改日期</h3><div class="ph dark"><div class="pt"><span style="font-size:19px">‹</span><b>桌面机械臂</b><span class="btn">刷新</span></div><div class="tabs"><span class="on">待办</span><span>资料</span><span>任务</span></div><div class="pc">
+      <div class="sec">未分组 <span>4</span></div>
+      <div class="mcard">
+        <div class="mr"><i class="chk"></i><span class="t">给底座换 M4 螺丝孔<small><i class="due over" style="font-style:normal">已过期 12-10</i></small></span><span class="mb">推迟</span></div>
+        <div class="mr"><i class="chk"></i><span class="t">打印夹爪第二版<small><i class="due" style="font-style:normal">12-18</i></small></span><span class="mb">推迟</span></div>
+        <div class="mr"><i class="chk"></i><span class="t">买 608 轴承<small>没有日期</small></span><span class="mb">定日期</span></div>
+        <div class="mr"><i class="chk"></i><span class="t">画夹爪草图<small>没有日期</small></span><span class="mb">定日期</span></div>
+      </div>
+    </div></div></div>
+  </div>
+</section>
+</html>

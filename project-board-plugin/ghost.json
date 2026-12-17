@@ -4,9 +4,9 @@
   "id": "project-board",
   "name": "Project Board",
   "description": "Per-project tasks, to-dos, docs and Git, plus an overview. Sidebar shows tasks, teammates and chats by status (titles and status only). Once you confirm, it can share a local port via Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to it.",
-  "whenToUse": "When the user wants an overview of projects, today's due items and active tasks, to search or list to-dos and notes, to save or tick off a to-do (including via WeChat), to propose lasting knowledge, or to reserve a local port.",
-  "version": "0.15.1",
-  "releaseNotes": "Performance fix: the sidebar section no longer re-reads every project on each teammate heartbeat. It now re-reads only the project or teammates that changed, with a full refresh every 30 seconds as a fallback. No new permissions.",
+  "whenToUse": "When the user wants an overview of projects, today's due items and active tasks, to search or list to-dos and notes, to save, edit, postpone or tick off a to-do (including via WeChat), to propose lasting knowledge, or to reserve a local port.",
+  "version": "0.16.0",
+  "releaseNotes": "Ask the AI to edit a to-do: wording, due date, priority or repeat rule. Postpone to-dos from Today or on your phone. Review to-dos untouched for over 30 days and keep, postpone or delete each one; nothing is deleted automatically. Adds one AI tool, no new host permissions.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "recommendations": [
@@ -130,6 +130,35 @@
             "required": ["text"]
           },
           "done": { "type": "boolean", "description": "true to tick off (default), false to reopen." }
+        },
+        "required": ["project", "todo"]
+      }
+    },
+    {
+      "name": "update_todo",
+      "description": "Change one to-do in the project's .cindy/todos.md: its wording, due date, priority or repeat rule, or clear any of the last three. Fields you leave out stay as they are; other lines are untouched. Matches by line+text first, then unique exact text, then unique title without marks (open to-dos first). Fails with ITEM_NOT_FOUND and changes nothing if missing or ambiguous. To tick off use complete_todo. Does not run git. Returns {project, before, after, item}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": { "type": "string", "description": "Project id from list_projects." },
+          "todo": {
+            "type": "object",
+            "description": "The to-do to change, using {line, text} from list_todos/get_today/search_board, or {text} with exact text or unique title.",
+            "properties": {
+              "line": { "type": "integer" },
+              "text": { "type": "string" }
+            },
+            "required": ["text"]
+          },
+          "title": { "type": "string", "description": "New wording, 1-500 characters, without date, priority or repeat marks." },
+          "due": { "type": "string", "description": "New due date in YYYY-MM-DD format." },
+          "priority": { "type": "string", "enum": ["high", "medium", "low"], "description": "New priority." },
+          "repeat": { "type": "string", "description": "New Obsidian Tasks repeat rule, such as 'every day', 'every week', 'every week on Monday', 'every month' (optional trailing 'when done')." },
+          "clear": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["due", "priority", "repeat"] },
+            "description": "Fields to remove from the to-do. Use only when the user asks to remove them."
+          }
         },
         "required": ["project", "todo"]
       }

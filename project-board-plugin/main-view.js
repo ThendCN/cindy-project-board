@@ -1160,15 +1160,7 @@ async function updateTodo(todo, change, box) {
     if (!res.ok) toast(S.changed);
     else {
       if (res.nextRecurring) toast(fmt(S.repeat.spawned, { d: res.nextRecurring.due }));
-      if (res.item && res.item.text !== todo.text && !change.done && !change.remove) {
-        const hit = linkEntryFor(dir, todo);
-        if (hit) {
-          const moved = await call('renameTodoLink', { dir, from: hit.key, to: res.item.text }).catch(() => null);
-          if (moved?.todoLinks) todoLinksMap = moved.todoLinks;
-        }
-      } else if (change.done || change.remove) {
-        await syncTodoLinks();
-      }
+      await syncTodoLinks(); // 改名、清除都在后台跟着做完了，这里只重读
     }
   } catch (err) {
     if (box) box.checked = !box.checked;
@@ -2413,6 +2405,7 @@ async function loadReportState() {
 }
 
 async function loadToday() {
+  if (staleOpen) return; // 正在清理旧待办：定时刷新和任务事件不重画，也不重新查 git
   $('board').hidden = true;
   $('overview').hidden = true;
   $('path').hidden = true;
@@ -2507,7 +2500,8 @@ function renderToday() {
       title.type = 'button';
       title.title = S.openProject;
       title.addEventListener('click', () => jumpToTodo(t.project.id, t.text));
-      row.append(...[box2, badge, repeatBadge(t.repeat), priorityBadge(t.priority), title, h('small', 'today-project', t.project.label)].filter(Boolean));
+      row.append(...[box2, badge, repeatBadge(t.repeat), priorityBadge(t.priority), title, h('small', 'today-project', t.project.label),
+        postponeButton(t, () => loadToday())].filter(Boolean));
       card.append(row);
     }
   }
@@ -2558,8 +2552,177 @@ function renderToday() {
   }
 
   if (!card.children.length) card.append(h('p', 'empty', T.empty));
-  box.replaceChildren(...[reportBanner(), card, h('p', 'meta', T.hint)].filter(Boolean));
+  box.replaceChildren(...[reportBanner(), card, staleEntry(), h('p', 'meta', T.hint)].filter(Boolean));
   renderRail();
+}
+
+// ---------- 推迟：明天、下周一或指定日期，都从今天算 ----------
+/** 快捷选项。周日时下周一就是明天，只留「明天」；和原日期相同的不给。 */
+function postponeOptions(today, due) {
+  const base = new Date(`${today}T12:00:00`);
+  const tomorrow = localDate(addDays(base, 1));
+  const monday = localDate(addDays(base, ((8 - base.getDay()) % 7) || 7));
+  return [{ key: 'tomorrow', day: tomorrow }, ...(monday === tomorrow ? [] : [{ key: 'monday', day: monday }])].filter((x) => x.day !== due);
+}
+const weekday = (day) => new Intl.DateTimeFormat(lang, { weekday: 'short' }).format(new Date(`${day}T12:00:00`));
+// 跨年时带上年份，免得 12 月底看到「01-04」分不清。
+const dayLabel = (day) => (day.slice(0, 4) === localDate().slice(0, 4) ? day.slice(5) : day);
+
+function postponeButton(t, after) {
+  const b = todoButton(`${S.later.btn} ▾`, (e) => {
+    e?.stopPropagation(); // 否则同一次点击冒泡到页面，菜单刚开就被关掉
+    openPostpone(t, b, after);
+  });
+  return b;
+}
+
+function openPostpone(t, anchor, after) {
+  const menu = $('menu');
+  const today = localDate();
+  const save = async (due) => {
+    closeMenu();
+    try {
+      const res = await call('updateTodo', { dir: t.project.id, line: t.line, text: t.text, change: { due } });
+      toast(!res.ok ? S.changed : t.due ? fmt(S.later.moved, { a: dayLabel(t.due), b: dayLabel(due) }) : fmt(S.later.added, { b: dayLabel(due) }));
+      after(res.ok);
+    } catch (err) {
+      toast(fmt(S.failed, { m: err.message }));
+    }
+  };
+  const items = postponeOptions(today, t.due).map(({ key, day }) => {
+    const b = h('button', 'menu-day', S.later[key]);
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+    b.append(h('small', '', key === 'monday' ? dayLabel(day) : `${dayLabel(day)} ${weekday(day)}`));
+    b.addEventListener('click', () => save(day));
+    return b;
+  });
+  const form = h('form', 'menu-date');
+  const input = document.createElement('input');
+  input.type = 'date';
+  input.min = today;
+  input.required = true;
+  input.setAttribute('aria-label', S.later.pick);
+  // 手动输入年份时每敲一位都会触发 change，所以要点「确定」才保存。
+  form.append(h('span', '', S.later.pick), input, h('button', 'primary', S.later.ok));
+  form.addEventListener('submit', (e) => { e.preventDefault(); if (input.value >= today) save(input.value); });
+  items.push(form);
+  if (t.repeat) items.push(h('hr', ''), h('p', 'menu-note', S.later.repeatHint));
+  menu.replaceChildren(...items);
+  menu.hidden = false;
+  const at = anchor.getBoundingClientRect();
+  const { width, height } = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(at.right - width, innerWidth - width - 4))}px`;
+  menu.style.top = `${at.bottom + 4 + height <= innerHeight ? at.bottom + 4 : Math.max(4, at.top - height - 4)}px`;
+  menu.querySelector('button')?.focus();
+}
+
+// ---------- 清理旧待办：只在点开和点「重新检查」时查一次，逐条处理，绝不自动删 ----------
+const STALE_DAYS = 30; // 和 main.js 的 STALE_DAYS 一致
+let staleOpen = false;
+let staleItems = []; // 上次检查的结果；处理掉一条就从这里去掉
+let staleSeq = 0;
+
+function staleEntry() {
+  const card = h('section', 'card stale-entry');
+  const text = h('div', 'stale-text', S.stale.title);
+  text.append(h('small', '', fmt(S.stale.entry, { d: STALE_DAYS })));
+  card.append(text, todoButton(S.stale.open, () => openStale()));
+  return card;
+}
+
+async function openStale() {
+  staleOpen = true;
+  const seq = ++staleSeq;
+  renderStale(h('p', 'empty', S.stale.loading));
+  try {
+    const { items } = await call('staleTodos');
+    if (!staleOpen || seq !== staleSeq) return;
+    staleItems = items;
+    renderStale();
+  } catch (err) {
+    if (staleOpen && seq === staleSeq) renderStale(h('p', 'empty', fmt(S.failed, { m: err.message })));
+  }
+}
+
+function closeStale() {
+  staleOpen = false;
+  staleSeq += 1;
+  loadToday();
+}
+
+function renderStale(message) {
+  const T = S.stale;
+  const head = h('div', 'stale-head');
+  head.append(todoButton(`‹ ${T.back}`, closeStale), h('b', '', T.title), h('span', 'count', message ? '' : String(staleItems.length)), todoButton(T.recheck, () => openStale()));
+  const card = h('section', 'card today-card');
+  if (message) card.append(message);
+  else if (!staleItems.length) card.append(h('p', 'empty', fmt(T.empty, { d: STALE_DAYS })));
+  let group = null;
+  for (const t of message ? [] : staleItems) {
+    if (group !== t.project.id) {
+      group = t.project.id;
+      const title = h('div', 'today-head', t.project.label);
+      title.append(h('span', 'count', String(staleItems.filter((x) => x.project.id === group).length)));
+      card.append(title);
+    }
+    card.append(staleRow(t));
+  }
+  $('today').replaceChildren(head, h('p', 'meta stale-hint', fmt(T.hint, { d: STALE_DAYS })), card);
+}
+
+function staleRow(t) {
+  const T = S.stale;
+  const row = h('div', 'today-row stale-row');
+  // 处理完就从列表里去掉；别处刚改过、对不上时重新检查一遍。
+  const finish = (ok) => {
+    if (!ok) return openStale();
+    staleItems = staleItems.filter((x) => x !== t);
+    if (staleOpen) renderStale();
+  };
+  const run = async (change, done) => {
+    row.querySelectorAll('button, input').forEach((el) => { el.disabled = true; });
+    try {
+      const res = await call('updateTodo', { dir: t.project.id, line: t.line, text: t.text, change });
+      const message = !res.ok ? S.changed : res.nextRecurring ? fmt(S.repeat.spawned, { d: res.nextRecurring.due }) : done;
+      if (message) toast(message);
+      finish(res.ok);
+    } catch (err) {
+      toast(fmt(S.failed, { m: err.message }));
+      if (staleOpen) renderStale();
+    }
+  };
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.title = S.tick.ok;
+  box.addEventListener('change', () => run({ done: true }, ''));
+  const title = h('button', 'today-title', '');
+  title.type = 'button';
+  title.title = S.openProject;
+  title.append(h('span', '', todoTitle(t)), h('small', 'today-sub', [fmt(T[t.from], { n: t.days, d: dayLabel(t.since) }), t.children ? fmt(T.subs, { n: t.children }) : ''].filter(Boolean).join(' · ')));
+  title.addEventListener('click', () => jumpToTodo(t.project.id, t.text));
+  const keep = todoButton(T.keep, async () => {
+    keep.disabled = true;
+    try {
+      await call('keepTodo', { dir: t.project.id, title: t.title });
+      toast(fmt(T.kept, { d: STALE_DAYS }));
+      finish(true);
+    } catch (err) {
+      keep.disabled = false;
+      toast(fmt(S.failed, { m: err.message }));
+    }
+  });
+  let armed = null;
+  const remove = todoButton(S.remove, () => {
+    if (armed) { clearTimeout(armed); return run({ remove: true }, T.removed); }
+    remove.textContent = t.children ? fmt(T.sureSub, { n: t.children }) : T.sure;
+    remove.classList.add('confirm');
+    armed = setTimeout(() => { armed = null; remove.textContent = S.remove; remove.classList.remove('confirm'); }, 5000);
+  }, 'danger');
+  const acts = h('div', 'stale-acts');
+  acts.append(keep, postponeButton(t, finish), remove);
+  row.append(...[box, dueBadge(t.due, false), repeatBadge(t.repeat), priorityBadge(t.priority), title, acts].filter(Boolean));
+  return row;
 }
 
 // ---------- 日报 / 周报弹窗底部：定时生成（默认关） ----------
@@ -2639,6 +2802,7 @@ function switchTo(id) {
   introOpen = false;
   selected = null;
   shareDraft = null;
+  staleOpen = false;
   if (id === ALL) view = 'all';
   else if (id === TODAY) view = 'today';
   else {
@@ -2716,7 +2880,7 @@ async function init() {
   $('export').addEventListener('click', () => { if (current && snap) openExport(); });
   $('todo-select').addEventListener('click', toggleSelecting);
   $('todo-select-task').addEventListener('click', askForSelected);
-  $('refresh').addEventListener('click', () => load());
+  $('refresh').addEventListener('click', () => (staleOpen ? openStale() : load()));
   $('report').textContent = S.report.button;
   $('report').addEventListener('click', openReport);
   $('portfolio').textContent = S.portfolio.button;
@@ -2739,7 +2903,7 @@ async function init() {
 
   document.addEventListener('click', (e) => { if (!$('menu').hidden && !$('menu').contains(e.target)) closeMenu(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
-  window.addEventListener('blur', closeMenu);
+  window.addEventListener('blur', () => { if (document.activeElement?.type !== 'date' || !$('menu').contains(document.activeElement)) closeMenu(); }); // 打开系统的日期选择时页面会失去焦点，这时不关
   try {
     projects = await call('projects');
     layout = await call('layout').catch(() => layout);

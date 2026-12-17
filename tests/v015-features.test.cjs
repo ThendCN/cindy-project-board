@@ -149,8 +149,8 @@ return { refreshDue, buildRecommendations, syncRecommendations, locate, panelSna
   return { api, store, recCalls, uiTitles, callTool, message: (m) => hostMessage(m) };
 }
 
-test('0.15.1 清单、图标、whenToUse、零新增敏感权限与顶层 recommendations 契约校验', () => {
-  assert.equal(manifest.version, '0.15.1');
+test('0.16.0 清单、图标、whenToUse、零新增敏感权限与顶层 recommendations 契约校验', () => {
+  assert.equal(manifest.version, '0.16.0');
   assert.equal(manifest.minCindyVersion, '0.1.161');
   assert.ok(typeof manifest.releaseNotes === 'string' && manifest.releaseNotes.trim().length > 0);
   assert.ok(!/[\u4e00-\u9fff]/.test(manifest.releaseNotes), 'releaseNotes 保持单语言英文');
@@ -169,7 +169,7 @@ test('0.15.1 清单、图标、whenToUse、零新增敏感权限与顶层 recomm
   assert.equal(manifest.confirm, undefined);
   assert.equal(manifest.network, undefined);
   assert.equal(manifest.fs, undefined);
-  assert.equal(manifest.tools.length, 19);
+  assert.equal(manifest.tools.length, 20);
   for (const t of manifest.tools) {
     if (t.name !== 'board_complete') assert.equal(t.approval, undefined, `${t.name} must not set auto approval`);
   }
