@@ -327,16 +327,24 @@ async function linkTodoTask({ dir, todos, taskId }) {
   return { todoLinks: next };
 }
 
-async function renameTodoLink({ dir, from, to }) {
-  await requireProject(dir);
-  if (typeof from !== 'string' || typeof to !== 'string' || !from || !to || from === to) return { todoLinks: await readTodoLinks() };
-  const next = await changeTodoLinks((links) => {
+/** 待办的文字或标记改了：关联记录跟着改名，派出去的任务不会和它断开。 */
+async function renameTodoLink(dir, from, to) {
+  if (!from || !to || from === to) return;
+  await changeTodoLinks((links) => {
     const bucket = links[dir];
-    if (!bucket || !bucket[from]) return false;
-    bucket[to] = bucket[from];
-    delete bucket[from];
-  });
-  return { todoLinks: next };
+    const hit = findTodoLinkEntry(bucket, { text: from, title: stripTodoMarks(from) });
+    if (!hit || hit.key === to) return false;
+    bucket[to] = hit.entry;
+    delete bucket[hit.key];
+  }).catch(() => {});
+}
+
+/** 改完一条待办后整理关联：勾掉、删除的清掉，改了文字或标记的改名。 */
+async function syncTodoLink(dir, change, result, text) {
+  if (result?.ok === false) return;
+  const from = result.before?.text || text;
+  if (change?.done === true || change?.remove === true) await clearTodoLink(dir, from);
+  else if (result.item) await renameTodoLink(dir, from, result.item.text);
 }
 
 async function dismissTodoTick({ dir, text, at }) {
@@ -529,18 +537,18 @@ const OPS = {
   setArchived,
   todoLinks: () => readTodoLinks(),
   linkTodoTask,
-  renameTodoLink,
   dismissTodoTick,
   migrateTodoLinks,
   health,
   inboxSuggest,
   moveItem: (args) => moveItem(args).then(todosTouched),
+  staleTodos,
+  keepTodo,
   snapshot: ({ dir }) => node('project/snapshot', { dir }),
   summary: ({ dir }) => node('project/summary', { dir }),
   search,
   updateTodo: (args) => node('project/update-todo', args).then(async (r) => {
-    if (r?.ok !== false && args?.change?.done === true) await clearTodoLink(args.dir, args.text);
-    if (r?.ok !== false && args?.change?.remove === true) await clearTodoLink(args.dir, args.text);
+    await syncTodoLink(args.dir, args.change, r, args.text);
     return todosTouched(r);
   }),
   addTodo: (args) => node('project/add-todo', args).then(todosTouched),
@@ -1276,9 +1284,13 @@ const TOOL_ERRORS = {
   ITEM_NOT_FOUND: 'The item was not found, or more than one item matches. Nothing was changed. Check the to-do list or notes before retrying.',
   INVALID_ITEM: 'Pass the item object returned by add_todo or add_note, or {kind:"todo", text}.',
   INVALID_TODO: 'Pass todo as {text} (and optional line) from list_todos, get_today or search_board.',
+  NO_CHANGE: 'Pass at least one of title, due, priority, repeat or clear. The same field cannot be both set and cleared. Nothing was changed.',
+  MARKS_IN_TITLE: 'title is the wording only. Pass the date, priority and repeat rule as due, priority and repeat instead. Nothing was changed.',
   INVALID_ARGS: 'Check the parameter format and retry.',
   PORT_TAKEN: 'That port is already reserved by another project. Nothing was changed. Omit port to get a free one.',
 };
+
+const CLEARABLE = ['due', 'priority', 'repeat'];
 
 // 写入前重读项目列表：项目刚从 Cindy 移除时不能再写。
 async function write(method, project, params) {
@@ -1409,6 +1421,21 @@ const TOOLS = {
     if (done) await clearTodoLink(project, res.item?.text || todo.text);
     const item = res.item ? { line: res.item.line, text: res.item.text, title: res.item.title, done: res.item.done, doneDate: res.item.doneDate, repeat: res.item.repeat } : null;
     return { project, item, ...(res.nextRecurring ? { nextRecurring: res.nextRecurring } : {}) };
+  },
+  async update_todo({ project, todo, title, due, priority, repeat, clear = [] }) {
+    if (!todo || typeof todo !== 'object' || typeof todo.text !== 'string' || !todo.text.trim()) throw codeError('INVALID_TODO');
+    if (todo.line !== undefined && !Number.isInteger(todo.line)) throw codeError('INVALID_TODO');
+    if (!Array.isArray(clear) || clear.some((k) => !CLEARABLE.includes(k))) throw codeError('INVALID_ARGS', 'clear may only contain due, priority and repeat');
+    const change = Object.fromEntries(Object.entries({ title, due, priority, repeat }).filter(([, v]) => v !== undefined));
+    if (clear.some((k) => k in change) || !(Object.keys(change).length + clear.length)) throw codeError('NO_CHANGE');
+    // 空值不当成「去掉」：要去掉必须写在 clear 里，免得 AI 顺手填空把日期抹了。
+    if (Object.values(change).some((v) => typeof v !== 'string' || !v.trim())) throw codeError('INVALID_ARGS', 'title, due, priority and repeat must be non-empty strings; use clear to remove one');
+    if (title !== undefined && stripTodoMarks(title) !== title.replace(/\s+/g, ' ').trim()) throw codeError('MARKS_IN_TITLE');
+    for (const key of clear) change[key] = null;
+    const res = await write('project/update-todo', project, { line: todo.line, text: todo.text, change, matchTitle: true, preferOpen: true });
+    await syncTodoLink(project, change, res, todo.text);
+    const brief = ({ title: t, due: d, priority: p, repeat: r }) => ({ title: t, due: d, priority: p, repeat: r });
+    return { project, before: brief(res.before), after: brief(res.item), item: { kind: 'todo', line: res.item.line, text: res.item.text } };
   },
   async add_todo({ project, text, due, priority, repeat }) {
     const params = { text };
@@ -1755,6 +1782,7 @@ async function refreshDue() {
     rows.push({ project: { id: p.id, label: p.label }, todos });
   }
   const next = dueSummary(rows, localDay());
+  await recordTodoAge(rows, new Set(all.map((p) => p.id)), next.today).catch(() => {});
   const tickableCount = await countTickableForRecs(rows);
   await syncRecommendations({
     overdue: next.counts.overdue,
@@ -1790,6 +1818,149 @@ function scheduleMidnight() {
   const now = new Date();
   const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5);
   background(setTimeout(() => { scheduleDue(0); scheduleMidnight(); }, next - now));
+}
+
+// ---------- 清理旧待办：超过 30 天没动的，逐条由用户选保留、推迟或删除，从不自动处理 ----------
+// 待办没有创建日期。依据有三种，取能确定的最早日期：git 里这一行上次改动、文件修改时间、看板自己的记录。
+// 查 git 只在用户点开清理时做，不进任何定时刷新。
+// 自己的记录存 /kv 的 todoAge 键，只有待办文字的短哈希和日期（从 1970-01-01 数的天数），不存正文：
+// { day, seen: { [dir]: { [hash]: 天 } }, kept: { [dir]: { [hash]: 天 } } }。seen 是第一次见到这条文字，kept 是点了「保留」。
+const STALE_DAYS = 30;
+const AGE_MAX = 1000; // seen 最多记这么多条，约 18 KB
+const KV_SAFE_BYTES = 60 * 1024; // 宿主 /kv 整体上限 64 KiB，留出余量，不挤掉关联等其他记录
+let ageDay = ''; // 今天已经记过一遍了
+
+const dayNumber = (day) => { const [y, m, d] = day.split('-').map(Number); return Math.round(Date.UTC(y, m - 1, d) / 86400000); };
+const dayOfNumber = (n) => new Date(n * 86400000).toISOString().slice(0, 10);
+function textHash(text) {
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(text)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, '0');
+}
+
+function normalAge(raw) {
+  const table = (value) => {
+    const out = {};
+    for (const [dir, entries] of Object.entries(value && typeof value === 'object' ? value : {})) {
+      const kept = Object.entries(entries && typeof entries === 'object' ? entries : {}).filter(([h, n]) => /^[0-9a-f]{8}$/.test(h) && Number.isInteger(n));
+      if (kept.length) out[dir] = Object.fromEntries(kept);
+    }
+    return out;
+  };
+  return { day: typeof raw?.day === 'string' ? raw.day : '', seen: table(raw?.seen), kept: table(raw?.kept) };
+}
+
+/** 超出条数时留最早的：它们最快会用到。 */
+function trimSeen(seen, max) {
+  const flat = Object.entries(seen).flatMap(([dir, entries]) => Object.entries(entries).map(([h, n]) => [dir, h, n]));
+  if (flat.length <= max) return seen;
+  const out = {};
+  for (const [dir, h, n] of flat.sort((a, b) => a[2] - b[2]).slice(0, max)) (out[dir] ||= {})[h] = n;
+  return out;
+}
+
+function changeAge(change) {
+  const run = layoutQueue.then(async () => {
+    // 这里每天会自动写一次，读失败就放弃，不能拿空内容把其他设置盖掉。
+    const current = await fetch('/kv');
+    if (!current.ok) throw codeError('READ_FAILED', `HTTP ${current.status}`);
+    const kv = await current.json();
+    const age = normalAge(kv.todoAge);
+    if (change(age) === false) return age;
+    let body;
+    for (const max of [AGE_MAX, 500, 250, 0]) {
+      age.seen = trimSeen(age.seen, max);
+      body = JSON.stringify({ ...kv, todoAge: age });
+      if (new TextEncoder().encode(body).length <= KV_SAFE_BYTES) break;
+    }
+    const res = await fetch('/kv', { method: 'PUT', body });
+    if (!res.ok) throw codeError('SAVE_FAILED', `HTTP ${res.status}`);
+    return age;
+  });
+  layoutQueue = run.catch(() => {});
+  return run;
+}
+
+/**
+ * 记下每条未完成待办是哪天第一次见到的。每天只做一次，用到期扫描刚读到的 rows，不多读文件。
+ * 没读到的项目（读取失败、已归档）保留原记录；已从 Cindy 移除的项目清掉。
+ */
+async function recordTodoAge(rows, dirs, today) {
+  if (ageDay === today || !rows.length) return; // 一个项目都没读到时不动记录
+  const now = dayNumber(today);
+  await changeAge((age) => {
+    if (age.day === today) return false;
+    age.day = today;
+    for (const dir of Object.keys(age.seen)) if (!dirs.has(dir)) delete age.seen[dir];
+    for (const { project, todos } of rows) {
+      const old = age.seen[project.id] || {};
+      const next = {};
+      for (const t of todos) { const h = textHash(t.text); next[h] = Math.min(old[h] ?? now, now); }
+      if (todos.length) age.seen[project.id] = next;
+      else delete age.seen[project.id];
+    }
+    for (const [dir, entries] of Object.entries(age.kept)) {
+      for (const [h, n] of Object.entries(entries)) if (now - n > STALE_DAYS) delete entries[h];
+      if (!dirs.has(dir) || !Object.keys(entries).length) delete age.kept[dir];
+    }
+  });
+  ageDay = today;
+}
+
+/**
+ * 一条待办多久没动。没有截止日期的看上次改动（子待办任何一条动过都算动过）；过期的从到期那天算；今天及以后到期的不算旧。
+ * 返回 { days, since, from }；不该列出来时返回 null。刚点过「保留」或刚交给任务的，30 天内不列。
+ */
+function staleAge(todo, { seen = {}, kept = {}, linkedAt = 0, today }) {
+  const now = dayNumber(today);
+  let base = null;
+  if (todo.due) {
+    if (todo.due >= today) return null;
+    base = { day: dayNumber(todo.due), from: 'due' };
+  } else {
+    for (const part of todo.parts) {
+      let one = { day: dayNumber(localDay(new Date(part.at))), from: part.from };
+      const mine = seen[textHash(part.text)];
+      if (mine !== undefined && mine < one.day) one = { day: mine, from: 'seen' };
+      if (part.done) {
+        // 勾掉的子项有 ✅ 日期就按它算；只有文件时间时说明不了什么，不让它把整条算成刚动过。
+        if (part.doneDate && dayNumber(part.doneDate) < one.day) one = { day: dayNumber(part.doneDate), from: 'done' };
+        else if (one.from === 'file') continue;
+      }
+      if (!base || one.day > base.day) base = one;
+    }
+  }
+  const hold = Math.max(kept[textHash(todo.title)] ?? 0, linkedAt ? dayNumber(localDay(new Date(linkedAt))) : 0);
+  if (now - base.day <= STALE_DAYS || now - hold <= STALE_DAYS) return null;
+  return { days: now - base.day, since: dayOfNumber(base.day), from: base.from };
+}
+
+async function staleTodos() {
+  const [all, layout, kv] = await Promise.all([listProjects(), readLayout().catch(() => ({ archived: {} })), readKv().catch(() => ({}))]);
+  const age = normalAge(kv.todoAge);
+  const links = normalTodoLinks(kv.todoLinks);
+  const today = localDay();
+  const groups = [];
+  // 逐个项目查：单插件的在途 Node 请求有上限。读不到的项目跳过。
+  for (const p of all.filter((x) => !layout.archived[x.id])) {
+    const res = await node('project/stale-todos', { dir: p.id }).catch(() => null);
+    const items = [];
+    for (const { parts, ...t } of res?.todos || []) {
+      const linkedAt = findTodoLinkEntry(links[p.id], t)?.entry.createdAt || 0;
+      const old = staleAge({ ...t, parts }, { seen: age.seen[p.id], kept: age.kept[p.id], linkedAt, today });
+      if (old) items.push({ project: { id: p.id, label: p.label }, ...t, ...old });
+    }
+    if (items.length) groups.push(items.sort((a, b) => b.days - a.days));
+  }
+  return { today, items: groups.sort((a, b) => b[0].days - a[0].days).flat() };
+}
+
+/** 「保留」：待办文件不动，只在本机记下日期。按去掉标记的标题记，之后只改重要程度也还算保留过。 */
+async function keepTodo({ dir, title }) {
+  await requireProject(dir);
+  if (typeof title !== 'string' || !title.trim()) throw codeError('INVALID_ITEMS');
+  await changeAge((age) => { (age.kept[dir] ||= {})[textHash(title)] = dayNumber(localDay()); });
+  return { kept: true };
 }
 
 // ---------- 「今天」页：所有未归档项目的未完成待办（判断到期和可以勾掉）和没归档的任务 ----------
@@ -2123,6 +2294,21 @@ async function mobileReadNote({ dir, id }) {
   return note;
 }
 
+// 旧待办按字节分页。offset 为 0 时重新检查；往后翻用同一次检查的结果，不再查 git，也不会因为中途处理过几条而错位。
+let staleScan = null;
+async function mobileStale({ offset = 0 }) {
+  if (!offset || !staleScan) staleScan = (await staleTodos()).items;
+  const items = [];
+  let bytes = 0;
+  let at = Number.isInteger(offset) && offset > 0 ? offset : 0;
+  for (; at < staleScan.length; at++) {
+    bytes += utf8Bytes(staleScan[at]);
+    if (items.length && bytes > MOBILE_DOC_SLICE) break;
+    items.push(staleScan[at]);
+  }
+  return { items, total: staleScan.length, next: at < staleScan.length ? at : null };
+}
+
 const MOBILE_OPS = {
   mToday: mobileToday,
   mProjects: mobileProjects,
@@ -2133,10 +2319,29 @@ const MOBILE_OPS = {
     await requireProject(dir);
     const r = await node('project/update-todo', { dir, line, text, change: { done: done === true } });
     if (r.ok === false) throw codeError('CHANGED');
-    if (done === true) await clearTodoLink(dir, text);
+    await syncTodoLink(dir, { done: done === true }, r, text);
     boardChanged();
     return { done: done === true, ...(r.nextRecurring ? { nextRecurring: r.nextRecurring } : {}) };
   },
+  mSetDue: async ({ dir, line, text, due }) => {
+    await requireProject(dir);
+    if (typeof due !== 'string') throw codeError('INVALID_ARGS');
+    const r = await node('project/update-todo', { dir, line, text, change: { due } });
+    if (r.ok === false) throw codeError('CHANGED');
+    await syncTodoLink(dir, { due }, r, text);
+    boardChanged();
+    return { from: r.before.due, due };
+  },
+  mRemoveTodo: async ({ dir, line, text }) => {
+    await requireProject(dir);
+    const r = await node('project/update-todo', { dir, line, text, change: { remove: true } });
+    if (r.ok === false) throw codeError('CHANGED');
+    await syncTodoLink(dir, { remove: true }, r, text);
+    boardChanged();
+    return { removed: true };
+  },
+  mStale: mobileStale,
+  mKeepTodo: keepTodo,
   mAddTodo: async ({ dir, text, due, priority, repeat }) => {
     await requireProject(dir);
     const params = { dir, text };

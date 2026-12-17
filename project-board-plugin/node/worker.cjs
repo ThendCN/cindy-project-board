@@ -573,6 +573,56 @@ async function doneDatesFromHistory(dir) {
 }
 
 /**
+ * todos.md 每一行上次改动的时间（行号 → 毫秒），来自 git blame 的作者时间。
+ * --no-textconv：不执行仓库里配置的文本转换命令。还没提交的行、和刚读到的内容对不上的行不给；不是 git 仓库、文件没提交过时返回空表。
+ */
+async function lineTimes(dir, lines) {
+  const out = new Map();
+  const blame = await git(dir, ['blame', '--no-textconv', '--line-porcelain', '--', DOCS.todos], 16 * 1024 * 1024);
+  let hash = '';
+  let index = -1;
+  let at = 0;
+  for (const row of (blame ?? '').split('\n')) {
+    if (row[0] === '\t') {
+      if (at > 0 && !/^0+$/.test(hash) && row.slice(1).trimEnd() === (lines[index] ?? '').trimEnd()) out.set(index, at);
+      continue;
+    }
+    const head = /^([0-9a-f]{40,64}) \d+ (\d+)/.exec(row);
+    if (head) { hash = head[1]; index = Number(head[2]) - 1; at = 0; }
+    else if (row.startsWith('author-time ')) at = Number(row.slice(12)) * 1000;
+  }
+  return out;
+}
+
+/**
+ * 清理旧待办用的原始依据，只读：每条未完成的顶层待办，连同它的子待办各自上次改动的时间。
+ * 一行的内容最晚在文件修改时间之前就定了，所以取 git 时间和文件修改时间里较早的那个，不会把刚改的算成旧的。
+ * 只在用户点开清理时调用（要跑 git），不能放进定时刷新。
+ */
+async function staleTodos({ dir }) {
+  const doc = await readDoc(dir, DOCS.todos);
+  const all = doc ? parseTodos(doc.content) : [];
+  const tops = all.filter((t) => t.parent === null);
+  if (doc?.truncated) tops.pop(); // 文件超过读取上限时，最后一条可能没读全，子待办数不准，不列
+  if (!tops.some((t) => !t.done)) return { todos: [] };
+  const lines = doc.content.split(/\r?\n/);
+  const times = await lineTimes(dir, lines);
+  const evidence = (t) => {
+    const at = times.get(t.line);
+    const own = { text: t.text, done: t.done, doneDate: t.doneDate };
+    return at !== undefined && at <= doc.mtimeMs ? { ...own, at, from: 'git' } : { ...own, at: doc.mtimeMs, from: 'file' };
+  };
+  return {
+    todos: tops.filter((t) => !t.done).map((t) => {
+      const end = subtreeEnd(lines, t.line);
+      const subs = all.filter((x) => x.line > t.line && x.line < end);
+      const { line, text, title, due, priority, repeat } = t;
+      return { line, text, title, due, priority, repeat, children: subs.length, parts: [t, ...subs].map(evidence) };
+    }),
+  };
+}
+
+/**
  * 一段时间内这个项目的活动：自己在所有本地分支上的提交（作者邮箱等于仓库的 user.email，没配置时不分作者），
  * 和这段时间勾掉的待办（✅ 日期；没写日期的从 git 历史补，历史里也没有的——还没提交——算今天）。
  * since / until 是毫秒时间戳，until 不含。
@@ -1096,18 +1146,21 @@ function checkedChange(change) {
  * 或 {remove:true} 删除（连同它的子待办）。在看板里勾掉时行尾写上 ✅ 完成日期，取消勾选时去掉。
  * 若原待办未完成且带有可识别的 🔁 重复规则，勾掉时自动在原行紧上方生成下一期未完成待办（子待办一并重置为未完成）。
  * AI 可能同时改写这个文件，所以重新读取并核对；找不到或不唯一就报 CHANGED。
+ * before 是改之前这条待办的文字，AI 用它说清从什么改成什么，关联记录用它跟着改名。
  */
-async function updateTodo({ dir, line, text, change, matchTitle = false, today }) {
+async function updateTodo({ dir, line, text, change, matchTitle = false, preferOpen = false, today }) {
   const file = await projectPath(dir, DOCS.todos);
   // 保留每行原有的换行符，避免改一行就让整份文件在 git 里出现 diff。
   const raw = await fs.readFile(file, 'utf8');
   const eol = /\r\n/.test(raw) ? '\r\n' : '\n';
   const parts = raw.split(/(\r?\n)/);
   const lines = parts.filter((_, i) => i % 2 === 0);
-  const target = findTodo(lines, line, text, { matchTitle: matchTitle === true, preferOpen: change?.done === true });
+  const target = findTodo(lines, line, text, { matchTitle: matchTitle === true, preferOpen: preferOpen === true || change?.done === true });
   if (target < 0) return { ok: false, code: 'CHANGED' };
   let nextRecurring = null;
   let completedLine = target;
+  const oldText = TODO_LINE.exec(lines[target])[4];
+  const before = { text: oldText, ...todoMarks(oldText) };
   if (change?.remove === true) {
     removeLines(parts, target, subtreeEnd(lines, target));
   } else {
@@ -1163,7 +1216,7 @@ async function updateTodo({ dir, line, text, change, matchTitle = false, today }
   await writeAtomic(file, content);
   const todos = parseTodos(content);
   const item = change?.remove === true ? null : todos.find((t) => t.line === completedLine) ?? null;
-  return { ok: true, todos, ...(item ? { item } : {}), ...(nextRecurring ? { nextRecurring } : {}) };
+  return { ok: true, todos, before, ...(item ? { item } : {}), ...(nextRecurring ? { nextRecurring } : {}) };
 }
 
 /**
@@ -1620,6 +1673,7 @@ async function branch({ dir, workdir }) {
 const METHODS = {
   'project/references': references,
   'project/todos': listTodos,
+  'project/stale-todos': staleTodos,
   'project/read-note': readNote,
   'project/mobile-snapshot': mobileSnapshot,
   'project/panel': panel,
