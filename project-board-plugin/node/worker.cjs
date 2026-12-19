@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 const { execFile, spawn } = require('node:child_process');
@@ -623,6 +624,24 @@ async function staleTodos({ dir }) {
 }
 
 /**
+ * 「今天」页挑待办用，只读：没完成、没定日期的顶层待办，和这个项目最近一次动静（待办或资料文件修改、当前分支最近一次提交）。
+ * 只在打开「今天」页和点「换一批」时调用，不进定时刷新。
+ */
+async function pickable({ dir }) {
+  const doc = await readDoc(dir, DOCS.todos);
+  const all = doc ? parseTodos(doc.content) : [];
+  const tops = all.filter((t) => t.parent === null);
+  if (doc?.truncated) tops.pop(); // 同 staleTodos：最后一条可能没读全
+  const todos = tops.filter((t) => !t.done && !t.due);
+  if (!todos.length) return { todos: [], at: 0 };
+  const [notesAt, commit] = await Promise.all([mtimeOf(dir, DOCS.notes), git(dir, ['log', '-1', '--format=%ct'])]);
+  return {
+    todos: todos.map(({ line, text, title, group, priority, repeat }) => ({ line, text, title, group, priority, repeat })),
+    at: Math.max(doc.mtimeMs, notesAt ?? 0, commit ? Number(commit) * 1000 : 0),
+  };
+}
+
+/**
  * 一段时间内这个项目的活动：自己在所有本地分支上的提交（作者邮箱等于仓库的 user.email，没配置时不分作者），
  * 和这段时间勾掉的待办（✅ 日期；没写日期的从 git 历史补，历史里也没有的——还没提交——算今天）。
  * since / until 是毫秒时间戳，until 不含。
@@ -1143,80 +1162,351 @@ function checkedChange(change) {
 
 /**
  * 修改一条待办：change 为 {done} 勾选、{text} 改整行文字、{title} 只改文字保留标记、{due}/{priority}/{repeat} 改标记，
- * 或 {remove:true} 删除（连同它的子待办）。在看板里勾掉时行尾写上 ✅ 完成日期，取消勾选时去掉。
+ * 或 {remove:true} 删除（连同它的子待办，先留底，返回 deletedId）。在看板里勾掉时行尾写上 ✅ 完成日期，取消勾选时去掉。
  * 若原待办未完成且带有可识别的 🔁 重复规则，勾掉时自动在原行紧上方生成下一期未完成待办（子待办一并重置为未完成）。
  * AI 可能同时改写这个文件，所以重新读取并核对；找不到或不唯一就报 CHANGED。
  * before 是改之前这条待办的文字，AI 用它说清从什么改成什么，关联记录用它跟着改名。
  */
 async function updateTodo({ dir, line, text, change, matchTitle = false, preferOpen = false, today }) {
+  const locate = (lines) => findTodo(lines, line, text, { matchTitle: matchTitle === true, preferOpen: preferOpen === true || change?.done === true });
+  if (change?.remove === true) {
+    const res = await deleteTodos(dir, (lines) => [locate(lines)].filter((at) => at >= 0));
+    if (!res.deleted.length) return { ok: false, code: 'CHANGED' };
+    const [{ id, text: oldText }] = res.deleted;
+    return { ok: true, todos: parseTodos(res.content), before: { text: oldText, ...todoMarks(oldText) }, deletedId: id };
+  }
   const file = await projectPath(dir, DOCS.todos);
   // 保留每行原有的换行符，避免改一行就让整份文件在 git 里出现 diff。
   const raw = await fs.readFile(file, 'utf8');
-  const eol = /\r\n/.test(raw) ? '\r\n' : '\n';
   const parts = raw.split(/(\r?\n)/);
-  const lines = parts.filter((_, i) => i % 2 === 0);
-  const target = findTodo(lines, line, text, { matchTitle: matchTitle === true, preferOpen: preferOpen === true || change?.done === true });
+  const target = locate(linesOf(parts));
   if (target < 0) return { ok: false, code: 'CHANGED' };
-  let nextRecurring = null;
-  let completedLine = target;
-  const oldText = TODO_LINE.exec(lines[target])[4];
-  const before = { text: oldText, ...todoMarks(oldText) };
-  if (change?.remove === true) {
-    removeLines(parts, target, subtreeEnd(lines, target));
-  } else {
-    const marks = checkedChange(change);
-    const oldMatch = TODO_LINE.exec(lines[target]);
-    const wasOpen = oldMatch[2] === ' ';
-    const oldRest = oldMatch[4];
-    const oldMarks = todoMarks(oldRest);
-    const todayStr = today && parseYmd(today) ? today : localDate();
-
-    parts[target * 2] = lines[target].replace(TODO_LINE, (_, a, mark, b, rest) => {
-      let next = change?.text === undefined ? rest : todoText(change.text);
-      if (change?.title !== undefined) {
-        const old = todoMarks(rest);
-        next = withMarks(todoText(change.title), { due: old.due, repeat: old.repeat, priority: old.priority, doneDate: old.doneDate });
-      }
-      if (typeof change?.done === 'boolean') {
-        const had = todoMarks(next).doneDate;
-        marks.doneDate = change.done ? had || todayStr : null;
-      }
-      return `${a}${typeof change?.done === 'boolean' ? (change.done ? 'x' : ' ') : mark}${b}${todoText(withMarks(next, marks))}`;
-    });
-
-    // 重复待办从 [ ] 勾成 [x] 时，在原行紧上方生成下一期未完成待办（含重置后的子待办）。
-    const effectiveRepeat = marks.repeat !== undefined ? marks.repeat : oldMarks.repeat;
-    if (wasOpen && change?.done === true && effectiveRepeat) {
-      const nextDue = nextRepeatDate(effectiveRepeat, marks.due !== undefined ? marks.due : oldMarks.due, todayStr);
-      if (nextDue) {
-        const nextParentText = todoText(withMarks(oldRest, {
-          due: nextDue,
-          repeat: effectiveRepeat,
-          priority: marks.priority !== undefined ? marks.priority : oldMarks.priority,
-          doneDate: null,
-        }));
-        const nextParentLine = `${oldMatch[1]} ${oldMatch[3]}${nextParentText}`;
-        const end = subtreeEnd(lines, target);
-        const childRows = [];
-        for (let i = target + 1; i < end; i++) {
-          const cm = TODO_LINE.exec(lines[i]);
-          if (!cm) continue;
-          const resetBody = todoText(withMarks(cm[4], { doneDate: null }));
-          childRows.push(`${cm[1]} ${cm[3]}${resetBody}`);
-        }
-        const inserted = [nextParentLine, ...childRows];
-        parts.splice(target * 2, 0, ...inserted.flatMap((row) => [row, eol]));
-        completedLine = target + inserted.length;
-        const parsedNext = todoMarks(nextParentText);
-        nextRecurring = { line: target, text: nextParentText, title: parsedNext.title, due: nextDue, repeat: parsedNext.repeat };
-      }
-    }
-  }
+  const { before, completedLine, nextRecurring } = applyTodoChange(parts, target, change, today && parseYmd(today) ? today : localDate());
   const content = parts.join('');
   await writeAtomic(file, content);
   const todos = parseTodos(content);
-  const item = change?.remove === true ? null : todos.find((t) => t.line === completedLine) ?? null;
+  const item = todos.find((t) => t.line === completedLine) ?? null;
   return { ok: true, todos, before, ...(item ? { item } : {}), ...(nextRecurring ? { nextRecurring } : {}) };
+}
+
+const linesOf = (parts) => parts.filter((_, i) => i % 2 === 0);
+
+/** 在 parts（带换行符拆开的数组）里改第 target 行的待办；勾掉重复待办时在它上方插入下一期。文字不合法时抛错。 */
+function applyTodoChange(parts, target, change, todayStr) {
+  const eol = parts.includes('\r\n') ? '\r\n' : '\n';
+  const lines = linesOf(parts);
+  let nextRecurring = null;
+  let completedLine = target;
+  const marks = checkedChange(change);
+  const oldMatch = TODO_LINE.exec(lines[target]);
+  const wasOpen = oldMatch[2] === ' ';
+  const oldRest = oldMatch[4];
+  const oldMarks = todoMarks(oldRest);
+  const before = { text: oldRest, ...oldMarks };
+
+  parts[target * 2] = lines[target].replace(TODO_LINE, (_, a, mark, b, rest) => {
+    let next = change?.text === undefined ? rest : todoText(change.text);
+    if (change?.title !== undefined) {
+      const old = todoMarks(rest);
+      next = withMarks(todoText(change.title), { due: old.due, repeat: old.repeat, priority: old.priority, doneDate: old.doneDate });
+    }
+    if (typeof change?.done === 'boolean') {
+      const had = todoMarks(next).doneDate;
+      marks.doneDate = change.done ? had || todayStr : null;
+    }
+    return `${a}${typeof change?.done === 'boolean' ? (change.done ? 'x' : ' ') : mark}${b}${todoText(withMarks(next, marks))}`;
+  });
+
+  // 重复待办从 [ ] 勾成 [x] 时，在原行紧上方生成下一期未完成待办（含重置后的子待办）。
+  const effectiveRepeat = marks.repeat !== undefined ? marks.repeat : oldMarks.repeat;
+  if (wasOpen && change?.done === true && effectiveRepeat) {
+    const nextDue = nextRepeatDate(effectiveRepeat, marks.due !== undefined ? marks.due : oldMarks.due, todayStr);
+    if (nextDue) {
+      const nextParentText = todoText(withMarks(oldRest, {
+        due: nextDue,
+        repeat: effectiveRepeat,
+        priority: marks.priority !== undefined ? marks.priority : oldMarks.priority,
+        doneDate: null,
+      }));
+      const nextParentLine = `${oldMatch[1]} ${oldMatch[3]}${nextParentText}`;
+      const end = subtreeEnd(lines, target);
+      const childRows = [];
+      for (let i = target + 1; i < end; i++) {
+        const cm = TODO_LINE.exec(lines[i]);
+        if (!cm) continue;
+        const resetBody = todoText(withMarks(cm[4], { doneDate: null }));
+        childRows.push(`${cm[1]} ${cm[3]}${resetBody}`);
+      }
+      const inserted = [nextParentLine, ...childRows];
+      parts.splice(target * 2, 0, ...inserted.flatMap((row) => [row, eol]));
+      completedLine = target + inserted.length;
+      const parsedNext = todoMarks(nextParentText);
+      nextRecurring = { line: target, text: nextParentText, title: parsedNext.title, due: nextDue, repeat: parsedNext.repeat };
+    }
+  }
+  return { before, completedLine, nextRecurring };
+}
+
+// ---------- 批量处理：一次读取、逐条核对、一次写入 ----------
+const MAX_BATCH = 1000;
+
+/**
+ * 给每条要改的待办找到现在的行号，找不到的为 -1。先认行号和原文都对得上的，剩下的再按唯一原文找；
+ * 同一行只给一条，已经勾掉的不算，所以对不上时只会报告，不会改到别的行。
+ */
+function locateBatch(lines, items) {
+  const claimed = new Set();
+  const targets = items.map(() => -1);
+  const claim = (i, at) => {
+    if (at < 0 || claimed.has(at) || TODO_LINE.exec(lines[at])[2] !== ' ') return;
+    claimed.add(at);
+    targets[i] = at;
+  };
+  const exact = items.map(({ line, text }) => TODO_LINE.exec(lines[line] ?? '')?.[4] === text);
+  items.forEach(({ line }, i) => { if (exact[i]) claim(i, line); });
+  items.forEach(({ line, text }, i) => { if (!exact[i]) claim(i, findTodo(lines, line, text)); });
+  return targets;
+}
+
+/**
+ * 对多条未完成待办做同一个改动：{due}、{priority}、{done:true} 或 {remove:true}。
+ * 能改的改，改不了的在 results 里逐条说明（顺序和 items 一致）；写文件只有一次。
+ */
+async function batchTodos({ dir, items, change, today }) {
+  if (!Array.isArray(items) || !items.length || items.length > MAX_BATCH || items.some((x) => !Number.isInteger(x?.line) || typeof x.text !== 'string')) throw new Error(`items must be 1-${MAX_BATCH} to-dos with line and text`);
+  const failed = { ok: false, code: 'CHANGED' };
+  if (change?.remove === true) {
+    let targets = [];
+    const res = await deleteTodos(dir, (lines) => {
+      targets = locateBatch(lines, items);
+      // 父项和它的子待办都选中时，删父项就带走了子待办。
+      const covered = new Set(targets.filter((at) => at >= 0).flatMap((at) => Array.from({ length: subtreeEnd(lines, at) - at - 1 }, (_, i) => at + 1 + i)));
+      return targets.filter((at) => at >= 0 && !covered.has(at));
+    });
+    const ids = new Map(res.deleted.map((x) => [x.line, x.id]));
+    return { ok: true, results: targets.map((at, i) => (at < 0 || !res.deleted.length ? failed : { ok: true, before: items[i].text, ...(ids.has(at) ? { deletedId: ids.get(at) } : {}) })) };
+  }
+  const todayStr = today && parseYmd(today) ? today : localDate();
+  checkedChange(change); // 日期、重要程度不合法时整批不做
+  const file = await projectPath(dir, DOCS.todos);
+  let parts = (await fs.readFile(file, 'utf8')).split(/(\r?\n)/);
+  const targets = locateBatch(linesOf(parts), items);
+  const results = targets.map(() => failed);
+  // 从下往上改：生成下一期会插入新行，不影响上面还没改的行号。
+  for (const i of targets.map((_, n) => n).filter((n) => targets[n] >= 0).sort((a, b) => targets[b] - targets[a])) {
+    const trial = [...parts];
+    try {
+      const { completedLine, nextRecurring } = applyTodoChange(trial, targets[i], change, todayStr);
+      parts = trial;
+      results[i] = { ok: true, before: items[i].text, after: TODO_LINE.exec(trial[completedLine * 2])[4], ...(nextRecurring ? { nextDue: nextRecurring.due } : {}) };
+    } catch (err) {
+      results[i] = { ok: false, code: 'FAILED', message: err.message };
+    }
+  }
+  if (results.some((r) => r.ok)) await writeAtomic(file, parts.join(''));
+  return { ok: true, results };
+}
+
+// ---------- 删除的待办留底：只存在这台电脑的插件状态目录（和隧道设置同一个），不进项目、不进 git ----------
+// 每条一个文件 deleted-todos/<删除时间毫秒>-<随机>.json，只许本人读写，满 30 天清掉。
+const DELETED_DIR = 'deleted-todos';
+const DELETED_ID = /^\d{13}-[0-9a-f]{8}$/;
+const KEEP_DELETED_MS = 30 * 24 * 3600 * 1000;
+const MAX_DELETED_LIST = 1000;
+
+// 和 tunnel.cjs 的 stateDir 一致。
+function stateDir() {
+  if (process.env.PROJECT_BOARD_STATE_DIR) return process.env.PROJECT_BOARD_STATE_DIR; // 测试用
+  const home = os.homedir();
+  if (process.platform === 'win32') return path.join(process.env.APPDATA || home, 'cindy-project-board');
+  if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'cindy-project-board');
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'cindy-project-board');
+}
+
+/** 留底文件的真实路径，和项目文件走同一套核对：目录被换成指向别处的软链接时报 OUTSIDE_PROJECT。 */
+async function deletedPath(id) {
+  if (id !== undefined && !DELETED_ID.test(id)) throw new Error('invalid deleted to-do id');
+  const root = stateDir();
+  await fs.mkdir(root, { recursive: true, mode: 0o700 });
+  return projectPath(root, id === undefined ? DELETED_DIR : `${DELETED_DIR}/${id}.json`);
+}
+
+const expired = (id) => Date.now() - Number(id.slice(0, 13)) >= KEEP_DELETED_MS;
+
+async function saveDeleted(entries) {
+  const ids = [];
+  try {
+    await fs.mkdir(await deletedPath(), { recursive: true, mode: 0o700 });
+    for (const entry of entries) {
+      const id = `${entry.at}-${randomBytes(4).toString('hex')}`;
+      await createExclusive(await deletedPath(id), JSON.stringify(entry), { encoding: 'utf8', mode: 0o600 });
+      ids.push(id);
+    }
+  } catch (err) {
+    await dropDeleted(ids);
+    throw new Error(`KEEP_FAILED: ${err.message}`);
+  }
+  return ids;
+}
+
+async function dropDeleted(ids) {
+  for (const id of ids) await deletedPath(id).then((file) => fs.unlink(file)).catch(() => {});
+}
+
+/** 读一条留底；过期、不存在、不是普通文件或内容不对时返回 null。 */
+async function readDeleted(id) {
+  if (typeof id !== 'string' || !DELETED_ID.test(id) || expired(id)) return null;
+  try {
+    const file = await deletedPath(id);
+    if (!(await fs.lstat(file)).isFile()) return null;
+    const entry = JSON.parse(await fs.readFile(file, 'utf8'));
+    const text = (v) => typeof v === 'string' && !/[\r\n]/.test(v);
+    const valid = path.isAbsolute(entry.dir) && Number.isInteger(entry.line) && text(entry.group)
+      && [entry.parent, entry.prev].every((v) => v === null || text(v))
+      && Array.isArray(entry.rows) && entry.rows.every(text) && TODO_LINE.test(entry.rows[0]);
+    return valid ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 清掉满 30 天的留底，返回还在的 id。 */
+async function purgeDeleted() {
+  const folder = await deletedPath();
+  const names = (await fs.readdir(folder).catch((err) => { if (err.code === 'ENOENT') return []; throw err; }))
+    .filter((name) => name.endsWith('.json') && DELETED_ID.test(name.slice(0, -5))).map((name) => name.slice(0, -5));
+  await dropDeleted(names.filter(expired));
+  return { ids: names.filter((id) => !expired(id)) };
+}
+
+/** 最近删除的待办，新删的在前；同一次删除的按原来的先后。 */
+async function listDeleted() {
+  const ids = (await purgeDeleted()).ids.sort().reverse().slice(0, MAX_DELETED_LIST);
+  const items = [];
+  for (const id of ids) {
+    const entry = await readDeleted(id);
+    if (!entry) continue;
+    const todos = entry.rows.map((row) => TODO_LINE.exec(row)).filter(Boolean);
+    const at = Number(id.slice(0, 13));
+    items.push({ id, at, left: Math.ceil((at + KEEP_DELETED_MS - Date.now()) / 86400000), dir: entry.dir, line: entry.line, group: entry.group, title: todoMarks(todos[0][4]).title.slice(0, 200), children: todos.length - 1 });
+  }
+  return { items: items.sort((a, b) => b.at - a.at || a.dir.localeCompare(b.dir) || a.line - b.line) };
+}
+
+/**
+ * 删除若干条待办（连同子待办）。locate(lines) 给出互不包含的行号。先留底再删：留底存不下就不删；
+ * 留底期间文件被别处改过就撤掉留底、重新读取和核对。一条都没找到时 deleted 为空，不写文件。
+ */
+async function deleteTodos(dir, locate) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const file = await projectPath(dir, DOCS.todos);
+    const raw = await fs.readFile(file, 'utf8');
+    const parts = raw.split(/(\r?\n)/);
+    const lines = linesOf(parts);
+    const targets = locate(lines);
+    if (!targets.length) break;
+    const todos = parseTodos(raw);
+    const at = Date.now();
+    const entries = targets.map((line) => {
+      const todo = todos.find((t) => t.line === line);
+      const prev = todos.filter((t) => t.line < line && t.parent === todo.parent && t.group === todo.group).at(-1);
+      return { at, dir, line, group: todo.group, parent: todos.find((t) => t.line === todo.parent)?.text ?? null, prev: prev?.text ?? null, rows: lines.slice(line, subtreeEnd(lines, line)) };
+    });
+    const ids = await saveDeleted(entries);
+    try {
+      const again = await projectPath(dir, DOCS.todos);
+      if (again === file && (await fs.readFile(file, 'utf8')) === raw) {
+        for (const line of [...targets].sort((a, b) => b - a)) removeLines(parts, line, subtreeEnd(linesOf(parts), line));
+        const content = parts.join('');
+        await writeAtomic(file, content);
+        return { content, deleted: entries.map((e, i) => ({ id: ids[i], line: e.line, text: TODO_LINE.exec(e.rows[0])[4] })) };
+      }
+    } catch (err) {
+      await dropDeleted(ids);
+      throw err;
+    }
+    await dropDeleted(ids);
+  }
+  return { content: null, deleted: [] };
+}
+
+/** 在一组待办里找唯一一条原文相同的，没有时找唯一一条标题相同的（日期等标记可能改过）。 */
+function onlyTodo(todos, text) {
+  const exact = todos.filter((t) => t.text === text);
+  if (exact.length) return exact.length === 1 ? exact[0] : null;
+  const { title } = todoMarks(text);
+  const same = todos.filter((t) => t.title === title);
+  return same.length === 1 ? same[0] : null;
+}
+
+/** 一条待办连同子待办、以及紧跟着的缩进说明文字之后的行号。 */
+function afterTodo(lines, line) {
+  let end = subtreeEnd(lines, line);
+  while (end < lines.length && /^\s+\S/.test(lines[end]) && !TODO_LINE.test(lines[end])) end++;
+  return end;
+}
+
+/**
+ * 把一条留底放回 parts：父待办还在就放回它下面，否则放回原来的分组；前一条待办还在就紧跟在它后面，不在就放到末尾。
+ * 分组已不存在时放到最上面，返回 'top'。缩进跟着新位置的待办走，子待办保留相对缩进。
+ */
+function putBack(parts, { group, parent, prev, rows }) {
+  const eol = parts.includes('\r\n') ? '\r\n' : '\n';
+  const lines = linesOf(parts);
+  const todos = parseTodos(parts.join(''));
+  const isGroup = (i) => HEADING.test(lines[i]) && !isDocTitle(lines, i);
+  const heading = group === '' ? -1 : lines.findIndex((l, i) => isGroup(i) && HEADING.exec(l)[1] === group);
+  const top = group !== '' && heading < 0;
+  const inGroup = todos.filter((t) => t.group === (top ? '' : group));
+  const owner = parent === null ? null : onlyTodo(inGroup, parent) ?? onlyTodo(todos, parent);
+  const siblings = owner ? todos.filter((t) => t.parent === owner.line) : inGroup.filter((t) => t.parent === null);
+  const home = owner ? true : parent === null && !top; // 回到了原来的位置，前一条待办才有参考意义
+  const leadOf = (line) => /^\s*/.exec(lines[line])[0];
+  let at;
+  let lead = '';
+  let above = [];
+  let below = [];
+  if (siblings.length) {
+    const first = (top && !owner) || (home && prev === null);
+    const anchor = first ? siblings[0] : (home && prev !== null && onlyTodo(siblings, prev)) || siblings.at(-1);
+    at = first ? anchor.line : afterTodo(lines, anchor.line);
+    lead = leadOf(anchor.line);
+  } else if (owner) {
+    at = afterTodo(lines, owner.line);
+    lead = leadOf(owner.line) + SUB_INDENT;
+  } else {
+    // 分组里一条待办也没有：放在这一段的末尾，和标题、文字各隔一个空行。
+    const next = lines.findIndex((_, i) => i > heading && isGroup(i));
+    at = next < 0 ? lines.length : next;
+    while (at > heading + 1 && !lines[at - 1].trim()) at--;
+    above = at > 0 ? [''] : [];
+    below = lines[at]?.trim() ? [''] : [];
+  }
+  const base = /^\s*/.exec(rows[0])[0].length;
+  const block = [...above, ...rows.map((r) => (r.trim() ? lead + r.slice(Math.min(base, /^\s*/.exec(r)[0].length)) : '')), ...below];
+  if (at < lines.length) parts.splice(at * 2, 0, ...block.flatMap((r) => [r, eol]));
+  else parts.push(...block.flatMap((r) => [eol, r]));
+  return top && !owner ? 'top' : 'group';
+}
+
+/** 把留底的待办放回原项目，写进去之后才删留底。后删的先放回，前后关系才对得上。 */
+async function restoreTodos({ dir, ids }) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BATCH) throw new Error(`ids must be 1-${MAX_BATCH} deleted to-dos`);
+  const entries = [];
+  for (const id of new Set(ids)) {
+    const entry = await readDeleted(id);
+    if (entry && path.resolve(entry.dir) === path.resolve(dir)) entries.push({ ...entry, id, at: Number(id.slice(0, 13)) });
+  }
+  entries.sort((a, b) => b.at - a.at || a.line - b.line);
+  const placed = new Map();
+  if (entries.length) {
+    const file = await projectPath(dir, DOCS.todos);
+    const parts = (await readOrEmpty(file)).split(/(\r?\n)/);
+    for (const entry of entries) placed.set(entry.id, putBack(parts, entry));
+    await writeAtomic(file, parts.join(''));
+    await dropDeleted(entries.map((e) => e.id));
+  }
+  return { ok: true, results: ids.map((id) => (placed.has(id) ? { id, ok: true, placed: placed.get(id) } : { id, ok: false, code: 'NOT_FOUND' })) };
 }
 
 /**
@@ -1674,6 +1964,7 @@ const METHODS = {
   'project/references': references,
   'project/todos': listTodos,
   'project/stale-todos': staleTodos,
+  'project/pickable': pickable,
   'project/read-note': readNote,
   'project/mobile-snapshot': mobileSnapshot,
   'project/panel': panel,
@@ -1686,6 +1977,8 @@ const METHODS = {
   'project/search': search,
   'project/read-knowledge': readKnowledge,
   'project/update-todo': serialized(updateTodo),
+  'project/batch-todos': serialized(batchTodos),
+  'project/restore-todos': serialized(restoreTodos),
   'project/add-todo': serialized(addTodo),
   'project/add-note': serialized(addNote),
   'project/move-todo': serialized(moveTodo),
@@ -1708,6 +2001,9 @@ const METHODS = {
   'project/write-report': serialized(writeReport),
   'project/read-report': readReport,
   'project/remove-worktree': serialized(removeWorktree),
+  // 下面两个不针对某个项目，不带 dir
+  'deleted/list': serialized(listDeleted),
+  'deleted/purge': serialized(purgeDeleted),
 };
 
 // 预览服务器会让进程一直活着；宿主关掉 stdin（空闲回收、停用插件）时主动退出。
@@ -1727,7 +2023,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     return;
   }
   const dir = request.params?.dir;
-  if (typeof dir !== 'string' || !path.isAbsolute(dir)) {
+  if (request.method.startsWith('project/') && (typeof dir !== 'string' || !path.isAbsolute(dir))) {
     reply({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'dir must be an absolute path' } });
     return;
   }

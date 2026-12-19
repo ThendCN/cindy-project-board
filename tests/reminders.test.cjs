@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
+require('./temp-state-dir.cjs');
 
 const PLUGIN = path.join(__dirname, '..', 'project-board-plugin');
 const source = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');

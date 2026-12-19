@@ -9,6 +9,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
+require('./temp-state-dir.cjs');
 
 const WORKER = path.join(__dirname, '..', 'project-board-plugin', 'node', 'worker.cjs');
 

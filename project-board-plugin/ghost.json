@@ -5,8 +5,8 @@
   "name": "Project Board",
   "description": "Per-project tasks, to-dos, docs and Git, plus an overview. Sidebar shows tasks, teammates and chats by status (titles and status only). Once you confirm, it can share a local port via Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to it.",
   "whenToUse": "When the user wants an overview of projects, today's due items and active tasks, to search or list to-dos and notes, to save, edit, postpone or tick off a to-do (including via WeChat), to propose lasting knowledge, or to reserve a local port.",
-  "version": "0.16.0",
-  "releaseNotes": "Ask the AI to edit a to-do: wording, due date, priority or repeat rule. Postpone to-dos from Today or on your phone. Review to-dos untouched for over 30 days and keep, postpone or delete each one; nothing is deleted automatically. Adds one AI tool, no new host permissions.",
+  "version": "0.17.0",
+  "releaseNotes": "Today suggests up to 5 undated to-dos; tap one to make it due today, nothing is scheduled for you. Select several to-dos to set a date or priority, tick off or delete together. Deleted to-dos, including those removed by the AI, are kept on this computer for 30 days and can be restored. No new AI tools or host permissions.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "recommendations": [

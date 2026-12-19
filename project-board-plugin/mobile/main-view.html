@@ -219,6 +219,21 @@ button { background: transparent; border: 0; padding: 0; cursor: pointer; touch-
   background: rgba(24, 24, 27, .92); color: #fff; padding: 9px 14px;
   border-radius: 999px; font-size: 13px; max-width: 90vw; text-align: center;
 }
+.toast button { margin-left: 10px; padding: 6px 4px; font-weight: 600; text-decoration: underline; }
+.row .title.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; } /* 很长的待办只露几行，一批要能一眼看完 */
+.list-note { margin-bottom: 10px; }
+.sel-head { display: flex; justify-content: flex-end; margin: 0 0 8px; }
+.batch-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--card); border-top: 1px solid var(--line);
+  padding: 8px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+}
+.batch-bar .in { max-width: 680px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.batch-bar .n { flex: 1 1 100%; font-size: 12.5px; color: var(--muted); }
+.batch-bar .act-btn { flex: 1 1 auto; min-height: 44px; padding: 0 8px; }
+.sheet ul { margin: 6px 0 0; padding-left: 20px; font-size: 14px; max-height: 50vh; overflow-y: auto; }
+.sheet li { margin-bottom: 4px; word-break: break-word; }
+.sheet li small { color: var(--muted); }
+.sheet-foot .btn-danger { min-height: 44px; padding: 0 18px; border-radius: 999px; background: var(--err); color: #fff; font-weight: 600; }
 details.arch > summary { list-style: none; padding: 10px 4px; font-size: 13px; color: var(--muted); cursor: pointer; }
 </style>
 </head>
@@ -239,6 +254,7 @@ details.arch > summary { list-style: none; padding: 10px 4px; font-size: 13px; c
 </nav>
 <main id="content" class="main"></main>
 <button id="fab" class="fab" type="button" hidden></button>
+<div id="batch-bar" class="batch-bar" hidden></div>
 <div id="sheet-wrap" class="sheet-backdrop" hidden></div>
 <div id="toast" class="toast" hidden></div>
 <script>
@@ -249,6 +265,9 @@ const STRINGS = {
   'zh-CN': {
     later: { btn: '推迟', set: '定日期', to: '推迟到哪天', tomorrow: '明天', monday: '下周一', pick: '选日期…', ok: '确定', repeatHint: '只改这一期。勾掉后，下一期从新日期往后算。', moved: '已从 {a} 改到 {b}', added: '已定在 {b}' },
     stale: { title: '放了很久的待办', entry: '点开才检查所有项目，列出超过 {d} 天没动的', open: '去清理', back: '返回今天', recheck: '重新检查', loading: '正在检查…', hint: '超过 {d} 天没动的待办，放得最久的在前。点「保留」后，{d} 天内不再出现。', empty: '没有超过 {d} 天没动的待办。', keep: '保留', kept: '已保留，{d} 天内不再出现', sure: '确认删除？', sureSub: '连同 {n} 条子待办删除？', removed: '已删除', git: '{n} 天没动 · 上次改动 {d}（git 记录）', file: '至少 {n} 天没动 · 待办文件从 {d} 起没变过', seen: '至少 {n} 天没动 · 看板从 {d} 开始记录', done: '{n} 天没动 · 上次勾掉子待办 {d}', due: '过期 {n} 天没处理', subs: '有 {n} 条子待办' },
+    pick: { title: '挑几条今天做', count: '{n} 条还没定日期', go: '今天做', more: '换一批', set: '已定在今天', empty: '这几条处理完了，可以换一批。' },
+    batch: { select: '选择', cancel: '取消', picked: '已选 {n} 条', due: '定日期', prio: '重要程度', done: '勾完成', today: '今天', sure: '删除 {n} 条待办？', subs: '连同 {n} 条子待办', sureNote: '删除后在这台电脑上保留 {d} 天，可以恢复。', changedN: '已改好 {n} 条', doneN: '已勾掉 {n} 条', removedN: '已删除 {n} 条', spawned: '{n} 条重复待办已生成下一期', partTitle: '{ok} 条已处理，{bad} 条没有处理', partHint: '下面这些没有改动：', why: '刚在别处改过，请刷新后再选', whyFail: '出错：{m}' },
+    trash: { title: '最近删除的待办', entry: '在这台电脑上保留 {d} 天，可以恢复到原项目', open: '查看', loading: '正在读取…', empty: '没有最近删除的待办。', hint: '只存在这台电脑上，满 {d} 天自动清除。', restore: '恢复', undo: '撤销', restored: '已恢复 {n} 条', top: '原来的分组不在了，已放到最上面', lost: '{n} 条没有恢复：已经恢复过，或已过期', meta: '{d} 删除 · 还剩 {n} 天', gone: '这个项目已不在 Cindy 里', keepFailed: '没有删除：留底没能保存' },
     remove: '删除',
     app: '项目看板', today: '今天', projects: '项目', refresh: '刷新', loading: '正在加载…',
     failed: '加载失败：{m}', retry: '重试', emptyToday: '今天没有待处理事项', emptyTodos: '还没有待办',
@@ -273,6 +292,9 @@ const STRINGS = {
   'zh-TW': {
     later: { btn: '延後', set: '定日期', to: '延後到哪天', tomorrow: '明天', monday: '下週一', pick: '選日期…', ok: '確定', repeatHint: '只改這一期。勾掉後，下一期從新日期往後算。', moved: '已從 {a} 改到 {b}', added: '已定在 {b}' },
     stale: { title: '放了很久的待辦', entry: '點開才檢查所有專案，列出超過 {d} 天沒動的', open: '去清理', back: '返回今天', recheck: '重新檢查', loading: '正在檢查…', hint: '超過 {d} 天沒動的待辦，放得最久的在前。點「保留」後，{d} 天內不再出現。', empty: '沒有超過 {d} 天沒動的待辦。', keep: '保留', kept: '已保留，{d} 天內不再出現', sure: '確認刪除？', sureSub: '連同 {n} 條子待辦刪除？', removed: '已刪除', git: '{n} 天沒動 · 上次改動 {d}（git 記錄）', file: '至少 {n} 天沒動 · 待辦檔案從 {d} 起沒變過', seen: '至少 {n} 天沒動 · 看板從 {d} 開始記錄', done: '{n} 天沒動 · 上次勾掉子待辦 {d}', due: '逾期 {n} 天沒處理', subs: '有 {n} 條子待辦' },
+    pick: { title: '挑幾條今天做', count: '{n} 條還沒定日期', go: '今天做', more: '換一批', set: '已定在今天', empty: '這幾條處理完了，可以換一批。' },
+    batch: { select: '選擇', cancel: '取消', picked: '已選 {n} 條', due: '定日期', prio: '重要程度', done: '勾完成', today: '今天', sure: '刪除 {n} 條待辦？', subs: '連同 {n} 條子待辦', sureNote: '刪除後在這台電腦上保留 {d} 天，可以還原。', changedN: '已改好 {n} 條', doneN: '已勾掉 {n} 條', removedN: '已刪除 {n} 條', spawned: '{n} 條重複待辦已產生下一期', partTitle: '{ok} 條已處理，{bad} 條沒有處理', partHint: '下面這些沒有改動：', why: '剛在別處改過，請重新整理後再選', whyFail: '出錯：{m}' },
+    trash: { title: '最近刪除的待辦', entry: '在這台電腦上保留 {d} 天，可以還原到原專案', open: '檢視', loading: '正在讀取…', empty: '沒有最近刪除的待辦。', hint: '只存在這台電腦上，滿 {d} 天自動清除。', restore: '還原', undo: '復原', restored: '已還原 {n} 條', top: '原來的分組不在了，已放到最上面', lost: '{n} 條沒有還原：已經還原過，或已過期', meta: '{d} 刪除 · 還剩 {n} 天', gone: '這個專案已不在 Cindy 裡', keepFailed: '沒有刪除：留底沒能儲存' },
     remove: '刪除',
     app: '專案看板', today: '今天', projects: '專案', refresh: '重新整理', loading: '載入中…',
     failed: '載入失敗：{m}', retry: '重試', emptyToday: '今天沒有待處理事項', emptyTodos: '還沒有待辦',
@@ -297,6 +319,9 @@ const STRINGS = {
   en: {
     later: { btn: 'Postpone', set: 'Set date', to: 'Postpone to', tomorrow: 'Tomorrow', monday: 'Next Monday', pick: 'Pick a date…', ok: 'OK', repeatHint: 'Only this occurrence moves. After you tick it off, the next one counts from the new date.', moved: 'Moved from {a} to {b}', added: 'Due date set to {b}' },
     stale: { title: 'Long-untouched to-dos', entry: 'Checks all projects only when you open it, and lists to-dos untouched for over {d} days', open: 'Review', back: 'Back to Today', recheck: 'Check again', loading: 'Checking…', hint: 'To-dos untouched for over {d} days, oldest first. Ones you keep stay out of this list for {d} days.', empty: 'No to-dos untouched for over {d} days.', keep: 'Keep', kept: 'Kept. It stays out of this list for {d} days', sure: 'Delete it?', sureSub: 'Delete with {n} sub-to-dos?', removed: 'Deleted', git: 'Untouched for {n} days · last changed {d} (git history)', file: 'Untouched for at least {n} days · to-do file unchanged since {d}', seen: 'Untouched for at least {n} days · tracked by the board since {d}', done: 'Untouched for {n} days · last sub-to-do ticked {d}', due: 'Overdue for {n} days', subs: 'Sub-to-dos: {n}' },
+    pick: { title: 'Pick a few for today', count: '{n} without a date', go: 'Do today', more: 'Show others', set: 'Set for today', empty: 'All of these are handled. Show others to keep going.' },
+    batch: { select: 'Select', cancel: 'Cancel', picked: '{n} selected', due: 'Set date', prio: 'Priority', done: 'Tick off', today: 'Today', sure: 'Delete the selected to-dos ({n})?', subs: 'sub-items: {n}', sureNote: 'They are kept on this computer for {d} days and can be restored.', changedN: 'Updated: {n}', doneN: 'Ticked off: {n}', removedN: 'Deleted: {n}', spawned: 'Next occurrences added: {n}', partTitle: '{ok} done, {bad} not done', partHint: 'These were not changed:', why: 'Just changed elsewhere. Refresh and select again', whyFail: 'Error: {m}' },
+    trash: { title: 'Recently deleted to-dos', entry: 'Kept on this computer for {d} days; you can restore them to their project', open: 'View', loading: 'Loading…', empty: 'No recently deleted to-dos.', hint: 'Stored only on this computer and cleared automatically after {d} days.', restore: 'Restore', undo: 'Undo', restored: 'Restored: {n}', top: 'Its group no longer exists, so it was placed at the top', lost: 'Not restored: {n}. Already restored or expired', meta: 'Deleted {d} · days left: {n}', gone: 'This project is no longer in Cindy', keepFailed: 'Not deleted: the backup copy could not be saved' },
     remove: 'Delete',
     app: 'Project Board', today: 'Today', projects: 'Projects', refresh: 'Refresh', loading: 'Loading…',
     failed: 'Failed: {m}', retry: 'Retry', emptyToday: 'Nothing to handle today', emptyTodos: 'No to-dos yet',
@@ -321,6 +346,9 @@ const STRINGS = {
   ja: {
     later: { btn: '延期', set: '日付を設定', to: 'いつに延期しますか', tomorrow: '明日', monday: '来週の月曜日', pick: '日付を選ぶ…', ok: 'OK', repeatHint: '今回の分だけ変更します。完了にすると、次回は新しい日付から計算します。', moved: '{a} から {b} に変更しました', added: '期限を {b} に設定しました' },
     stale: { title: '長い間動いていない ToDo', entry: '開いたときだけ全プロジェクトを確認し、{d} 日を超えて動いていないものを表示します', open: '整理する', back: '今日に戻る', recheck: '再確認', loading: '確認中…', hint: '{d} 日を超えて動いていない ToDo を古い順に表示します。「残す」を選ぶと {d} 日間は表示されません。', empty: '{d} 日を超えて動いていない ToDo はありません。', keep: '残す', kept: '残しました。{d} 日間は表示されません', sure: '削除しますか？', sureSub: '子 ToDo {n} 件も削除しますか？', removed: '削除しました', git: '{n} 日間変更なし · 最終変更 {d}（git 履歴）', file: '少なくとも {n} 日間変更なし · ToDo ファイルは {d} から未変更', seen: '少なくとも {n} 日間変更なし · ボードの記録開始 {d}', done: '{n} 日間変更なし · 子 ToDo の最終完了 {d}', due: '期限切れから {n} 日', subs: '子 ToDo {n} 件' },
+    pick: { title: '今日やることを選ぶ', count: '日付なし {n} 件', go: '今日やる', more: '別の候補', set: '今日に設定しました', empty: 'この候補は処理済みです。別の候補を表示できます。' },
+    batch: { select: '選択', cancel: 'キャンセル', picked: '{n} 件選択中', due: '日付を設定', prio: '重要度', done: '完了にする', today: '今日', sure: '{n} 件の ToDo を削除しますか？', subs: '子 ToDo {n} 件を含む', sureNote: '削除後もこのコンピューターに {d} 日間残り、復元できます。', changedN: '{n} 件を変更しました', doneN: '{n} 件を完了にしました', removedN: '{n} 件を削除しました', spawned: '繰り返し ToDo {n} 件の次回分を作成しました', partTitle: '{ok} 件を処理、{bad} 件は未処理', partHint: '次の項目は変更されていません：', why: '別の場所で変更されたばかりです。更新して選び直してください', whyFail: 'エラー：{m}' },
+    trash: { title: '最近削除した ToDo', entry: 'このコンピューターに {d} 日間残り、元のプロジェクトに復元できます', open: '表示', loading: '読み込み中…', empty: '最近削除した ToDo はありません。', hint: 'このコンピューターだけに保存され、{d} 日後に自動で消去されます。', restore: '復元', undo: '元に戻す', restored: '{n} 件を復元しました', top: '元のグループがないため、一番上に置きました', lost: '{n} 件は復元できませんでした：復元済みか期限切れです', meta: '{d} に削除 · 残り {n} 日', gone: 'このプロジェクトは Cindy にありません', keepFailed: '削除していません：控えを保存できませんでした' },
     remove: '削除',
     app: 'プロジェクトボード', today: '今日', projects: 'プロジェクト', refresh: '更新', loading: '読み込み中…',
     failed: '読み込み失敗：{m}', retry: '再試行', emptyToday: '今日の対応項目はありません', emptyTodos: 'ToDo はありません',
@@ -345,6 +373,9 @@ const STRINGS = {
   ko: {
     later: { btn: '미루기', set: '날짜 정하기', to: '언제로 미룰까요', tomorrow: '내일', monday: '다음 주 월요일', pick: '날짜 선택…', ok: '확인', repeatHint: '이번 회차만 바뀝니다. 완료하면 다음 회차는 새 날짜부터 계산합니다.', moved: '{a}에서 {b}(으)로 변경했습니다', added: '마감일을 {b}(으)로 정했습니다' },
     stale: { title: '오래 손대지 않은 할 일', entry: '열 때만 모든 프로젝트를 확인해 {d}일 넘게 그대로인 할 일을 보여 줍니다', open: '정리하기', back: '오늘로 돌아가기', recheck: '다시 확인', loading: '확인 중…', hint: '{d}일 넘게 그대로인 할 일을 오래된 순으로 보여 줍니다. 「유지」를 누르면 {d}일 동안 나타나지 않습니다.', empty: '{d}일 넘게 그대로인 할 일이 없습니다.', keep: '유지', kept: '유지했습니다. {d}일 동안 나타나지 않습니다', sure: '삭제할까요?', sureSub: '하위 할 일 {n}개도 삭제할까요?', removed: '삭제했습니다', git: '{n}일 동안 그대로 · 마지막 변경 {d} (git 기록)', file: '최소 {n}일 동안 그대로 · 할 일 파일이 {d}부터 바뀌지 않음', seen: '최소 {n}일 동안 그대로 · 보드 기록 시작 {d}', done: '{n}일 동안 그대로 · 마지막 하위 할 일 완료 {d}', due: '마감이 {n}일 지남', subs: '하위 할 일 {n}개' },
+    pick: { title: '오늘 할 일 고르기', count: '날짜 없음 {n}개', go: '오늘 하기', more: '다른 후보', set: '오늘로 정했습니다', empty: '이 후보는 모두 처리했습니다. 다른 후보를 볼 수 있습니다.' },
+    batch: { select: '선택', cancel: '취소', picked: '{n}개 선택됨', due: '날짜 정하기', prio: '중요도', done: '완료로 표시', today: '오늘', sure: '할 일 {n}개를 삭제할까요?', subs: '하위 할 일 {n}개 포함', sureNote: '삭제해도 이 컴퓨터에 {d}일 동안 보관되며 복원할 수 있습니다.', changedN: '{n}개를 변경했습니다', doneN: '{n}개를 완료했습니다', removedN: '{n}개를 삭제했습니다', spawned: '반복 할 일 {n}개의 다음 회차를 만들었습니다', partTitle: '{ok}개 처리, {bad}개 처리 안 됨', partHint: '다음 항목은 바뀌지 않았습니다:', why: '방금 다른 곳에서 바뀌었습니다. 새로고침한 뒤 다시 선택하세요', whyFail: '오류: {m}' },
+    trash: { title: '최근 삭제한 할 일', entry: '이 컴퓨터에 {d}일 동안 보관되며 원래 프로젝트로 복원할 수 있습니다', open: '보기', loading: '읽는 중…', empty: '최근 삭제한 할 일이 없습니다.', hint: '이 컴퓨터에만 저장되며 {d}일이 지나면 자동으로 지워집니다.', restore: '복원', undo: '실행 취소', restored: '{n}개를 복원했습니다', top: '원래 그룹이 없어 맨 위에 두었습니다', lost: '{n}개는 복원하지 못했습니다: 이미 복원했거나 기한이 지났습니다', meta: '{d} 삭제 · {n}일 남음', gone: '이 프로젝트는 더 이상 Cindy에 없습니다', keepFailed: '삭제하지 않았습니다: 사본을 저장하지 못했습니다' },
     remove: '삭제',
     app: '프로젝트 보드', today: '오늘', projects: '프로젝트', refresh: '새로고침', loading: '불러오는 중…',
     failed: '불러오기 실패: {m}', retry: '다시 시도', emptyToday: '오늘 처리할 항목이 없습니다', emptyTodos: '할 일이 없습니다',
@@ -369,6 +400,9 @@ const STRINGS = {
   es: {
     later: { btn: 'Posponer', set: 'Poner fecha', to: 'Posponer a', tomorrow: 'Mañana', monday: 'Próximo lunes', pick: 'Elegir fecha…', ok: 'Aceptar', repeatHint: 'Solo cambia esta vez. Al marcarlo, la siguiente se cuenta desde la nueva fecha.', moved: 'Movido del {a} al {b}', added: 'Fecha límite: {b}' },
     stale: { title: 'Pendientes olvidados', entry: 'Revisa todos los proyectos solo al abrirlo y muestra los que llevan más de {d} días sin cambios', open: 'Revisar', back: 'Volver a Hoy', recheck: 'Comprobar de nuevo', loading: 'Comprobando…', hint: 'Pendientes sin cambios en más de {d} días, del más antiguo al más reciente. Los que conserves no aparecerán durante {d} días.', empty: 'No hay pendientes sin cambios en más de {d} días.', keep: 'Conservar', kept: 'Conservado. No aparecerá durante {d} días', sure: '¿Eliminar?', sureSub: '¿Eliminar con {n} subpendientes?', removed: 'Eliminado', git: '{n} días sin cambios · último cambio {d} (historial de git)', file: 'Al menos {n} días sin cambios · archivo sin modificar desde el {d}', seen: 'Al menos {n} días sin cambios · registrado por el tablero desde el {d}', done: '{n} días sin cambios · último subpendiente marcado el {d}', due: 'Vencido hace {n} días', subs: 'Subpendientes: {n}' },
+    pick: { title: 'Elige algunos para hoy', count: '{n} sin fecha', go: 'Hacer hoy', more: 'Ver otros', set: 'Fijado para hoy', empty: 'Estos ya están resueltos. Puedes ver otros.' },
+    batch: { select: 'Seleccionar', cancel: 'Cancelar', picked: 'Seleccionados: {n}', due: 'Poner fecha', prio: 'Prioridad', done: 'Marcar', today: 'Hoy', sure: '¿Eliminar los pendientes seleccionados ({n})?', subs: 'subpendientes: {n}', sureNote: 'Se guardan en este equipo durante {d} días y se pueden restaurar.', changedN: 'Cambiados: {n}', doneN: 'Marcados: {n}', removedN: 'Eliminados: {n}', spawned: 'Siguientes repeticiones creadas: {n}', partTitle: '{ok} hechos, {bad} sin hacer', partHint: 'Estos no se han cambiado:', why: 'Se acaba de cambiar en otro sitio. Actualiza y vuelve a seleccionarlo', whyFail: 'Error: {m}' },
+    trash: { title: 'Pendientes eliminados hace poco', entry: 'Se guardan en este equipo durante {d} días y se pueden restaurar a su proyecto', open: 'Ver', loading: 'Cargando…', empty: 'No hay pendientes eliminados hace poco.', hint: 'Solo se guardan en este equipo y se borran automáticamente a los {d} días.', restore: 'Restaurar', undo: 'Deshacer', restored: 'Restaurados: {n}', top: 'Su grupo ya no existe, así que se ha puesto al principio', lost: 'Sin restaurar: {n}. Ya restaurados o caducados', meta: 'Eliminado el {d} · días restantes: {n}', gone: 'Este proyecto ya no está en Cindy', keepFailed: 'No se ha eliminado: no se pudo guardar la copia' },
     remove: 'Eliminar',
     app: 'Project Board', today: 'Hoy', projects: 'Proyectos', refresh: 'Actualizar', loading: 'Cargando…',
     failed: 'Error: {m}', retry: 'Reintentar', emptyToday: 'Nada pendiente hoy', emptyTodos: 'Sin pendientes',
@@ -393,6 +427,9 @@ const STRINGS = {
   fr: {
     later: { btn: 'Reporter', set: 'Fixer une date', to: 'Reporter au', tomorrow: 'Demain', monday: 'Lundi prochain', pick: 'Choisir une date…', ok: 'OK', repeatHint: 'Seule cette occurrence change. Une fois cochée, la suivante est calculée à partir de la nouvelle date.', moved: 'Déplacé du {a} au {b}', added: 'Échéance fixée au {b}' },
     stale: { title: 'Tâches oubliées', entry: 'Ne vérifie les projets qu’à l’ouverture et liste les tâches inchangées depuis plus de {d} jours', open: 'Trier', back: 'Retour à Aujourd’hui', recheck: 'Vérifier à nouveau', loading: 'Vérification…', hint: 'Tâches inchangées depuis plus de {d} jours, les plus anciennes d’abord. Celles que vous gardez ne réapparaissent pas pendant {d} jours.', empty: 'Aucune tâche inchangée depuis plus de {d} jours.', keep: 'Garder', kept: 'Gardée. Elle ne réapparaîtra pas pendant {d} jours', sure: 'Supprimer ?', sureSub: 'Supprimer avec {n} sous-tâches ?', removed: 'Supprimée', git: 'Inchangée depuis {n} jours · dernière modification {d} (historique git)', file: 'Inchangée depuis au moins {n} jours · fichier non modifié depuis le {d}', seen: 'Inchangée depuis au moins {n} jours · suivie par le tableau depuis le {d}', done: 'Inchangée depuis {n} jours · dernière sous-tâche cochée le {d}', due: 'En retard de {n} jours', subs: 'Sous-tâches : {n}' },
+    pick: { title: 'Choisir quelques tâches pour aujourd’hui', count: '{n} sans date', go: 'Faire aujourd’hui', more: 'En voir d’autres', set: 'Fixée à aujourd’hui', empty: 'Celles-ci sont traitées. Vous pouvez en voir d’autres.' },
+    batch: { select: 'Sélectionner', cancel: 'Annuler', picked: 'Sélection : {n}', due: 'Fixer une date', prio: 'Priorité', done: 'Cocher', today: 'Aujourd’hui', sure: 'Supprimer les tâches sélectionnées ({n}) ?', subs: 'sous-tâches : {n}', sureNote: 'Elles sont conservées sur cet ordinateur pendant {d} jours et peuvent être restaurées.', changedN: 'Modifiées : {n}', doneN: 'Cochées : {n}', removedN: 'Supprimées : {n}', spawned: 'Prochaines occurrences créées : {n}', partTitle: '{ok} traitées, {bad} non traitées', partHint: 'Ces tâches n’ont pas été modifiées :', why: 'Vient d’être modifiée ailleurs. Actualisez puis sélectionnez-la à nouveau', whyFail: 'Erreur : {m}' },
+    trash: { title: 'Tâches supprimées récemment', entry: 'Conservées sur cet ordinateur pendant {d} jours ; vous pouvez les restaurer dans leur projet', open: 'Voir', loading: 'Chargement…', empty: 'Aucune tâche supprimée récemment.', hint: 'Stockées uniquement sur cet ordinateur et effacées automatiquement après {d} jours.', restore: 'Restaurer', undo: 'Annuler', restored: 'Restaurées : {n}', top: 'Son groupe n’existe plus : elle a été placée tout en haut', lost: 'Non restaurées : {n}. Déjà restaurées ou expirées', meta: 'Supprimée le {d} · jours restants : {n}', gone: 'Ce projet n’est plus dans Cindy', keepFailed: 'Non supprimée : la copie n’a pas pu être enregistrée' },
     remove: 'Supprimer',
     app: 'Project Board', today: 'Aujourd’hui', projects: 'Projets', refresh: 'Actualiser', loading: 'Chargement…',
     failed: 'Échec : {m}', retry: 'Réessayer', emptyToday: 'Rien à traiter aujourd’hui', emptyTodos: 'Aucune tâche',
@@ -417,6 +454,9 @@ const STRINGS = {
   de: {
     later: { btn: 'Verschieben', set: 'Datum setzen', to: 'Verschieben auf', tomorrow: 'Morgen', monday: 'Nächsten Montag', pick: 'Datum wählen…', ok: 'OK', repeatHint: 'Nur dieser Termin ändert sich. Nach dem Abhaken zählt der nächste ab dem neuen Datum.', moved: 'Von {a} auf {b} verschoben', added: 'Fällig am {b}' },
     stale: { title: 'Lange unberührte To-dos', entry: 'Prüft alle Projekte erst beim Öffnen und zeigt To-dos, die über {d} Tage unverändert sind', open: 'Aufräumen', back: 'Zurück zu Heute', recheck: 'Erneut prüfen', loading: 'Wird geprüft…', hint: 'To-dos, die über {d} Tage unverändert sind, älteste zuerst. Behaltene erscheinen {d} Tage lang nicht mehr.', empty: 'Keine To-dos, die über {d} Tage unverändert sind.', keep: 'Behalten', kept: 'Behalten. Erscheint {d} Tage lang nicht mehr', sure: 'Löschen?', sureSub: 'Mit {n} Unter-To-dos löschen?', removed: 'Gelöscht', git: 'Seit {n} Tagen unverändert · zuletzt geändert {d} (Git-Verlauf)', file: 'Seit mindestens {n} Tagen unverändert · Datei seit {d} nicht geändert', seen: 'Seit mindestens {n} Tagen unverändert · vom Board erfasst seit {d}', done: 'Seit {n} Tagen unverändert · letztes Unter-To-do abgehakt {d}', due: 'Seit {n} Tagen überfällig', subs: 'Unter-To-dos: {n}' },
+    pick: { title: 'Für heute auswählen', count: '{n} ohne Datum', go: 'Heute machen', more: 'Andere zeigen', set: 'Auf heute gesetzt', empty: 'Diese sind erledigt. Du kannst dir andere zeigen lassen.' },
+    batch: { select: 'Auswählen', cancel: 'Abbrechen', picked: '{n} ausgewählt', due: 'Datum setzen', prio: 'Priorität', done: 'Abhaken', today: 'Heute', sure: 'Ausgewählte To-dos löschen ({n})?', subs: 'Unterpunkte: {n}', sureNote: 'Sie bleiben {d} Tage auf diesem Computer und lassen sich wiederherstellen.', changedN: 'Geändert: {n}', doneN: 'Abgehakt: {n}', removedN: 'Gelöscht: {n}', spawned: 'Nächste Termine angelegt: {n}', partTitle: '{ok} erledigt, {bad} nicht erledigt', partHint: 'Diese wurden nicht geändert:', why: 'Gerade woanders geändert. Bitte aktualisieren und neu auswählen', whyFail: 'Fehler: {m}' },
+    trash: { title: 'Kürzlich gelöschte To-dos', entry: 'Bleiben {d} Tage auf diesem Computer und lassen sich im Projekt wiederherstellen', open: 'Ansehen', loading: 'Wird geladen…', empty: 'Keine kürzlich gelöschten To-dos.', hint: 'Nur auf diesem Computer gespeichert und nach {d} Tagen automatisch gelöscht.', restore: 'Wiederherstellen', undo: 'Rückgängig', restored: 'Wiederhergestellt: {n}', top: 'Die Gruppe gibt es nicht mehr, daher steht es jetzt ganz oben', lost: 'Nicht wiederhergestellt: {n}. Schon wiederhergestellt oder abgelaufen', meta: 'Gelöscht am {d} · Tage übrig: {n}', gone: 'Dieses Projekt ist nicht mehr in Cindy', keepFailed: 'Nicht gelöscht: Die Sicherungskopie ließ sich nicht speichern' },
     remove: 'Löschen',
     app: 'Project Board', today: 'Heute', projects: 'Projekte', refresh: 'Aktualisieren', loading: 'Lädt…',
     failed: 'Fehler: {m}', retry: 'Erneut', emptyToday: 'Heute nichts offen', emptyTodos: 'Keine To-dos',
@@ -441,6 +481,9 @@ const STRINGS = {
   'pt-BR': {
     later: { btn: 'Adiar', set: 'Definir data', to: 'Adiar para', tomorrow: 'Amanhã', monday: 'Próxima segunda', pick: 'Escolher data…', ok: 'OK', repeatHint: 'Só esta ocorrência muda. Depois de marcar, a próxima conta a partir da nova data.', moved: 'Movida de {a} para {b}', added: 'Prazo definido para {b}' },
     stale: { title: 'Pendências esquecidas', entry: 'Só verifica os projetos ao abrir e lista as pendências sem mudanças há mais de {d} dias', open: 'Revisar', back: 'Voltar para Hoje', recheck: 'Verificar de novo', loading: 'Verificando…', hint: 'Pendências sem mudanças há mais de {d} dias, das mais antigas às mais novas. As que você mantiver não aparecem por {d} dias.', empty: 'Nenhuma pendência sem mudanças há mais de {d} dias.', keep: 'Manter', kept: 'Mantida. Não aparece por {d} dias', sure: 'Excluir?', sureSub: 'Excluir com {n} subpendências?', removed: 'Excluída', git: 'Sem mudanças há {n} dias · última alteração {d} (histórico do git)', file: 'Sem mudanças há pelo menos {n} dias · arquivo inalterado desde {d}', seen: 'Sem mudanças há pelo menos {n} dias · registrada pelo quadro desde {d}', done: 'Sem mudanças há {n} dias · última subpendência marcada em {d}', due: 'Atrasada há {n} dias', subs: 'Subpendências: {n}' },
+    pick: { title: 'Escolha algumas para hoje', count: '{n} sem data', go: 'Fazer hoje', more: 'Ver outras', set: 'Definida para hoje', empty: 'Essas já foram tratadas. Você pode ver outras.' },
+    batch: { select: 'Selecionar', cancel: 'Cancelar', picked: 'Selecionadas: {n}', due: 'Definir data', prio: 'Prioridade', done: 'Marcar', today: 'Hoje', sure: 'Excluir as pendências selecionadas ({n})?', subs: 'subpendências: {n}', sureNote: 'Elas ficam neste computador por {d} dias e podem ser restauradas.', changedN: 'Alteradas: {n}', doneN: 'Marcadas: {n}', removedN: 'Excluídas: {n}', spawned: 'Próximas ocorrências criadas: {n}', partTitle: '{ok} tratadas, {bad} não tratadas', partHint: 'Estas não foram alteradas:', why: 'Acabou de ser alterada em outro lugar. Atualize e selecione de novo', whyFail: 'Erro: {m}' },
+    trash: { title: 'Pendências excluídas recentemente', entry: 'Ficam neste computador por {d} dias e podem ser restauradas no projeto', open: 'Ver', loading: 'Carregando…', empty: 'Nenhuma pendência excluída recentemente.', hint: 'Guardadas só neste computador e apagadas automaticamente após {d} dias.', restore: 'Restaurar', undo: 'Desfazer', restored: 'Restauradas: {n}', top: 'O grupo não existe mais, então ela foi para o topo', lost: 'Não restauradas: {n}. Já restauradas ou expiradas', meta: 'Excluída em {d} · dias restantes: {n}', gone: 'Este projeto não está mais no Cindy', keepFailed: 'Não excluída: não foi possível salvar a cópia' },
     remove: 'Excluir',
     app: 'Project Board', today: 'Hoje', projects: 'Projetos', refresh: 'Atualizar', loading: 'Carregando…',
     failed: 'Falha: {m}', retry: 'Tentar', emptyToday: 'Nada para hoje', emptyTodos: 'Sem pendências',
@@ -465,6 +508,9 @@ const STRINGS = {
   'pt-PT': {
     later: { btn: 'Adiar', set: 'Definir data', to: 'Adiar para', tomorrow: 'Amanhã', monday: 'Próxima segunda-feira', pick: 'Escolher data…', ok: 'OK', repeatHint: 'Só muda esta ocorrência. Depois de a marcar, a próxima conta a partir da nova data.', moved: 'Movida de {a} para {b}', added: 'Prazo definido para {b}' },
     stale: { title: 'Tarefas esquecidas', entry: 'Só verifica os projetos ao abrir e lista as tarefas sem alterações há mais de {d} dias', open: 'Rever', back: 'Voltar a Hoje', recheck: 'Verificar novamente', loading: 'A verificar…', hint: 'Tarefas sem alterações há mais de {d} dias, das mais antigas para as mais recentes. As que mantiver não aparecem durante {d} dias.', empty: 'Nenhuma tarefa sem alterações há mais de {d} dias.', keep: 'Manter', kept: 'Mantida. Não aparece durante {d} dias', sure: 'Eliminar?', sureSub: 'Eliminar com {n} subtarefas?', removed: 'Eliminada', git: 'Sem alterações há {n} dias · última alteração {d} (histórico do git)', file: 'Sem alterações há pelo menos {n} dias · ficheiro inalterado desde {d}', seen: 'Sem alterações há pelo menos {n} dias · registada pelo quadro desde {d}', done: 'Sem alterações há {n} dias · última subtarefa marcada em {d}', due: 'Em atraso há {n} dias', subs: 'Subtarefas: {n}' },
+    pick: { title: 'Escolha algumas para hoje', count: '{n} sem data', go: 'Fazer hoje', more: 'Ver outras', set: 'Definida para hoje', empty: 'Estas já foram tratadas. Pode ver outras.' },
+    batch: { select: 'Selecionar', cancel: 'Cancelar', picked: 'Selecionadas: {n}', due: 'Definir data', prio: 'Prioridade', done: 'Marcar', today: 'Hoje', sure: 'Eliminar as tarefas selecionadas ({n})?', subs: 'subtarefas: {n}', sureNote: 'Ficam neste computador durante {d} dias e podem ser restauradas.', changedN: 'Alteradas: {n}', doneN: 'Marcadas: {n}', removedN: 'Eliminadas: {n}', spawned: 'Próximas ocorrências criadas: {n}', partTitle: '{ok} tratadas, {bad} não tratadas', partHint: 'Estas não foram alteradas:', why: 'Acabou de ser alterada noutro local. Atualize e selecione de novo', whyFail: 'Erro: {m}' },
+    trash: { title: 'Tarefas eliminadas recentemente', entry: 'Ficam neste computador durante {d} dias e podem ser restauradas no projeto', open: 'Ver', loading: 'A carregar…', empty: 'Nenhuma tarefa eliminada recentemente.', hint: 'Guardadas apenas neste computador e apagadas automaticamente após {d} dias.', restore: 'Restaurar', undo: 'Anular', restored: 'Restauradas: {n}', top: 'O grupo já não existe, por isso foi colocada no topo', lost: 'Não restauradas: {n}. Já restauradas ou expiradas', meta: 'Eliminada em {d} · dias restantes: {n}', gone: 'Este projeto já não está no Cindy', keepFailed: 'Não eliminada: não foi possível guardar a cópia' },
     remove: 'Eliminar',
     app: 'Project Board', today: 'Hoje', projects: 'Projetos', refresh: 'Atualizar', loading: 'A carregar…',
     failed: 'Falha: {m}', retry: 'Tentar', emptyToday: 'Nada para hoje', emptyTodos: 'Sem tarefas',
@@ -535,12 +581,19 @@ function call(op, args = {}, existingReqId) {
 }
 
 let toastTimer = null;
-function toast(msg) {
+// action：{ label, run } 时带一个按钮（撤销），多留几秒。
+function toast(msg, action) {
   const el = $('toast');
   el.textContent = msg;
+  if (action) {
+    const b = h('button', '', action.label);
+    b.type = 'button';
+    b.addEventListener('click', () => { el.hidden = true; action.run(); });
+    el.append(b);
+  }
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+  toastTimer = setTimeout(() => { el.hidden = true; }, action ? 12000 : 3200);
 }
 
 // 视图栈：root（tab: today | projects）→ project（ptab: todos | docs | tasks）→ reader（doc | note）
@@ -551,6 +604,9 @@ const state = {
   ptab: 'todos',
   reader: null, // { kind: 'doc'|'note', title, content, nextOffset, name, dir }
   stale: null, // 清理旧待办：{ items, total, next }；null = 没打开
+  trash: null, // 最近删除的待办，同上
+  picks: null, // 「挑几条今天做」：{ items, total }
+  sel: null, // 多选：key → { dir, line, text, title, repeat, children }；null = 不在多选
   sheetOpen: false,
   sheetTitle: '',
   todayData: null,
@@ -572,17 +628,19 @@ function openMobileTask(taskId) {
 }
 
 function syncNav() {
-  const canBack = Boolean(state.sheetOpen || state.reader || state.projectDir || state.stale);
+  const canBack = Boolean(state.sheetOpen || state.reader || state.projectDir || state.stale || state.trash);
   const title = state.sheetOpen ? state.sheetTitle
     : state.reader ? state.reader.title
       : state.projectDir ? state.projectLabel
         : state.stale ? (state.stale.loading ? S.stale.title : `${S.stale.title} (${state.stale.total})`)
-          : S.app;
+          : state.trash ? S.trash.title
+            : S.app;
   $('title').textContent = title;
   $('back').hidden = !canBack || state.sheetOpen;
-  $('top-tabs').hidden = Boolean(state.projectDir || state.reader || state.stale);
+  $('top-tabs').hidden = Boolean(state.projectDir || state.reader || state.stale || state.trash);
   $('proj-tabs').hidden = Boolean(!state.projectDir || state.reader);
-  $('fab').hidden = Boolean(state.reader || state.sheetOpen || state.stale);
+  $('fab').hidden = Boolean(state.reader || state.sheetOpen || state.stale || state.trash || state.sel);
+  renderBatchBar();
   $('tab-today').classList.toggle('on', state.tab === 'today');
   $('tab-projects').classList.toggle('on', state.tab === 'projects');
   $('ptab-todos').classList.toggle('on', state.ptab === 'todos');
@@ -593,9 +651,11 @@ function syncNav() {
 
 function goBack() {
   if (state.sheetOpen) { closeSheet(); return; }
+  if (state.sel) { stopSelecting(); return; }
   if (state.reader) { state.reader = null; render(); return; }
   if (state.projectDir) { state.projectDir = null; state.projectData = null; loadCurrent(); return; }
-  if (state.stale) { state.stale = null; loadCurrent(); }
+  if (state.stale) { state.stale = null; loadCurrent(); return; }
+  if (state.trash) { state.trash = null; loadCurrent(); }
 }
 
 const REP_MAP = { 'every day': 'repDay', 'every weekday': 'repWeekday', 'every week': 'repWeek', 'every 2 weeks': 'repBiweek', 'every month': 'repMonth', 'every year': 'repYear' };
@@ -656,6 +716,296 @@ async function doToggleTodo(dir, todo, nextDone) {
   await loadCurrent(true);
 }
 
+const writeError = (err) => (err.code === 'CHANGED' ? S.changed : /KEEP_FAILED/.test(err.message) ? S.trash.keepFailed : fmt(S.failed, { m: err.message }));
+
+// ---------- 多选批量处理：项目的待办和「放了很久的待办」共用 ----------
+// 多选时不跟着事件刷新，所以按行号记就够；真被改过的由电脑端按原文核对，改不了的会列出来。
+const selKey = (dir, t) => `${dir}\n${t.line}`;
+const BATCH_BYTES = 12 * 1024; // 宿主单条消息上限 48 KiB；没改成的要逐条带着原因回来，所以每段发小一点
+let batchBusy = false;
+
+function selectButton() {
+  const head = h('div', 'sel-head');
+  const b = h('button', 'icon-btn', state.sel ? S.batch.cancel : S.batch.select);
+  b.type = 'button';
+  b.addEventListener('click', () => { if (state.sel) stopSelecting(); else { state.sel = new Map(); render(); } });
+  head.append(b);
+  return head;
+}
+
+function stopSelecting() {
+  if (batchBusy) return;
+  state.sel = null;
+  if (state.stale) render();
+  else loadCurrent(true); // 补上多选期间跳过的刷新
+}
+
+function selectBox(dir, t, children) {
+  const key = selKey(dir, t);
+  const btn = h('button', `chk${state.sel.has(key) ? ' on' : ''}`);
+  btn.type = 'button';
+  btn.append(h('i', '', state.sel.has(key) ? '✓' : ''));
+  btn.setAttribute('aria-pressed', String(state.sel.has(key)));
+  btn.setAttribute('aria-label', S.batch.select);
+  btn.addEventListener('click', () => {
+    if (batchBusy) return;
+    if (!state.sel.delete(key)) state.sel.set(key, { dir, line: t.line, text: t.text, title: t.title || t.text, repeat: t.repeat, children });
+    const on = state.sel.has(key);
+    btn.classList.toggle('on', on);
+    btn.firstChild.textContent = on ? '✓' : '';
+    btn.setAttribute('aria-pressed', String(on));
+    renderBatchBar();
+  });
+  return btn;
+}
+
+function renderBatchBar() {
+  const bar = $('batch-bar');
+  bar.hidden = !state.sel || state.sheetOpen || Boolean(state.reader);
+  if (bar.hidden) { bar.replaceChildren(); document.querySelector('main').style.paddingBottom = ''; return; }
+  const B = S.batch;
+  const items = [...state.sel.values()];
+  const inner = h('div', 'in');
+  inner.append(h('span', 'n', fmt(B.picked, { n: items.length })));
+  const button = (label, cls, onClick) => {
+    const b = h('button', `act-btn${cls}`, label);
+    b.type = 'button';
+    b.disabled = !items.length || batchBusy;
+    b.addEventListener('click', onClick);
+    inner.append(b);
+  };
+  button(B.due, '', () => openDateSheet({ title: B.due, note: fmt(B.picked, { n: items.length }), today: true, repeat: items.some((t) => t.repeat), save: (due) => { closeSheet(); return runBatch(items, { due }); } }));
+  button(B.prio, '', () => {
+    const sheet = openSimpleSheet(B.prio, fmt(B.picked, { n: items.length }));
+    for (const value of ['high', 'medium', 'low', null]) {
+      const b = h('button', 'opt', value ? prioText(value) : S.none);
+      b.type = 'button';
+      b.addEventListener('click', () => { closeSheet(); runBatch(items, { priority: value }); });
+      sheet.append(b);
+    }
+  });
+  button(B.done, '', () => runBatch(items, { done: true }));
+  button(S.remove, ' danger', () => {
+    const sheet = openSimpleSheet(fmt(B.sure, { n: items.length }), '');
+    sheet.append(titleList(items.map((t) => [t.title, t.children ? fmt(B.subs, { n: t.children }) : ''])), h('p', 'sheet-note', fmt(B.sureNote, { d: KEEP_DAYS })));
+    const foot = h('div', 'sheet-foot');
+    const ok = h('button', 'btn-danger', S.remove);
+    ok.type = 'button';
+    ok.addEventListener('click', () => { closeSheet(); runBatch(items, { remove: true }); });
+    foot.append(h('span', ''), ok);
+    sheet.append(foot);
+  });
+  bar.replaceChildren(inner);
+  document.querySelector('main').style.paddingBottom = `${bar.offsetHeight + 16}px`; // 文案长时按钮会换行，别盖住最后一条
+}
+
+function titleList(rows) {
+  const ul = h('ul', '');
+  for (const [title, note] of rows) {
+    const li = h('li', '', title);
+    if (note) li.append(h('small', '', ` · ${note}`));
+    ul.append(li);
+  }
+  return ul;
+}
+
+/** 分段发给电脑端执行，合并结果：全部成功用提示条，有没改成的逐条列出来。 */
+async function runBatch(items, change) {
+  if (batchBusy || !items.length) return;
+  const B = S.batch;
+  batchBusy = true;
+  renderBatchBar();
+  const total = { changed: 0, spawned: 0, failed: [], deleted: [] };
+  // 同一个项目里先改下面的：上面还没改的行号不变。
+  const rest = items.map(({ dir, line, text, title }) => ({ dir, line, text, title })).sort((a, b) => a.dir.localeCompare(b.dir) || b.line - a.line);
+  while (rest.length) {
+    const part = [];
+    let bytes = 0;
+    while (rest.length) {
+      bytes += new TextEncoder().encode(JSON.stringify(rest[0])).length;
+      if (part.length && bytes > BATCH_BYTES) break;
+      part.push(rest.shift());
+    }
+    try {
+      const r = await call('mBatchTodos', { items: part.map(({ dir, line, text }) => ({ dir, line, text })), change });
+      total.changed += r.changed;
+      total.spawned += r.spawned;
+      total.failed.push(...r.failed);
+      total.deleted.push(...r.deleted);
+    } catch (err) {
+      total.failed.push(...part.map(({ dir, line, title }) => ({ dir, line, title, code: err.code || 'FAILED', message: err.message })));
+    }
+  }
+  batchBusy = false;
+  state.sel = null;
+  const done = [fmt(change.remove ? B.removedN : change.done ? B.doneN : B.changedN, { n: total.changed }), total.spawned ? fmt(B.spawned, { n: total.spawned }) : ''].filter(Boolean).join(' · ');
+  if (total.failed.length) {
+    const sheet = openSimpleSheet(fmt(B.partTitle, { ok: total.changed, bad: total.failed.length }), total.changed ? done : '');
+    sheet.append(h('p', 'sheet-note', B.partHint), titleList(total.failed.map((f) => [f.title, f.code === 'CHANGED' ? B.why : /KEEP_FAILED/.test(f.message) ? S.trash.keepFailed : fmt(B.whyFail, { m: f.message || f.code })])));
+    if (total.deleted.length) {
+      const undo = h('button', 'opt', S.trash.undo);
+      undo.type = 'button';
+      undo.addEventListener('click', () => { closeSheet(); restoreDeleted(total.deleted); });
+      sheet.append(undo);
+    }
+  } else if (total.deleted.length) toastDeleted(done, total.deleted);
+  else toast(done);
+  if (state.stale) {
+    if (total.failed.length) await openStale(); // 有对不上的就重新检查一遍
+    else {
+      const gone = new Set(items.map((t) => selKey(t.dir, t)));
+      state.stale.items = state.stale.items.filter((t) => !gone.has(selKey(t.project.id, t)));
+      state.stale.total -= items.length;
+      render();
+    }
+  } else await loadCurrent(true);
+}
+
+// ---------- 删除的待办：删完可以马上撤销，30 天内可以在「最近删除的待办」里恢复 ----------
+const KEEP_DAYS = 30; // 和 node/worker.cjs 的 KEEP_DELETED_MS 一致
+const toastDeleted = (text, groups) => toast(text, { label: S.trash.undo, run: () => restoreDeleted(groups) });
+
+async function restoreDeleted(groups) {
+  const T = S.trash;
+  const total = { restored: 0, top: 0, failed: 0 };
+  try {
+    // 分段发：每段最多 200 条，远低于单条消息上限。
+    for (const { dir, ids } of groups) {
+      for (let i = 0; i < ids.length; i += 200) {
+        const r = await call('mRestoreTodos', { groups: [{ dir, ids: ids.slice(i, i + 200) }] });
+        for (const key of Object.keys(total)) total[key] += r[key];
+      }
+    }
+    toast([total.restored ? fmt(T.restored, { n: total.restored }) : '', total.top ? T.top : '', total.failed ? fmt(T.lost, { n: total.failed }) : ''].filter(Boolean).join(' · '));
+  } catch (err) {
+    toast(err.code === 'UNKNOWN_PROJECT' ? T.gone : fmt(S.failed, { m: err.message }));
+  }
+  if (state.trash) await openTrash();
+  else if (state.stale) await openStale();
+  else await loadCurrent(true);
+}
+
+async function openTrash() {
+  const mine = { items: state.trash?.items || [], total: 0, next: null, loading: true };
+  state.trash = mine;
+  state.error = null;
+  render();
+  try {
+    Object.assign(mine, await call('mDeleted', { offset: 0 }));
+  } catch (err) {
+    if (state.trash === mine) state.error = err.message || err.code || 'FAILED';
+  }
+  mine.loading = false;
+  if (state.trash === mine) render();
+}
+
+function renderTrash(root) {
+  const T = S.trash;
+  const d = state.trash;
+  if (!d.items.length) { root.append(h('p', 'empty', d.loading ? T.loading : T.empty)); return; }
+  root.append(h('p', 'sheet-note list-note', fmt(T.hint, { d: KEEP_DAYS })));
+  const card = h('div', 'card');
+  for (const t of d.items) {
+    const row = h('div', 'row');
+    const body = h('div', 'body');
+    const at = new Date(t.at);
+    const when = fmt(T.meta, { d: `${mmdd(localDay(at))} ${at.toTimeString().slice(0, 5)}`, n: t.left });
+    body.append(h('span', 'title', t.title), h('span', 'meta', [t.label ?? t.folder, t.group, t.children ? fmt(S.batch.subs, { n: t.children }) : '', t.label === null ? T.gone : when].filter(Boolean).join(' · ')));
+    const b = h('button', 'act-btn', T.restore);
+    b.type = 'button';
+    b.disabled = t.label === null;
+    b.addEventListener('click', () => { b.disabled = true; restoreDeleted([{ dir: t.dir, ids: [t.id] }]); });
+    row.append(body, b);
+    card.append(row);
+  }
+  root.append(card);
+  if (d.next !== null) root.append(moreButton(d, 'mDeleted', () => state.trash === d));
+}
+
+/** 「加载更多」：接着读下一页，open() 为假（已经离开这一页）时不重画。 */
+function moreButton(d, op, open) {
+  const more = h('button', 'more-btn', S.loadMore);
+  more.type = 'button';
+  more.addEventListener('click', async () => {
+    more.disabled = true;
+    try {
+      const page = await call(op, { offset: d.next });
+      d.items.push(...page.items);
+      d.next = page.next;
+      if (open()) render();
+    } catch (err) {
+      toast(fmt(S.failed, { m: err.message }));
+      more.disabled = false;
+    }
+  });
+  return more;
+}
+
+// ---------- 挑几条今天做：只在打开「今天」和点「换一批」时算一次，点了「今天做」才定日期 ----------
+let pickSeen = [];
+let pickSeq = 0;
+async function loadPicks(more) {
+  const seq = ++pickSeq;
+  if (more) pickSeen.push(...state.picks.keys);
+  else { state.picks = null; pickSeen = []; }
+  try {
+    const res = await call('mPickTodos', { seen: pickSeen });
+    if (seq !== pickSeq) return;
+    if (res.restarted) pickSeen = [];
+    state.picks = { ...res, keys: res.items.map((t) => t.key) };
+  } catch (err) {
+    if (more) toast(fmt(S.failed, { m: err.message }));
+  }
+  if (state.tab === 'today' && state.todayData && !state.projectDir && !state.reader && !state.stale && !state.trash) render();
+}
+
+function renderPicks(root) {
+  const d = state.picks;
+  if (!d?.total) return false;
+  const P = S.pick;
+  const head = h('div', 'sec-head');
+  head.append(h('span', '', P.title), h('span', '', fmt(P.count, { n: d.total })));
+  root.append(head);
+  const card = h('div', 'card');
+  if (!d.items.length) card.append(h('p', 'empty', P.empty));
+  for (const t of d.items) {
+    const row = h('div', 'row');
+    const body = h('div', 'body');
+    body.append(h('span', 'title clamp', t.title));
+    const meta = h('span', 'meta');
+    if (t.repeat) meta.append(h('span', 'tag rep', repText(t.repeat)));
+    if (t.priority) meta.append(h('span', `tag pri-${t.priority}`, prioText(t.priority)));
+    meta.append(h('span', '', t.project.label));
+    body.append(meta);
+    const go = h('button', 'act-btn', P.go);
+    go.type = 'button';
+    go.addEventListener('click', async () => {
+      go.disabled = true;
+      try {
+        await call('mSetDue', { dir: t.project.id, line: t.line, text: t.text, due: localDay() });
+        toast(P.set);
+      } catch (err) {
+        toast(writeError(err));
+        if (err.code !== 'CHANGED') { go.disabled = false; return; }
+      }
+      // 定好的、刚被改过对不上的都从这一批里去掉，不重新挑。
+      d.items = d.items.filter((x) => x !== t);
+      d.total -= 1;
+      await loadCurrent(true);
+    });
+    row.append(body, go);
+    card.append(row);
+  }
+  if (d.total > d.items.length) {
+    const more = h('button', 'more-btn', P.more);
+    more.type = 'button';
+    more.addEventListener('click', () => { more.disabled = true; loadPicks(true); });
+    card.append(more);
+  }
+  root.append(card);
+  return true;
+}
+
 function taskRow(t, showProject) {
   const dotCls = t.status === 'error' ? 'err' : t.status === 'awaiting' ? 'att' : t.status === 'running' ? 'run' : t.status === 'done' ? 'done' : 'idle';
   const btn = h('button', 'row tap');
@@ -698,6 +1048,8 @@ function renderTodayView(root) {
     root.append(card);
   }
 
+  if (renderPicks(root)) sections += 1;
+
   if (d.tickable?.length) {
     sections += 1;
     root.append(h('div', 'sec-head', `${S.tickable} (${d.tickable.length})`));
@@ -739,14 +1091,16 @@ function renderTodayView(root) {
 
   if (!sections) root.append(h('p', 'empty', S.emptyToday));
 
-  const entry = h('button', 'row tap');
-  entry.type = 'button';
-  const text = h('span', 'body');
-  text.append(h('span', 'title', S.stale.title), h('span', 'meta', fmt(S.stale.entry, { d: STALE_DAYS })));
-  entry.append(text, h('span', 'chev', '›'));
-  entry.addEventListener('click', openStale);
   const entryCard = h('div', 'card');
-  entryCard.append(entry);
+  for (const [title, note, open] of [[S.stale.title, fmt(S.stale.entry, { d: STALE_DAYS }), openStale], [S.trash.title, fmt(S.trash.entry, { d: KEEP_DAYS }), openTrash]]) {
+    const entry = h('button', 'row tap');
+    entry.type = 'button';
+    const text = h('span', 'body');
+    text.append(h('span', 'title', title), h('span', 'meta', note));
+    entry.append(text, h('span', 'chev', '›'));
+    entry.addEventListener('click', open);
+    entryCard.append(entry);
+  }
   root.append(entryCard);
 }
 
@@ -771,34 +1125,60 @@ function postponeButton(dir, todo, after, postpone = Boolean(todo.due)) {
 }
 
 function openPostpone(dir, todo, after, postpone) {
-  const today = localDay();
+  openDateSheet({
+    title: postpone ? S.later.to : S.later.set,
+    note: [todo.title || todo.text, todo.due ? mmdd(todo.due) : ''].filter(Boolean).join(' · '),
+    due: todo.due,
+    repeat: todo.repeat,
+    save: async (due) => {
+      let ok = true;
+      try {
+        const res = await call('mSetDue', { dir, line: todo.line, text: todo.text, due });
+        toast(res.from ? fmt(S.later.moved, { a: mmdd(res.from), b: mmdd(due) }) : fmt(S.later.added, { b: mmdd(due) }));
+      } catch (err) {
+        ok = false;
+        toast(err.code === 'CHANGED' ? S.changed : fmt(S.failed, { m: err.message }));
+      }
+      closeSheet();
+      await after(ok);
+    },
+  });
+}
+
+/** 打开一个只有标题和说明的抽屉，返回抽屉节点，内容由调用方接着放。 */
+function openSimpleSheet(title, note) {
   const sheet = h('div', 'sheet');
-  const title = postpone ? S.later.to : S.later.set;
   const head = h('div', 'sheet-head');
   const close = h('button', 'icon-btn', S.close);
   close.type = 'button';
   close.addEventListener('click', closeSheet);
   head.append(h('h2', '', title), close);
-  sheet.append(head, h('div', 'meta', [todo.title || todo.text, todo.due ? mmdd(todo.due) : ''].filter(Boolean).join(' · ')));
-  const save = async (due) => {
+  sheet.append(head);
+  if (note) sheet.append(h('div', 'meta', note));
+  state.sheetOpen = true;
+  state.sheetTitle = title;
+  syncNav();
+  const wrap = $('sheet-wrap');
+  wrap.replaceChildren(sheet);
+  wrap.onclick = (e) => { if (e.target === wrap) closeSheet(); };
+  wrap.hidden = false;
+  return sheet;
+}
+
+/** 选日期的抽屉：today 为真时多一项「今天」（批量定日期用）。 */
+function openDateSheet({ title, note, due = null, repeat, today: withToday, save }) {
+  const today = localDay();
+  const sheet = openSimpleSheet(title, note);
+  const pick = (day) => {
     sheet.querySelectorAll('button, input').forEach((el) => { el.disabled = true; });
-    let ok = true;
-    try {
-      const res = await call('mSetDue', { dir, line: todo.line, text: todo.text, due });
-      toast(res.from ? fmt(S.later.moved, { a: mmdd(res.from), b: mmdd(due) }) : fmt(S.later.added, { b: mmdd(due) }));
-    } catch (err) {
-      ok = false;
-      toast(err.code === 'CHANGED' ? S.changed : fmt(S.failed, { m: err.message }));
-    }
-    closeSheet();
-    await after(ok);
+    return save(day);
   };
-  for (const { key, day } of postponeOptions(today, todo.due)) {
-    const b = h('button', 'opt', S.later[key]);
+  for (const { key, day } of [...(withToday ? [{ key: 'today', day: today }] : []), ...postponeOptions(today, due)]) {
+    const b = h('button', 'opt', key === 'today' ? S.batch.today : S.later[key]);
     b.type = 'button';
     const week = new Intl.DateTimeFormat(document.documentElement.lang, { weekday: 'short' }).format(new Date(`${day}T12:00:00`));
     b.append(h('span', '', key === 'monday' ? mmdd(day) : `${mmdd(day)} ${week}`));
-    b.addEventListener('click', () => save(day));
+    b.addEventListener('click', () => pick(day));
     sheet.append(b);
   }
   const form = h('form', 'opt');
@@ -809,16 +1189,9 @@ function openPostpone(dir, todo, after, postpone) {
   input.setAttribute('aria-label', S.later.pick);
   const ok = h('button', 'act-btn', S.later.ok);
   form.append(h('span', '', S.later.pick), input, ok);
-  form.addEventListener('submit', (e) => { e.preventDefault(); if (input.value >= today) save(input.value); });
+  form.addEventListener('submit', (e) => { e.preventDefault(); if (input.value >= today) pick(input.value); });
   sheet.append(form);
-  if (todo.repeat) sheet.append(h('p', 'sheet-note', S.later.repeatHint));
-  state.sheetOpen = true;
-  state.sheetTitle = title;
-  syncNav();
-  const wrap = $('sheet-wrap');
-  wrap.replaceChildren(sheet);
-  wrap.onclick = (e) => { if (e.target === wrap) closeSheet(); };
-  wrap.hidden = false;
+  if (repeat) sheet.append(h('p', 'sheet-note', S.later.repeatHint));
 }
 
 // ---------- 清理旧待办：点开和点「刷新」时才检查，逐条处理，绝不自动删 ----------
@@ -827,6 +1200,7 @@ const STALE_DAYS = 30; // 和 main.js 的 STALE_DAYS 一致
 async function openStale() {
   const mine = { items: [], total: 0, next: null, loading: true };
   state.stale = mine;
+  state.sel = null;
   state.error = null;
   render();
   try {
@@ -843,28 +1217,13 @@ function renderStale(root) {
   const d = state.stale;
   if (d.loading) { root.append(h('p', 'empty', T.loading)); return; }
   if (!d.items.length && d.next === null) { root.append(h('p', 'empty', fmt(T.empty, { d: STALE_DAYS }))); return; }
-  root.append(h('p', 'sheet-note', fmt(T.hint, { d: STALE_DAYS })));
+  root.append(h('p', 'sheet-note', fmt(T.hint, { d: STALE_DAYS })), selectButton());
   let group = null;
   for (const t of d.items) {
     if (group !== t.project.id) { group = t.project.id; root.append(h('div', 'sec-head', t.project.label)); }
     root.append(staleCard(t));
   }
-  if (d.next === null) return;
-  const more = h('button', 'more-btn', S.loadMore);
-  more.type = 'button';
-  more.addEventListener('click', async () => {
-    more.disabled = true;
-    try {
-      const page = await call('mStale', { offset: d.next });
-      d.items.push(...page.items);
-      d.next = page.next;
-      if (state.stale === d) render();
-    } catch (err) {
-      toast(fmt(S.failed, { m: err.message }));
-      more.disabled = false;
-    }
-  });
-  root.append(more);
+  if (d.next !== null) root.append(moreButton(d, 'mStale', () => state.stale === d));
 }
 
 function staleCard(t) {
@@ -883,10 +1242,11 @@ function staleCard(t) {
     card.querySelectorAll('button').forEach((el) => { el.disabled = true; });
     try {
       const res = await call(op, args);
-      toast(res?.nextRecurring ? fmt(S.spawned, { d: res.nextRecurring.due }) : message);
+      if (res?.deletedId) toastDeleted(message, [{ dir: t.project.id, ids: [res.deletedId] }]);
+      else toast(res?.nextRecurring ? fmt(S.spawned, { d: res.nextRecurring.due }) : message);
       finish(true);
     } catch (err) {
-      toast(err.code === 'CHANGED' ? S.changed : fmt(S.failed, { m: err.message }));
+      toast(writeError(err));
       if (err.code === 'CHANGED') finish(false);
       else if (state.stale) render();
     }
@@ -901,6 +1261,11 @@ function staleCard(t) {
   const meta = h('span', 'meta', [fmt(T[t.from], { n: t.days, d: mmdd(t.since) }), t.children ? fmt(T.subs, { n: t.children }) : ''].filter(Boolean).join(' · '));
   body.append(h('span', 'title', t.title || t.text), meta);
   const top = h('div', 'top');
+  if (state.sel) {
+    top.append(selectBox(t.project.id, t, t.children), body);
+    card.append(top);
+    return card; // 多选时不显示单条操作
+  }
   top.append(makeCheckbox(false, () => run('mToggleTodo', { ...where, done: true }, S.ticked)), body);
   let armed = null;
   const remove = button(S.remove, ' danger', () => {
@@ -1002,14 +1367,16 @@ function renderProjectDetail(root) {
         addBtn.disabled = false;
       }
     });
-    root.append(form);
+    if (!state.sel) root.append(form);
 
     if (!d.todos?.length) { root.append(h('p', 'empty', S.emptyTodos)); return; }
+    if (state.sel || d.openCount) root.append(selectButton());
     const card = h('div', 'card');
     const today = localDay();
-    for (const t of d.todos) {
+    const subCount = (t) => d.todos.filter((c) => c.parent === t.line).reduce((n, c) => n + 1 + subCount(c), 0);
+    for (const t of state.sel ? d.todos.filter((x) => !x.done) : d.todos) {
       const row = h('div', `row${t.done ? ' done' : ''}${t.parent !== null && t.parent !== undefined ? ' sub' : ''}`);
-      const chk = makeCheckbox(t.done, () => doToggleTodo(state.projectDir, t, !t.done));
+      const chk = state.sel ? selectBox(state.projectDir, t, subCount(t)) : makeCheckbox(t.done, () => doToggleTodo(state.projectDir, t, !t.done));
       const body = h('div', 'body');
       body.append(h('span', 'title', t.title || t.text));
       const meta = h('span', 'meta');
@@ -1025,13 +1392,13 @@ function renderProjectDetail(root) {
       if (meta.childNodes.length) body.append(meta);
       row.append(chk, body);
       const acts = h('div', 'acts-col');
-      if (t.canTick) {
+      if (t.canTick && !state.sel) {
         const ok = h('button', 'tick-ok', S.tickOk);
         ok.type = 'button';
         ok.addEventListener('click', () => doToggleTodo(state.projectDir, t, true));
         acts.append(ok);
       }
-      if (!t.done) acts.append(postponeButton(state.projectDir, t, () => loadCurrent(true)));
+      if (!t.done && !state.sel) acts.append(postponeButton(state.projectDir, t, () => loadCurrent(true)));
       if (acts.childNodes.length) row.append(acts);
       card.append(row);
     }
@@ -1149,11 +1516,12 @@ function render() {
     root.append(box, retry);
     return;
   }
-  if (state.loading && !state.stale && !(state.projectDir ? state.projectData : state.tab === 'today' ? state.todayData : state.projectsData)) {
+  if (state.loading && !state.stale && !state.trash && !(state.projectDir ? state.projectData : state.tab === 'today' ? state.todayData : state.projectsData)) {
     root.append(h('p', 'empty', S.loading));
     return;
   }
   if (state.stale) renderStale(root);
+  else if (state.trash) renderTrash(root);
   else if (state.projectDir) renderProjectDetail(root);
   else if (state.tab === 'today') renderTodayView(root);
   else renderProjectsView(root);
@@ -1162,11 +1530,13 @@ function render() {
 let refreshTimer = null;
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => { if (!state.sheetOpen && !state.reader && !state.stale) loadCurrent(true); }, 450);
+  refreshTimer = setTimeout(() => { if (!state.sheetOpen && !state.reader && !state.stale && !state.trash && !state.sel) loadCurrent(true); }, 450);
 }
 
 async function loadCurrent(silent = false) {
   if (state.stale) { if (!silent) await openStale(); return; } // 清理页不跟着定时刷新重查
+  if (state.trash) { if (!silent) await openTrash(); return; }
+  if (state.sel) { if (silent) return; state.sel = null; } // 多选时不重画，免得列表变了选错
   state.error = null;
   if (!silent) { state.loading = true; render(); }
   try {
@@ -1181,7 +1551,7 @@ async function loadCurrent(silent = false) {
     state.error = err.message || err.code || 'FAILED';
   } finally {
     state.loading = false;
-    if (!state.stale || !silent) render();
+    if (!(state.stale || state.trash || state.sel) || !silent) render();
   }
 }
 
@@ -1347,17 +1717,18 @@ async function init() {
 
   $('back').addEventListener('click', goBack);
   $('refresh').addEventListener('click', () => loadCurrent());
-  $('tab-today').addEventListener('click', () => { state.tab = 'today'; loadCurrent(); });
+  $('tab-today').addEventListener('click', () => { state.tab = 'today'; loadPicks(); loadCurrent(); });
   $('tab-projects').addEventListener('click', () => { state.tab = 'projects'; loadCurrent(); });
   $('ptab-todos').addEventListener('click', () => { state.ptab = 'todos'; render(); });
-  $('ptab-docs').addEventListener('click', () => { state.ptab = 'docs'; render(); });
-  $('ptab-tasks').addEventListener('click', () => { state.ptab = 'tasks'; render(); });
+  $('ptab-docs').addEventListener('click', () => { state.ptab = 'docs'; state.sel = null; render(); });
+  $('ptab-tasks').addEventListener('click', () => { state.ptab = 'tasks'; state.sel = null; render(); });
   $('fab').addEventListener('click', openSheet);
 
   window.cindyMobile?.onBack?.(goBack);
   window.cindyMobile?.onLifecycle?.((active) => { if (active) loadCurrent(true); });
 
   initChannel();
+  loadPicks();
   await loadCurrent();
 }
 

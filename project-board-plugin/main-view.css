@@ -83,7 +83,14 @@ button.more:hover { color: var(--fg); background: none; }
 input.edit, .todo-add input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px; }
 .todo-add { display: flex; gap: 8px; margin-bottom: 8px; }
 .head-acts { display: flex; gap: 6px; }
-.select-bar { display: flex; justify-content: flex-end; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.select-bar { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.batch-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-right: auto; }
+.batch-acts .danger { color: var(--danger); }
+.select-bar button { padding: 1px 10px; font-size: 12px; }
+.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.stale-bar { position: sticky; bottom: 0; padding-bottom: 10px; background: var(--card); }
+.stale-bar .count { color: var(--muted); font-size: 12px; }
+.stale-bar .batch-acts { margin: 0; }
 .intro-edit { display: flex; flex-direction: column; gap: 8px; height: 100%; }
 .intro-edit textarea { flex: 1; width: 100%; min-height: 160px; font: 12px/1.6 ui-monospace, monospace; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; resize: vertical; }
 details.done-list summary, details.config-files summary { color: var(--muted); font-size: 12px; cursor: pointer; margin-top: 8px; }
@@ -144,6 +151,7 @@ dialog.wide { width: min(880px, 94vw); }
 .scroll { max-height: 60vh; overflow: auto; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px; max-width: 90vw; box-shadow: 0 4px 16px rgba(0,0,0,.12); }
+.toast button { margin-left: 10px; }
 /* 导出 */
 .export-opt { display: flex; gap: 6px; align-items: center; font-size: 12px; margin-bottom: 8px; }
 /* 待办旁的任务状态 */
