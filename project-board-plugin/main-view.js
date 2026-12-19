@@ -2561,12 +2561,22 @@ async function loadReportState() {
   reportState = await call('reportSettings').catch(() => reportState);
 }
 
+/** 「今天」页刚读到的待办比项目栏沿用的摘要新：待办数和到期数跟着更新，不用再读一遍摘要。 */
+function updateRailTodos(rows) {
+  for (const { project, todos } of rows) {
+    const s = stats.get(project.id);
+    if (todos && s?.summary) s.summary = { ...s.summary, openTodos: todos.length, due: todos.filter((t) => t.due) };
+  }
+  renderRail();
+}
+
 async function loadToday() {
   if (staleOpen || trashOpen) return; // 正在清理旧待办或看最近删除的：定时刷新和任务事件不重画，也不重新查 git
   $('board').hidden = true;
   $('overview').hidden = true;
   $('path').hidden = true;
   const [data] = await Promise.allSettled([call('todayData'), loadReportState(), loadStats(false)]);
+  if (data.status === 'fulfilled') updateRailTodos(data.value.rows);
   if (view !== 'today') return;
   if (data.status === 'rejected') {
     notice(fmt(S.failed, { m: data.reason.message }));

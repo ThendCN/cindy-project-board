@@ -125,7 +125,7 @@ function boot({ projects, kv = {}, locale = 'zh-CN', Clock = Date }) {
     return list.slice(beforeLen).find((e) => e.type === 'res' && e.reqId === reqId);
   };
 
-  return { api, tool, op, store, titles, channelEvents, methods, flags, puts: () => puts };
+  return { api, tool, op, channel: (name) => channels.get(name), store, titles, channelEvents, methods, flags, puts: () => puts };
 }
 
 const TODOS = '.cindy/todos.md';
@@ -480,6 +480,70 @@ test('路径越界：留底目录或待办文件指向别处时不删、不写�
   const left = ok(await h.op(D, 'deletedTodos')).items;
   assert.deepEqual(left.map((x) => [x.title, x.label]), [['庚', null]]);
   assert.equal((await h.op(D, 'restoreTodos', { groups: again })).code, 'UNKNOWN_PROJECT');
+});
+
+// ---------- 桌面页面：真实的 main-view.js 接到真实的 main.js 和工作进程，DOM 用最小的替身 ----------
+class El {
+  constructor(tag = 'div') { Object.assign(this, { tagName: tag.toUpperCase(), kids: [], on: {}, dataset: {}, style: {}, attrs: {}, className: '', value: '', hidden: false }); }
+  get classList() { return { add() {}, remove() {}, toggle() {}, contains: () => false }; }
+  get textContent() { return this.kids.map((k) => (k instanceof El ? k.textContent : String(k))).join(''); }
+  set textContent(v) { this.kids = [String(v)]; }
+  set innerHTML(v) { this.kids = []; }
+  get children() { return this.kids.filter((k) => k instanceof El); }
+  append(...kids) { this.kids.push(...kids); }
+  replaceChildren(...kids) { this.kids = kids; }
+  addEventListener(type, fn) { (this.on[type] ||= []).push(fn); }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  contains() { return false; }
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  all() { return this.kids.flatMap((k) => (k instanceof El ? [k, ...k.all()] : [])); }
+  click() { return Promise.all((this.on.click || []).map((fn) => fn({ stopPropagation() {}, preventDefault() {} }))); }
+}
+
+async function openDesktop(h) {
+  const ids = new Map();
+  const $ = (id) => { if (!ids.has(id)) ids.set(id, new El()); return ids.get(id); };
+  const document = Object.assign(new El('document'), { getElementById: $, createElement: (tag) => new El(tag), querySelector: () => new El(), body: new El('body'), documentElement: new El('html'), scrollingElement: { scrollTop: 0 }, activeElement: null });
+  const src = ['main-view-i18n.js', 'main-view.js'].map((f) => fs.readFileSync(path.join(PLUGIN, f), 'utf8')).join('\n');
+  let page;
+  class Channel { constructor() { page = this; } postMessage(data) { h.channel(D).onmessage({ data }); } }
+  const list = h.channelEvents[D];
+  list.push = (msg) => { Array.prototype.push.call(list, msg); setImmediate(() => page.onmessage({ data: structuredClone(msg) })); return list.length; };
+  const fetch = async () => ({ ok: true, json: async () => ({ context: { locale: 'zh-CN' } }) });
+  const later = (fn, ms) => setTimeout(fn, ms).unref();
+  new Function('document', 'window', 'BroadcastChannel', 'fetch', 'localStorage', 'setInterval', 'setTimeout', 'Option', src)(
+    document, new El('window'), Channel, fetch, { getItem: (k) => (k === 'project-board:last' ? '__today__' : null), setItem() {}, removeItem() {} }, () => 0, later, El);
+  const until = async (what, fn) => {
+    for (let i = 0; i < 300; i++) {
+      const hit = fn();
+      if (hit) return hit;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error(`没等到：${what}；左侧「${$('rail').textContent}」，页面「${$('today').textContent}」`);
+  };
+  return { $, until };
+}
+
+test('回归：点「今天做」后，左侧「今天」的到期数马上跟着变，不多读项目摘要', async () => {
+  const a = makeProject('甲', { [TODOS]: `- [ ] 已到期 📅 ${today}\n- [ ] 没日期的\n` });
+  const b = makeProject('乙', { [TODOS]: '- [ ] 另一条\n' });
+  const h = boot({ projects: [a, b] });
+  const { $, until } = await openDesktop(h);
+  const rail = () => $('rail').kids[0]?.textContent;
+  const row = (title) => $('today').all().find((x) => /today-row/.test(x.className) && x.textContent.includes(title));
+  const button = (el, label) => el?.all().find((x) => x.tagName === 'BUTTON' && x.textContent === label);
+  await until('挑选列出来', () => button(row('没日期的'), '今天做') && rail() === '今天1 到期');
+
+  h.methods.length = 0;
+  button(row('没日期的'), '今天做').click();
+  await until('左侧变成 2 到期', () => rail() === '今天2 到期');
+  assert.match(read(a), new RegExp(`- \\[ \\] 没日期的 📅 ${today}`));
+  button(await until('另一条', () => row('另一条')), '今天做').click();
+  await until('左侧变成 3 到期', () => rail() === '今天3 到期');
+  assert.ok(!h.methods.includes('project/summary'), '用「今天」页刚读到的待办更新，不另外读摘要');
+  assert.ok(!h.methods.includes('project/pickable'), '不重新挑');
 });
 
 // ---------- 4. 手机、文案、清单 ----------
