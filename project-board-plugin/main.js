@@ -24,7 +24,7 @@ async function requireProject(dir) {
 }
 
 async function node(method, params) {
-  await requireProject(params.dir);
+  if (method.startsWith('project/')) await requireProject(params.dir);
   const response = await cindy.node.request({ method, params, timeoutMs: 30000 });
   if (!response.ok) throw codeError('NODE_FAILED', response.message);
   return response.result;
@@ -347,6 +347,24 @@ async function syncTodoLink(dir, change, result, text) {
   else if (result.item) await renameTodoLink(dir, from, result.item.text);
 }
 
+/** 批量改完一个项目的待办后整理关联，规则同 syncTodoLink，只写一次。 */
+async function syncTodoLinks(dir, change, results) {
+  const touched = results.filter((r) => r.ok && r.before !== r.after);
+  if (!touched.length) return;
+  await changeTodoLinks((links) => {
+    const bucket = links[dir];
+    let changed = false;
+    for (const { before, after } of touched) {
+      const hit = findTodoLinkEntry(bucket, { text: before, title: stripTodoMarks(before) });
+      if (!hit) continue;
+      delete bucket[hit.key];
+      if (after && change.done !== true) bucket[after] = hit.entry;
+      changed = true;
+    }
+    return changed;
+  }).catch(() => {});
+}
+
 async function dismissTodoTick({ dir, text, at }) {
   await requireProject(dir);
   if (typeof text !== 'string' || !text || !Number.isFinite(at)) throw codeError('INVALID_ITEMS');
@@ -519,6 +537,112 @@ async function portfolioSources() {
   return { inbox: inbox && { id: inbox.id, label: inbox.label }, cases };
 }
 
+// ---------- 批量处理待办、恢复删除的待办：可以跨项目，逐个项目交给工作进程 ----------
+const BATCH_BYTES = 96 * 1024; // 宿主单次 Node 请求上限 256 KiB
+
+/**
+ * 对选中的待办做同一个改动。一个项目出错不影响别的项目；没改成的逐条交回，从不当成全部成功。
+ * 返回 { changed, spawned, failed:[{dir,line,title,code,message}], deleted:[{dir,ids}] }。
+ */
+async function batchTodos({ items, change }) {
+  if (!Array.isArray(items) || !items.length || items.length > 1000
+    || items.some((x) => typeof x?.dir !== 'string' || !Number.isInteger(x.line) || typeof x.text !== 'string')) throw codeError('INVALID_ITEMS');
+  const keys = Object.keys(change || {});
+  if (keys.length !== 1 || !(typeof change.due === 'string' || change.priority !== undefined || change.done === true || change.remove === true)) throw codeError('INVALID_ARGS');
+  const byDir = new Map();
+  for (const x of items) byDir.set(x.dir, [...(byDir.get(x.dir) || []), { line: x.line, text: x.text }]);
+  const out = { changed: 0, spawned: 0, failed: [], deleted: [] };
+  for (const [dir, list] of byDir) {
+    // 分段时先改下面的，上面还没改的行号不变。
+    list.sort((a, b) => b.line - a.line);
+    for (let start = 0; start < list.length;) {
+      let end = start;
+      for (let bytes = 0; end < list.length; end++) {
+        bytes += new TextEncoder().encode(JSON.stringify(list[end])).length;
+        if (end > start && bytes > BATCH_BYTES) break;
+      }
+      const part = list.slice(start, end);
+      start = end;
+      const results = await node('project/batch-todos', { dir, items: part, change })
+        .then((r) => r.results, (err) => part.map(() => ({ ok: false, code: err.code || 'FAILED', message: err.message })));
+      part.forEach(({ line, text }, i) => {
+        const r = results[i];
+        if (r.ok) out.changed += 1;
+        else out.failed.push({ dir, line, title: stripTodoMarks(text).slice(0, 180), code: r.code, ...(r.message ? { message: r.message.slice(0, 120) } : {}) });
+        if (r.nextDue) out.spawned += 1;
+      });
+      const ids = results.filter((r) => r.deletedId).map((r) => r.deletedId);
+      if (ids.length) out.deleted.push({ dir, ids });
+      await syncTodoLinks(dir, change, results);
+    }
+  }
+  return out;
+}
+
+/** 最近删除的待办。label 为 null：项目已不在 Cindy 里，恢复不了。 */
+async function deletedTodos() {
+  const [{ items }, all] = await Promise.all([node('deleted/list', {}), listProjects()]);
+  const labels = new Map(all.map((p) => [p.id, p.label]));
+  return { items: items.map((x) => ({ ...x, label: labels.get(x.dir) ?? null, folder: baseName(x.dir) })) };
+}
+
+/** groups：[{dir, ids}]。返回 { restored, top, failed }，top 是原来的分组已不在、放到最上面的条数。 */
+async function restoreTodos({ groups }) {
+  if (!Array.isArray(groups) || !groups.length || groups.some((g) => typeof g?.dir !== 'string' || !Array.isArray(g.ids))) throw codeError('INVALID_ITEMS');
+  const out = { restored: 0, top: 0, failed: 0 };
+  let error = null;
+  for (const { dir, ids } of groups) {
+    const results = await node('project/restore-todos', { dir, ids }).then((r) => r.results, (err) => { error = err; return ids.map(() => ({ ok: false })); });
+    for (const r of results) {
+      if (!r.ok) out.failed += 1;
+      else { out.restored += 1; if (r.placed === 'top') out.top += 1; }
+    }
+  }
+  if (error && !out.restored) throw error;
+  return out;
+}
+
+// ---------- 「今天」页挑待办：没定日期的里面一次挑 5 条给用户选，从不自动排期 ----------
+// 只在打开「今天」页和点「换一批」时算，要读每个项目的待办并查一次 git，不进定时刷新。
+const PICK_SIZE = 5;
+const PICK_PER_PROJECT = 2;
+const PICK_RANK = { high: 0, medium: 1, low: 3 }; // 没标的排在「低」前面
+
+/**
+ * groups：[{ project, at, todos }]，at 是项目最近一次动静。先按重要程度，再按项目动静，同项目按原来的先后；
+ * 同一个项目先最多给 2 条，别的项目凑不满 5 条时才多给。seen 里的（已经看过的）跳过；全看过了就从头再来。
+ */
+function pickBatch(groups, seen = []) {
+  const all = groups.flatMap(({ project, at, todos }) => todos.map((t) => ({ project, at, ...t, key: textHash(`${project.id}\n${t.text}`) })))
+    .sort((a, b) => (PICK_RANK[a.priority] ?? 2) - (PICK_RANK[b.priority] ?? 2) || b.at - a.at || a.project.id.localeCompare(b.project.id) || a.line - b.line);
+  const skip = new Set(seen);
+  let pool = all.filter((t) => !skip.has(t.key));
+  const restarted = !pool.length && all.length > 0;
+  if (restarted) pool = all;
+  const count = new Map();
+  const first = pool.filter((t) => {
+    const n = count.get(t.project.id) || 0;
+    count.set(t.project.id, n + 1);
+    return n < PICK_PER_PROJECT;
+  }).slice(0, PICK_SIZE);
+  const chosen = new Set([...first, ...pool.filter((t) => !first.includes(t)).slice(0, PICK_SIZE - first.length)]);
+  return { items: pool.filter((t) => chosen.has(t)).map(({ at, ...t }) => t), total: all.length, restarted };
+}
+
+async function pickTodos({ seen = [] } = {}) {
+  if (!Array.isArray(seen) || seen.length > 5000) throw codeError('INVALID_ITEMS');
+  const [all, layout] = await Promise.all([listProjects(), readLayout()]); // 读不到归档设置时不列，免得把归档的项目带出来
+  const groups = [];
+  // 逐个项目读：单插件的在途 Node 请求有上限。读不到的项目跳过。
+  for (const p of all.filter((x) => !layout.archived[x.id])) {
+    const res = await node('project/pickable', { dir: p.id }).catch(() => null);
+    if (!res?.todos.length) continue;
+    const active = (await taskList(p.id)).map((t) => t.lastActivityAt || 0);
+    groups.push({ project: { id: p.id, label: p.label }, at: Math.max(res.at, ...active), todos: res.todos });
+  }
+  return pickBatch(groups, seen);
+}
+
 // 在主视图里改了待办：到期提醒和工具栏按钮的数字跟着重算（主视图自己会重读）。
 function todosTouched(result) {
   scheduleDue();
@@ -551,6 +675,10 @@ const OPS = {
     await syncTodoLink(args.dir, args.change, r, args.text);
     return todosTouched(r);
   }),
+  batchTodos: (args) => batchTodos(args).then(todosTouched),
+  deletedTodos,
+  restoreTodos: (args) => restoreTodos(args).then(todosTouched),
+  pickTodos,
   addTodo: (args) => node('project/add-todo', args).then(todosTouched),
   addNote: (args) => node('project/add-note', args).then((r) => { scheduleDue(); return r; }),
   removeNote: (args) => node('project/remove-note', args).then((r) => { scheduleDue(); return r; }),
@@ -1817,8 +1945,11 @@ function scheduleDue(delay = 1500) {
 function scheduleMidnight() {
   const now = new Date();
   const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5);
-  background(setTimeout(() => { scheduleDue(0); scheduleMidnight(); }, next - now));
+  background(setTimeout(() => { scheduleDue(0); purgeDeleted(); scheduleMidnight(); }, next - now));
 }
+
+// 删除的待办留底满 30 天清掉：启动后一次，每天过零点一次。
+const purgeDeleted = () => node('deleted/purge', {}).catch(() => {});
 
 // ---------- 清理旧待办：超过 30 天没动的，逐条由用户选保留、推迟或删除，从不自动处理 ----------
 // 待办没有创建日期。依据有三种，取能确定的最早日期：git 里这一行上次改动、文件修改时间、看板自己的记录。
@@ -2298,15 +2429,26 @@ async function mobileReadNote({ dir, id }) {
 let staleScan = null;
 async function mobileStale({ offset = 0 }) {
   if (!offset || !staleScan) staleScan = (await staleTodos()).items;
+  return mobilePage(staleScan, offset);
+}
+
+// 最近删除的待办，分页办法同上。
+let deletedScan = null;
+async function mobileDeleted({ offset = 0 }) {
+  if (!offset || !deletedScan) deletedScan = (await deletedTodos()).items;
+  return mobilePage(deletedScan, offset);
+}
+
+function mobilePage(list, offset) {
   const items = [];
   let bytes = 0;
   let at = Number.isInteger(offset) && offset > 0 ? offset : 0;
-  for (; at < staleScan.length; at++) {
-    bytes += utf8Bytes(staleScan[at]);
+  for (; at < list.length; at++) {
+    bytes += utf8Bytes(list[at]);
     if (items.length && bytes > MOBILE_DOC_SLICE) break;
-    items.push(staleScan[at]);
+    items.push(list[at]);
   }
-  return { items, total: staleScan.length, next: at < staleScan.length ? at : null };
+  return { items, total: list.length, next: at < list.length ? at : null };
 }
 
 const MOBILE_OPS = {
@@ -2338,8 +2480,12 @@ const MOBILE_OPS = {
     if (r.ok === false) throw codeError('CHANGED');
     await syncTodoLink(dir, { remove: true }, r, text);
     boardChanged();
-    return { removed: true };
+    return { removed: true, deletedId: r.deletedId };
   },
+  mBatchTodos: (args) => batchTodos(args).then((r) => { boardChanged(); return r; }),
+  mDeleted: mobileDeleted,
+  mRestoreTodos: (args) => restoreTodos(args).then((r) => { boardChanged(); return r; }),
+  mPickTodos: pickTodos,
   mStale: mobileStale,
   mKeepTodo: keepTodo,
   mAddTodo: async ({ dir, text, due, priority, repeat }) => {
@@ -2400,6 +2546,7 @@ function startReminders() {
   background(setInterval(() => scheduleDue(0), DUE_REFRESH_MS));
   scheduleMidnight();
   background(setTimeout(() => checkReports().catch(() => {}), 15000));
+  background(setTimeout(purgeDeleted, 20000));
   background(setInterval(() => checkReports().catch(() => {}), REPORT_CHECK_MS));
 }
 

@@ -8,6 +8,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
+require('./temp-state-dir.cjs');
 
 const PLUGIN = path.join(__dirname, '..', 'project-board-plugin');
 const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8'));

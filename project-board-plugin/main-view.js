@@ -23,7 +23,7 @@ let layout = { groups: [], of: {}, archived: {} }; // 分组和归档（存在�
 const isArchived = (p) => Boolean(layout.archived[p.id]);
 const stats = new Map(); // 项目 id → { tasks, summary }：项目栏和总览用；读不到为 null（旧版 Cindy 没有任务接口）
 let ask = null; // { heading, title, text }
-let selected = null; // 多选模式下为选中待办的文字集合（按文字记，AI 改动文件导致行号变化时不丢），不在多选模式时为 null
+let selected = null; // 多选模式下为选中待办的 key 集合（见 selectKeys），不在多选模式时为 null
 let editingIntro = null; // 正在编辑时为打开编辑时读到的内容，保存时用来核对文件是否被别处改过
 let introOpen = false; // 项目介绍是否展开全文；切换项目时收起
 // 收集箱分拣：key 是「t:待办文字」或「n:资料 id」
@@ -213,12 +213,14 @@ async function migrateLegacyLinks() {
 }
 
 // ---------- 渲染 ----------
-function toast(text) {
+// action：{ label, run } 时带一个按钮（撤销），多留几秒。
+function toast(text, action) {
   const el = $('toast');
   el.textContent = text;
+  if (action) el.append(todoButton(action.label, () => { el.hidden = true; action.run(); }));
   el.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { el.hidden = true; }, 5000);
+  toast.timer = setTimeout(() => { el.hidden = true; }, action ? 12000 : 5000);
 }
 function notice(text) {
   $('notice').textContent = text;
@@ -425,12 +427,35 @@ function addSubTodo(parent, row) {
   input.focus();
 }
 
+/**
+ * 多选时每条未完成待办的 key（行号 → key）。按文字记，AI 改动文件导致行号变化时不丢；
+ * 同一个项目里有几条文字完全相同的，加上「第几条 / 共几条」，只选中点的那条，条数变了就不再算选中。
+ */
+function selectKeys(todos) {
+  const open = todos.filter((t) => !t.done);
+  return new Map(open.map((t) => {
+    const same = open.filter((x) => x.text === t.text);
+    return [t.line, same.length > 1 ? `${t.text}\n${same.indexOf(t) + 1}/${same.length}` : t.text];
+  }));
+}
+
+function selectedTodos() {
+  const keys = selectKeys(snap.todos);
+  return snap.todos.filter((t) => !t.done && selected.has(keys.get(t.line)));
+}
+
 function renderSelectBar() {
   $('todo-select-bar').hidden = !selected;
   if (!selected) return;
   $('todo-select-task').textContent = fmt(S.selectedTask, { n: selected.size });
   $('todo-select-task').disabled = selected.size === 0;
+  const dir = current.id;
+  const picked = () => selectedTodos().map((t) => ({ dir, line: t.line, text: t.text, title: todoTitle(t), repeat: t.repeat, children: subCount(t) }));
+  $('todo-select-acts').replaceChildren(...batchButtons(selected.size, picked, (res) => { if (res) selected = null; return load(); }));
 }
+
+/** 一条待办下面各级子待办的总数。 */
+const subCount = (t) => snap.todos.filter((c) => c.parent === t.line).reduce((n, c) => n + 1 + subCount(c), 0);
 
 function toggleSelecting() {
   selected = selected ? null : new Set();
@@ -438,7 +463,7 @@ function toggleSelecting() {
 }
 
 function askForSelected() {
-  const items = snap.todos.filter((t) => !t.done && selected.has(t.text));
+  const items = selectedTodos();
   if (!items.length) return;
   const first = items[0].text.length > 40 ? `${items[0].text.slice(0, 40)}…` : items[0].text;
   openAsk({
@@ -575,6 +600,7 @@ function renderTodos() {
     body.innerHTML = `<p class="empty">${esc(S.todosEmpty)}</p>`;
     return;
   }
+  const keys = selected && selectKeys(snap.todos);
   const list = (items, into, depth = 0) => {
     let group = null;
     for (const t of items) {
@@ -594,10 +620,11 @@ function renderTodos() {
       const box = document.createElement('input');
       box.type = 'checkbox';
       if (selected) {
-        box.checked = selected.has(t.text);
+        box.checked = selected.has(keys.get(t.line));
+        box.disabled = t.done; // 已完成的子待办不参加批量处理
         box.addEventListener('change', () => {
-          if (box.checked) selected.add(t.text);
-          else selected.delete(t.text);
+          if (box.checked) selected.add(keys.get(t.line));
+          else selected.delete(keys.get(t.line));
           renderSelectBar();
         });
       } else {
@@ -655,8 +682,8 @@ function renderTodos() {
   list(open, body);
   if (selected) {
     // 刷新后已不存在的待办不再算选中
-    const keys = new Set(snap.todos.filter((t) => !t.done).map((t) => t.text));
-    for (const key of selected) if (!keys.has(key)) selected.delete(key);
+    const live = new Set(keys.values());
+    for (const key of selected) if (!live.has(key)) selected.delete(key);
   }
   renderSelectBar();
   renderInboxBar();
@@ -1160,15 +1187,145 @@ async function updateTodo(todo, change, box) {
     if (!res.ok) toast(S.changed);
     else {
       if (res.nextRecurring) toast(fmt(S.repeat.spawned, { d: res.nextRecurring.due }));
+      if (res.deletedId) toastDeleted(S.stale.removed, [{ dir, ids: [res.deletedId] }]);
       await syncTodoLinks(); // 改名、清除都在后台跟着做完了，这里只重读
     }
   } catch (err) {
     if (box) box.checked = !box.checked;
-    toast(fmt(S.failed, { m: err.message }));
+    toast(writeError(err));
   } finally {
     if (box) box.disabled = false;
   }
   await load();
+}
+
+// ---------- 多选批量处理：项目的待办列表和「放了很久的待办」共用 ----------
+let batchBusy = false;
+const writeError = (err) => (/KEEP_FAILED/.test(err.message) ? S.trash.keepFailed : fmt(S.failed, { m: err.message }));
+
+/** 四个批量按钮。n 是选中的条数；items() 给出 [{dir,line,text,title,repeat,children}]；处理完（含部分失败）调 after(结果)。 */
+function batchButtons(n, items, after) {
+  const B = S.batch;
+  const button = (label, onClick, className) => {
+    const b = todoButton(label, (e) => { e.stopPropagation(); onClick(b); }, className);
+    b.disabled = !n || batchBusy;
+    return b;
+  };
+  return [
+    button(`${B.due} ▾`, (b) => {
+      const list = items();
+      openDateMenu(b, { today: true, repeat: list.some((t) => t.repeat), save: (due) => runBatch(list, { due }, after) });
+    }),
+    button(`${B.prio} ▾`, (b) => openMenuAt(b, ['high', 'medium', 'low', null].map((value) => {
+      const item = h('button', '', value ? `${PRIORITY_ICON[value]} ${S.prio[value]}` : S.prio.none);
+      item.type = 'button';
+      item.setAttribute('role', 'menuitem');
+      item.addEventListener('click', () => { closeMenu(); runBatch(items(), { priority: value }, after); });
+      return item;
+    }))),
+    button(B.done, () => runBatch(items(), { done: true }, after)),
+    button(S.remove, () => {
+      const list = items();
+      const body = h('div', '', '');
+      body.append(titleList(list.map((t) => [t.title, t.children ? fmt(B.subs, { n: t.children }) : ''])), h('p', 'meta', fmt(B.sureNote, { d: KEEP_DAYS })));
+      askConfirm(fmt(B.sure, { n: list.length }), body, () => runBatch(list, { remove: true }, after));
+    }, 'ghost danger'),
+  ];
+}
+
+function titleList(rows) {
+  const ul = h('ul', '');
+  for (const [title, note] of rows) {
+    const li = h('li', '', title);
+    if (note) li.append(h('small', 'meta', ` · ${note}`));
+    ul.append(li);
+  }
+  return ul;
+}
+
+/** 执行一次批量改动并说明结果：全部成功用提示条，有没改成的就弹窗逐条列出。 */
+async function runBatch(items, change, after) {
+  if (batchBusy || !items.length) return;
+  const B = S.batch;
+  batchBusy = true;
+  document.querySelectorAll('.batch-acts button').forEach((b) => { b.disabled = true; });
+  let res = null;
+  try {
+    res = await call('batchTodos', { items: items.map(({ dir, line, text }) => ({ dir, line, text })), change });
+    const done = [fmt(change.remove ? B.removedN : change.done ? B.doneN : B.changedN, { n: res.changed }), res.spawned ? fmt(B.spawned, { n: res.spawned }) : ''].filter(Boolean).join(' · ');
+    if (res.failed.length) {
+      const body = h('div', 'md scroll');
+      if (res.changed) body.append(h('p', '', done));
+      body.append(h('p', '', B.partHint), titleList(res.failed.map((f) => [f.title, f.code === 'CHANGED' ? B.why : /KEEP_FAILED/.test(f.message) ? S.trash.keepFailed : fmt(B.whyFail, { m: f.message || f.code })])));
+      const undo = res.deleted.length ? [todoButton(S.trash.undo, () => { $('viewer').close(); restoreDeleted(res.deleted); })] : [];
+      showViewer(fmt(B.partTitle, { ok: res.changed, bad: res.failed.length }), body, [...undo, closeButton()]);
+    } else if (res.deleted.length) toastDeleted(done, res.deleted);
+    else toast(done);
+    await syncTodoLinks();
+  } catch (err) {
+    toast(writeError(err));
+  }
+  batchBusy = false;
+  await after(res);
+}
+
+// ---------- 删除的待办：删完可以马上撤销，30 天内可以在「最近删除的待办」里恢复 ----------
+const KEEP_DAYS = 30; // 和 node/worker.cjs 的 KEEP_DELETED_MS 一致
+let trashOpen = false;
+let trashSeq = 0;
+
+const toastDeleted = (text, groups) => toast(text, { label: S.trash.undo, run: () => restoreDeleted(groups) });
+
+async function restoreDeleted(groups) {
+  const T = S.trash;
+  try {
+    const res = await call('restoreTodos', { groups });
+    toast([res.restored ? fmt(T.restored, { n: res.restored }) : '', res.top ? T.top : '', res.failed ? fmt(T.lost, { n: res.failed }) : ''].filter(Boolean).join(' · '));
+  } catch (err) {
+    toast(err.code === 'UNKNOWN_PROJECT' ? T.gone : fmt(S.failed, { m: err.message }));
+  }
+  if (trashOpen) return openTrash();
+  return staleOpen ? openStale() : load();
+}
+
+function trashEntry() {
+  const card = h('section', 'card stale-entry');
+  const text = h('div', 'stale-text', S.trash.title);
+  text.append(h('small', '', fmt(S.trash.entry, { d: KEEP_DAYS })));
+  card.append(text, todoButton(S.trash.open, () => openTrash()));
+  return card;
+}
+
+async function openTrash() {
+  trashOpen = true;
+  const seq = ++trashSeq;
+  if (!$('today').querySelector('.trash-row')) renderTrash(null, S.trash.loading);
+  try {
+    const { items } = await call('deletedTodos');
+    if (trashOpen && seq === trashSeq) withKept(() => renderTrash(items));
+  } catch (err) {
+    if (trashOpen && seq === trashSeq) renderTrash(null, fmt(S.failed, { m: err.message }));
+  }
+}
+
+function renderTrash(items, message) {
+  const T = S.trash;
+  const head = h('div', 'stale-head');
+  head.append(todoButton(`‹ ${S.stale.back}`, () => { trashOpen = false; loadToday(); }), h('b', '', T.title), h('span', 'count', items ? String(items.length) : ''));
+  const card = h('section', 'card today-card');
+  if (!items?.length) card.append(h('p', 'empty', message || T.empty));
+  for (const t of items || []) {
+    const row = h('div', 'today-row trash-row');
+    const text = h('div', 'today-title', t.title);
+    const at = new Date(t.at);
+    const when = fmt(T.meta, { d: `${dayLabel(localDate(at))} ${at.toTimeString().slice(0, 5)}`, n: t.left });
+    text.append(h('small', 'today-sub', [t.label ?? t.folder, t.group, t.children ? fmt(S.batch.subs, { n: t.children }) : '', t.label === null ? T.gone : when].filter(Boolean).join(' · ')));
+    const restore = todoButton(T.restore, () => { restore.disabled = true; restoreDeleted([{ dir: t.dir, ids: [t.id] }]); });
+    restore.disabled = t.label === null;
+    row.append(text, restore);
+    card.append(row);
+  }
+  $('today').replaceChildren(head, h('p', 'meta stale-hint', fmt(T.hint, { d: KEEP_DAYS })), card);
 }
 
 async function addTodo(event) {
@@ -2405,7 +2562,7 @@ async function loadReportState() {
 }
 
 async function loadToday() {
-  if (staleOpen) return; // 正在清理旧待办：定时刷新和任务事件不重画，也不重新查 git
+  if (staleOpen || trashOpen) return; // 正在清理旧待办或看最近删除的：定时刷新和任务事件不重画，也不重新查 git
   $('board').hidden = true;
   $('overview').hidden = true;
   $('path').hidden = true;
@@ -2418,6 +2575,67 @@ async function loadToday() {
   notice('');
   todayInfo = data.value;
   withKept(renderToday);
+}
+
+// ---------- 挑几条今天做：只在打开「今天」页和点「换一批」时算一次，只列出来，点了「今天做」才定日期 ----------
+let pickState = null; // { items, total }；null = 还没算好
+let pickSeen = []; // 这次打开后已经看过的，「换一批」时跳过
+let pickSeq = 0;
+
+async function loadPicks(more) {
+  const seq = ++pickSeq;
+  if (more) pickSeen.push(...pickState.items.map((t) => t.key));
+  else { pickState = null; pickSeen = []; }
+  try {
+    const res = await call('pickTodos', { seen: pickSeen });
+    if (seq !== pickSeq) return;
+    if (res.restarted) pickSeen = [];
+    pickState = res;
+  } catch (err) {
+    if (more) toast(fmt(S.failed, { m: err.message }));
+  }
+  if (view === 'today' && todayInfo && !staleOpen && !trashOpen) withKept(renderToday);
+}
+
+/** 用刚读到的待办核对这一批：已经定了日期、勾掉、改过的不再显示，行号跟着更新。不重新挑。 */
+function livePicks() {
+  return pickState.items.flatMap((t) => {
+    const row = todayInfo.rows.find((r) => r.project.id === t.project.id);
+    if (!row?.todos) return row ? [t] : [];
+    const same = row.todos.filter((x) => x.text === t.text && !x.due);
+    const now = same.find((x) => x.line === t.line) || same[0];
+    return now ? [{ ...t, line: now.line }] : [];
+  });
+}
+
+function pickSection(card, section) {
+  if (!pickState?.total) return;
+  const P = S.pick;
+  const items = livePicks();
+  const left = pickState.total - (pickState.items.length - items.length);
+  if (!left) return;
+  const more = pickState.total > pickState.items.length ? todoButton(P.more, () => { more.disabled = true; loadPicks(true); }) : null;
+  card.append(section(P.title, fmt(P.count, { n: left }), more));
+  if (!items.length) card.append(h('p', 'empty', P.empty));
+  for (const t of items) {
+    const row = h('div', 'today-row');
+    const title = h('button', 'today-title', t.title);
+    title.type = 'button';
+    title.title = S.openProject;
+    title.addEventListener('click', () => jumpToTodo(t.project.id, t.text));
+    const go = todoButton(P.go, async () => {
+      go.disabled = true;
+      try {
+        const res = await call('updateTodo', { dir: t.project.id, line: t.line, text: t.text, change: { due: localDate() } });
+        toast(res.ok ? P.set : S.changed);
+      } catch (err) {
+        toast(fmt(S.failed, { m: err.message }));
+      }
+      loadToday();
+    });
+    row.append(...[repeatBadge(t.repeat), priorityBadge(t.priority), title, h('small', 'today-project', t.project.label), go].filter(Boolean));
+    card.append(row);
+  }
 }
 
 /** 今天生成的日报 / 周报：总览和「今天」页顶部的横幅。 */
@@ -2506,6 +2724,8 @@ function renderToday() {
     }
   }
 
+  pickSection(card, section);
+
   // 可以勾掉：优先用后台从 /kv 持久化算出的列表，关着看板重启 Cindy 也都在。
   const tickable = Array.isArray(todayInfo.tickable)
     ? todayInfo.tickable
@@ -2552,7 +2772,7 @@ function renderToday() {
   }
 
   if (!card.children.length) card.append(h('p', 'empty', T.empty));
-  box.replaceChildren(...[reportBanner(), card, staleEntry(), h('p', 'meta', T.hint)].filter(Boolean));
+  box.replaceChildren(...[reportBanner(), card, staleEntry(), trashEntry(), h('p', 'meta', T.hint)].filter(Boolean));
   renderRail();
 }
 
@@ -2577,10 +2797,7 @@ function postponeButton(t, after) {
 }
 
 function openPostpone(t, anchor, after) {
-  const menu = $('menu');
-  const today = localDate();
-  const save = async (due) => {
-    closeMenu();
+  openDateMenu(anchor, { due: t.due, repeat: t.repeat, save: async (due) => {
     try {
       const res = await call('updateTodo', { dir: t.project.id, line: t.line, text: t.text, change: { due } });
       toast(!res.ok ? S.changed : t.due ? fmt(S.later.moved, { a: dayLabel(t.due), b: dayLabel(due) }) : fmt(S.later.added, { b: dayLabel(due) }));
@@ -2588,13 +2805,20 @@ function openPostpone(t, anchor, after) {
     } catch (err) {
       toast(fmt(S.failed, { m: err.message }));
     }
-  };
-  const items = postponeOptions(today, t.due).map(({ key, day }) => {
-    const b = h('button', 'menu-day', S.later[key]);
+  } });
+}
+
+/** 选日期的菜单：today 为真时多一项「今天」（批量定日期用）。 */
+function openDateMenu(anchor, { due = null, repeat, today: withToday, save }) {
+  const today = localDate();
+  const pick = (day) => { closeMenu(); save(day); };
+  const options = [...(withToday ? [{ key: 'today', day: today }] : []), ...postponeOptions(today, due)];
+  const items = options.map(({ key, day }) => {
+    const b = h('button', 'menu-day', key === 'today' ? S.batch.today : S.later[key]);
     b.type = 'button';
     b.setAttribute('role', 'menuitem');
     b.append(h('small', '', key === 'monday' ? dayLabel(day) : `${dayLabel(day)} ${weekday(day)}`));
-    b.addEventListener('click', () => save(day));
+    b.addEventListener('click', () => pick(day));
     return b;
   });
   const form = h('form', 'menu-date');
@@ -2605,9 +2829,14 @@ function openPostpone(t, anchor, after) {
   input.setAttribute('aria-label', S.later.pick);
   // 手动输入年份时每敲一位都会触发 change，所以要点「确定」才保存。
   form.append(h('span', '', S.later.pick), input, h('button', 'primary', S.later.ok));
-  form.addEventListener('submit', (e) => { e.preventDefault(); if (input.value >= today) save(input.value); });
+  form.addEventListener('submit', (e) => { e.preventDefault(); if (input.value >= today) pick(input.value); });
   items.push(form);
-  if (t.repeat) items.push(h('hr', ''), h('p', 'menu-note', S.later.repeatHint));
+  if (repeat) items.push(h('hr', ''), h('p', 'menu-note', S.later.repeatHint));
+  openMenuAt(anchor, items);
+}
+
+function openMenuAt(anchor, items) {
+  const menu = $('menu');
   menu.replaceChildren(...items);
   menu.hidden = false;
   const at = anchor.getBoundingClientRect();
@@ -2622,6 +2851,7 @@ const STALE_DAYS = 30; // 和 main.js 的 STALE_DAYS 一致
 let staleOpen = false;
 let staleItems = []; // 上次检查的结果；处理掉一条就从这里去掉
 let staleSeq = 0;
+let staleSelected = null; // 多选时为选中条目的集合，不在多选时为 null
 
 function staleEntry() {
   const card = h('section', 'card stale-entry');
@@ -2633,6 +2863,7 @@ function staleEntry() {
 
 async function openStale() {
   staleOpen = true;
+  staleSelected = null;
   const seq = ++staleSeq;
   renderStale(h('p', 'empty', S.stale.loading));
   try {
@@ -2654,7 +2885,8 @@ function closeStale() {
 function renderStale(message) {
   const T = S.stale;
   const head = h('div', 'stale-head');
-  head.append(todoButton(`‹ ${T.back}`, closeStale), h('b', '', T.title), h('span', 'count', message ? '' : String(staleItems.length)), todoButton(T.recheck, () => openStale()));
+  const select = message || !staleItems.length ? null : todoButton(staleSelected ? S.batch.cancel : S.batch.select, () => { staleSelected = staleSelected ? null : new Set(); withKept(() => renderStale()); });
+  head.append(...[todoButton(`‹ ${T.back}`, closeStale), h('b', '', T.title), h('span', 'count', message ? '' : String(staleItems.length)), select, todoButton(T.recheck, () => openStale())].filter(Boolean));
   const card = h('section', 'card today-card');
   if (message) card.append(message);
   else if (!staleItems.length) card.append(h('p', 'empty', fmt(T.empty, { d: STALE_DAYS })));
@@ -2668,7 +2900,25 @@ function renderStale(message) {
     }
     card.append(staleRow(t));
   }
+  if (staleSelected && !message) card.append(staleBatchBar());
   $('today').replaceChildren(head, h('p', 'meta stale-hint', fmt(T.hint, { d: STALE_DAYS })), card);
+}
+
+function staleBatchBar() {
+  const bar = h('div', 'select-bar stale-bar');
+  const acts = h('span', 'batch-acts');
+  const picked = () => staleItems.filter((t) => staleSelected.has(t)).map((t) => ({ dir: t.project.id, line: t.line, text: t.text, title: todoTitle(t), repeat: t.repeat, children: t.children }));
+  acts.append(...batchButtons(staleSelected.size, picked, (res) => {
+    if (!staleOpen) return;
+    // 改成的都算动过，从列表里去掉；有没改成的就重新检查一遍。整批没做成时选择不变。
+    if (!res) return withKept(() => renderStale());
+    if (res.failed.length) return openStale();
+    staleItems = staleItems.filter((t) => !staleSelected.has(t));
+    staleSelected = null;
+    withKept(() => renderStale());
+  }));
+  bar.append(h('span', 'count', fmt(S.batch.picked, { n: staleSelected.size })), acts);
+  return bar;
 }
 
 function staleRow(t) {
@@ -2685,17 +2935,28 @@ function staleRow(t) {
     try {
       const res = await call('updateTodo', { dir: t.project.id, line: t.line, text: t.text, change });
       const message = !res.ok ? S.changed : res.nextRecurring ? fmt(S.repeat.spawned, { d: res.nextRecurring.due }) : done;
-      if (message) toast(message);
+      if (res.deletedId) toastDeleted(message, [{ dir: t.project.id, ids: [res.deletedId] }]);
+      else if (message) toast(message);
       finish(res.ok);
     } catch (err) {
-      toast(fmt(S.failed, { m: err.message }));
+      toast(writeError(err));
       if (staleOpen) renderStale();
     }
   };
   const box = document.createElement('input');
   box.type = 'checkbox';
-  box.title = S.tick.ok;
-  box.addEventListener('change', () => run({ done: true }, ''));
+  if (staleSelected) {
+    box.checked = staleSelected.has(t);
+    box.title = S.batch.select;
+    box.addEventListener('change', () => {
+      if (box.checked) staleSelected.add(t);
+      else staleSelected.delete(t);
+      $('today').querySelector('.stale-bar').replaceWith(staleBatchBar());
+    });
+  } else {
+    box.title = S.tick.ok;
+    box.addEventListener('change', () => run({ done: true }, ''));
+  }
   const title = h('button', 'today-title', '');
   title.type = 'button';
   title.title = S.openProject;
@@ -2719,8 +2980,8 @@ function staleRow(t) {
     remove.classList.add('confirm');
     armed = setTimeout(() => { armed = null; remove.textContent = S.remove; remove.classList.remove('confirm'); }, 5000);
   }, 'danger');
-  const acts = h('div', 'stale-acts');
-  acts.append(keep, postponeButton(t, finish), remove);
+  const acts = staleSelected ? null : h('div', 'stale-acts'); // 多选时不显示单条操作
+  acts?.append(keep, postponeButton(t, finish), remove);
   row.append(...[box, dueBadge(t.due, false), repeatBadge(t.repeat), priorityBadge(t.priority), title, acts].filter(Boolean));
   return row;
 }
@@ -2803,8 +3064,9 @@ function switchTo(id) {
   selected = null;
   shareDraft = null;
   staleOpen = false;
+  trashOpen = false;
   if (id === ALL) view = 'all';
-  else if (id === TODAY) view = 'today';
+  else if (id === TODAY) { view = 'today'; loadPicks(); }
   else {
     view = 'project';
     if (current?.id !== id) { snap = null; taskList = null; suggestions = new Map(); suggestedKeys = ''; picks.clear(); checked.clear(); }
@@ -2880,7 +3142,7 @@ async function init() {
   $('export').addEventListener('click', () => { if (current && snap) openExport(); });
   $('todo-select').addEventListener('click', toggleSelecting);
   $('todo-select-task').addEventListener('click', askForSelected);
-  $('refresh').addEventListener('click', () => (staleOpen ? openStale() : load()));
+  $('refresh').addEventListener('click', () => (staleOpen ? openStale() : trashOpen ? openTrash() : load()));
   $('report').textContent = S.report.button;
   $('report').addEventListener('click', openReport);
   $('portfolio').textContent = S.portfolio.button;
