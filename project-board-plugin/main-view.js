@@ -1226,7 +1226,7 @@ function batchButtons(n, items, after) {
     button(B.done, () => runBatch(items(), { done: true }, after)),
     button(S.remove, () => {
       const list = items();
-      const body = h('div', '', '');
+      const body = h('div', 'scroll', '');
       body.append(titleList(list.map((t) => [t.title, t.children ? fmt(B.subs, { n: t.children }) : ''])), h('p', 'meta', fmt(B.sureNote, { d: KEEP_DAYS })));
       askConfirm(fmt(B.sure, { n: list.length }), body, () => runBatch(list, { remove: true }, after));
     }, 'ghost danger'),
@@ -2629,8 +2629,9 @@ function pickSection(card, section) {
   if (!items.length) card.append(h('p', 'empty', P.empty));
   for (const t of items) {
     const row = h('div', 'today-row');
-    const title = h('button', 'today-title', t.title);
+    const title = h('button', 'today-title', '');
     title.type = 'button';
+    title.append(h('span', 'clamp', t.title)); // 很长的待办只露几行，一批 5 条要能一眼看完
     title.title = S.openProject;
     title.addEventListener('click', () => jumpToTodo(t.project.id, t.text));
     const go = todoButton(P.go, async () => {

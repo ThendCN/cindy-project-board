@@ -220,6 +220,7 @@ button { background: transparent; border: 0; padding: 0; cursor: pointer; touch-
   border-radius: 999px; font-size: 13px; max-width: 90vw; text-align: center;
 }
 .toast button { margin-left: 10px; padding: 6px 4px; font-weight: 600; text-decoration: underline; }
+.row .title.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; } /* 很长的待办只露几行，一批要能一眼看完 */
 .list-note { margin-bottom: 10px; }
 .sel-head { display: flex; justify-content: flex-end; margin: 0 0 8px; }
 .batch-bar {
@@ -229,7 +230,7 @@ button { background: transparent; border: 0; padding: 0; cursor: pointer; touch-
 .batch-bar .in { max-width: 680px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .batch-bar .n { flex: 1 1 100%; font-size: 12.5px; color: var(--muted); }
 .batch-bar .act-btn { flex: 1 1 auto; min-height: 44px; padding: 0 8px; }
-.sheet ul { margin: 6px 0 0; padding-left: 20px; font-size: 14px; }
+.sheet ul { margin: 6px 0 0; padding-left: 20px; font-size: 14px; max-height: 50vh; overflow-y: auto; }
 .sheet li { margin-bottom: 4px; word-break: break-word; }
 .sheet li small { color: var(--muted); }
 .sheet-foot .btn-danger { min-height: 44px; padding: 0 18px; border-radius: 999px; background: var(--err); color: #fff; font-weight: 600; }
@@ -970,7 +971,7 @@ function renderPicks(root) {
   for (const t of d.items) {
     const row = h('div', 'row');
     const body = h('div', 'body');
-    body.append(h('span', 'title', t.title));
+    body.append(h('span', 'title clamp', t.title));
     const meta = h('span', 'meta');
     if (t.repeat) meta.append(h('span', 'tag rep', repText(t.repeat)));
     if (t.priority) meta.append(h('span', `tag pri-${t.priority}`, prioText(t.priority)));

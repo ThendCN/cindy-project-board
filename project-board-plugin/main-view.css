@@ -87,6 +87,7 @@ input.edit, .todo-add input { flex: 1; min-width: 0; font: inherit; color: inher
 .batch-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-right: auto; }
 .batch-acts .danger { color: var(--danger); }
 .select-bar button { padding: 1px 10px; font-size: 12px; }
+.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .stale-bar { position: sticky; bottom: 0; padding-bottom: 10px; background: var(--card); }
 .stale-bar .count { color: var(--muted); font-size: 12px; }
 .stale-bar .batch-acts { margin: 0; }
