@@ -339,13 +339,13 @@ test('删除不存在的资料返回 CHANGED，不改文件', async () => {
   assert.deepEqual(await call('project/remove-note', { dir: await project(), id: 'x' }), { ok: false, code: 'CHANGED' });
 });
 
-test('snapshot 带上收集的资料：原文可查看，条目按最新在前拆开，多行与 CRLF 都能解析', async () => {
+test('snapshot 带上收集的资料：条目按最新在前拆开，多行与 CRLF 都能解析', async () => {
   const dir = await project({ [NOTES]: '# 资料\r\n' });
   const a = await call('project/add-note', { dir, text: '灵感' });
   const b = await call('project/add-note', { dir, text: '第一行\n\n第三行' });
   const snap = await call('project/snapshot', { dir });
   assert.equal(snap.paths.notes, NOTES);
-  assert.match(snap.docs.notes.content, /灵感/);
+  assert.deepEqual(snap.docs.notes, { truncated: false });
   assert.deepEqual(snap.notes, [
     { id: b.id, at: b.id.slice(0, 16), text: '第一行\n\n第三行' },
     { id: a.id, at: a.id.slice(0, 16), text: '灵感' },

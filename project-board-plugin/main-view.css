@@ -76,10 +76,15 @@ button.more:hover { color: var(--fg); background: none; }
 .todo .text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .todo .text code { background: var(--hover); border-radius: 4px; padding: 0 4px; font-family: ui-monospace, monospace; font-size: 12px; }
 .todo.done .text { color: var(--muted); text-decoration: line-through; }
+.fold { padding: 0 7px; font-size: 11px; line-height: 16px; color: var(--muted); background: transparent; vertical-align: 1px; }
+.full-text { margin: 4px 0 2px; padding: 4px 8px; border-left: 3px solid var(--line); color: var(--muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wait-group { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--line); }
 .todo .acts { display: flex; gap: 4px; visibility: hidden; }
 .todo:hover .acts, .todo:focus-within .acts { visibility: visible; }
 .todo .acts button { padding: 0 8px; font-size: 12px; }
-.todo .acts .danger { color: var(--danger); }
+@media (max-width: 640px) { .todo .acts .ai { font-size: 0; } .todo .acts .ai::before { content: "✦"; font-size: 12px; } } /* 窄屏只留图标，把宽度让给标题 */
+.todos .card-head, .todos .head-acts { flex-wrap: wrap; }
+.menu button.danger { color: var(--danger); }
 input.edit, .todo-add input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px; }
 .todo-add { display: flex; gap: 8px; margin-bottom: 8px; }
 .head-acts { display: flex; gap: 6px; }
@@ -120,6 +125,25 @@ button.small { padding: 0 10px; font-size: 12px; }
 /* 待确认的知识候选：操作常驻显示，不用悬停才能看到 */
 .candidate .old { margin: 4px 0; padding: 4px 8px; border-left: 3px solid var(--line); color: var(--muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .candidate .evidence { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+/* 有建议时卡片变高，别把下面的待办挤没了 */
+.todos:has(.clean-box:not([hidden])) { max-height: none; }
+.todos:has(.clean-box:not([hidden])) #todo-body { max-height: min(62vh, 640px); }
+/* AI 清积压的建议：在待办列表最上面，确认后才改 */
+.clean-box { margin-bottom: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.clean-box > .meta { margin: 0 0 4px; word-break: normal; overflow-wrap: anywhere; }
+.clean-list { max-height: 360px; overflow: auto; }
+.clean-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+.clean-row > input { margin-top: 3px; }
+.clean-main { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.clean-main .evidence { color: var(--muted); font-size: 11.5px; }
+.clean-main .warn { margin-top: 2px; }
+.clean-row.stale .short { color: var(--muted); }
+.clean-action { display: inline-block; margin-right: 6px; padding: 0 7px; font-size: 11px; line-height: 18px; border-radius: 6px; background: var(--hover); }
+.clean-action.remove, .clean-action.duplicate { color: var(--danger); }
+.clean-acts { flex: none; display: flex; gap: 4px; margin-left: auto; }
+.clean-acts button, .clean-bar button { padding: 0 10px; font-size: 12px; }
+.clean-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+.clean-bar label { margin-right: auto; font-size: 12px; }
 .candidate-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-top: 4px; }
 .candidate-acts button { padding: 0 8px; font-size: 12px; }
 .git dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0 0 8px; }
@@ -220,6 +244,7 @@ body.searching #board, body.searching #overview { display: none !important; }
 .todo-add.sub { margin: 2px 0 4px 24px; }
 .todo-edit { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 3px 0; }
 .todo-edit input[type="date"], .todo-edit select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px 6px; }
+.todo-edit textarea.edit { flex: 1 1 100%; min-width: 0; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px; resize: vertical; }
 .todo-edit button { padding: 1px 10px; }
 .due-strip { grid-column: 1 / -1; display: flex; flex-direction: column; }
 .due-strip h2 { font-size: 14px; margin: 0 0 6px; }
@@ -254,6 +279,7 @@ body.searching #board, body.searching #overview { display: none !important; }
 .menu .menu-date span { flex-basis: 100%; }
 .menu .menu-date input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
 .menu .menu-date button { background: var(--accent); color: var(--accent-fg); }
+.menu .menu-wait label { flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px; }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 #group-name { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin: 8px 0; }
 /* 项目体检 */
