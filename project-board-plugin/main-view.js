@@ -176,8 +176,10 @@ function linkEntryFor(dir, todo) {
   return hits.length === 1 ? { key: hits[0][0], entry: hits[0][1] } : null;
 }
 
+const WAIT_MARK = /\s*⏸\uFE0F?\s*[^\n⏸📅✅🔺⏫🔼🔽⏬🔁]{1,80}?\s*[（(]?\s*(?:since\s+)?\d{4}-\d{2}-\d{2}(?:\s*起)?(?:\s*[）)])?/u; // 和 main.js 的 LINK_WAIT_MARK 一致
 function stripMarks(text) {
   return String(text || '')
+    .replace(WAIT_MARK, '')
     .replace(/\s*📅\s*\d{4}-\d{2}-\d{2}/u, '')
     .replace(/\s*✅\s*\d{4}-\d{2}-\d{2}/u, '')
     .replace(/\s*🔁\s*[^\n📅✅🔺⏫🔼🔽⏬🔁]+?(?=\s*(?:📅|✅|🔺|⏫|🔼|🔽|⏬|🔁|$))/u, '')
@@ -308,6 +310,86 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
 const PRIORITY_ICON = { high: '⏫', medium: '🔼', low: '🔽' };
 const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
 const todoTitle = (t) => t.title || t.text;
+const shortTitle = (t) => t.short || todoTitle(t); // 列表里只显示短标题，worker 算好的；本来就短的没有 short
+const opened = new Set(); // 点开过「全文」的待办（按原文记）
+
+/** 短标题 + 「全文」：点开后在下面显示这条待办的全部文字。本来就短的只有标题。 */
+function foldedTitle(t) {
+  const title = h('span', 'short');
+  title.innerHTML = inline(shortTitle(t));
+  if (!t.short) return [title, null];
+  const full = h('div', 'full-text');
+  full.innerHTML = inline(todoTitle(t));
+  const toggle = todoButton('', (e) => {
+    e.preventDefault(); // 在 label 里，别顺带勾选
+    if (!opened.delete(t.text)) opened.add(t.text);
+    sync();
+  }, 'fold');
+  const sync = () => {
+    const on = opened.has(t.text);
+    full.hidden = !on;
+    toggle.textContent = on ? S.lessText : S.fullText;
+    toggle.setAttribute('aria-expanded', String(on));
+  };
+  sync();
+  title.append(' ', toggle);
+  return [title, full];
+}
+
+// ---------- 等别人：写在待办里的「⏸ 等张三（2026-12-20 起）」 ----------
+const NUDGE_DAYS = 7; // 和 main.js 的 NUDGE_DAYS 一致
+const dayDiff = (from, to) => Math.max(0, Math.round((new Date(`${to}T12:00:00`) - new Date(`${from}T12:00:00`)) / 86400000));
+
+function waitBadge(waiting) {
+  if (!waiting) return null;
+  const days = dayDiff(waiting.since, localDate());
+  const span = h('span', `due wait${days >= NUDGE_DAYS ? ' today' : ''}`, `⏸ ${fmt(S.wait.badge, { w: waiting.who, n: days })}`);
+  span.title = `${S.wait.since} ${waiting.since}`;
+  return span;
+}
+
+/** 填在等谁、从哪天开始等；已经在等的可以改，也可以「不等了」。dir 是待办所在的项目。 */
+function openWaitMenu(anchor, dir, t, after) {
+  const W = S.wait;
+  const save = async (waiting) => {
+    closeMenu();
+    try {
+      const res = await call('updateTodo', { dir, line: t.line, text: t.text, change: { waiting } });
+      toast(!res.ok ? S.changed : waiting ? fmt(W.set, { w: waiting.who }) : W.cleared);
+      await syncTodoLinks();
+    } catch (err) {
+      toast(fmt(S.failed, { m: err.message }));
+    }
+    after();
+  };
+  const form = h('form', 'menu-date menu-wait');
+  const who = document.createElement('input');
+  who.maxLength = 40;
+  who.required = true;
+  who.value = t.waiting?.who || '';
+  const since = document.createElement('input');
+  since.type = 'date';
+  since.required = true;
+  since.max = localDate();
+  since.value = t.waiting?.since || localDate();
+  const field = (label, input) => { const l = h('label', '', label); l.append(input); return l; };
+  form.append(field(W.who, who), field(W.since, since), h('button', 'primary', W.ok));
+  form.addEventListener('submit', (e) => { e.preventDefault(); if (who.value.trim()) save({ who: who.value.trim(), since: since.value }); });
+  const items = [form];
+  if (t.waiting) {
+    const clear = h('button', '', W.clear);
+    clear.type = 'button';
+    clear.addEventListener('click', () => save(null));
+    items.push(h('hr', ''), clear);
+  }
+  openMenuAt(anchor, items);
+  who.focus();
+}
+
+function waitButton(dir, t, after) {
+  const b = todoButton(`${S.wait.btn} ▾`, (e) => { e.stopPropagation(); openWaitMenu(b, dir, t, after); });
+  return b;
+}
 
 /** 截止日期小标签：过期标红、今天到期标黄，其余只写日期。没有截止日期时返回 null。 */
 function dueBadge(due, done) {
@@ -360,10 +442,11 @@ function repeatBadge(repeat) {
 function editTodo(todo, row) {
   const form = document.createElement('form');
   form.className = 'todo-edit';
-  const input = document.createElement('input');
+  const input = document.createElement('textarea');
   input.className = 'edit';
-  input.maxLength = 500;
   input.value = todoTitle(todo);
+  input.maxLength = Math.max(500, input.value.length); // 原来就更长的不截断
+  input.rows = Math.min(8, Math.ceil(input.value.length / 40));
   const date = document.createElement('input');
   date.type = 'date';
   date.value = todo.due || '';
@@ -394,7 +477,10 @@ function editTodo(todo, row) {
     if (Object.keys(change).length) updateTodo(todo, change);
     else form.replaceWith(row);
   });
-  form.addEventListener('keydown', (e) => { if (e.key === 'Escape') form.replaceWith(row); });
+  form.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') form.replaceWith(row);
+    else if (e.key === 'Enter' && e.target === input && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } // 待办只有一行，回车就是保存
+  });
   row.replaceWith(form);
   input.focus();
 }
@@ -583,15 +669,43 @@ async function moveItems(items) {
   loadStats(true).catch(() => {});
 }
 
+/** 一条待办的其余操作收在「⋯」里，标题才放得下一整行。 */
+function todoMenuButton(t, row, depth) {
+  const more = todoButton('⋯', (e) => {
+    e.stopPropagation();
+    const entry = (label, run, className = '') => {
+      const b = h('button', className, label);
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.addEventListener('click', (ev) => { ev.stopPropagation(); closeMenu(); run(); });
+      return b;
+    };
+    openMenuAt(more, [
+      entry(S.edit, () => editTodo(t, row)),
+      ...(t.done ? [] : [entry(`${S.wait.btn}…`, () => openWaitMenu(more, current.id, t, load))]),
+      ...(t.done || depth ? [] : [entry(S.addSub, () => addSubTodo(t, row))]),
+      h('hr', ''),
+      entry(S.remove, () => updateTodo(t, { remove: true }), 'danger'),
+    ]);
+  });
+  more.title = S.todoMore;
+  more.setAttribute('aria-label', S.todoMore);
+  more.setAttribute('aria-haspopup', 'menu');
+  return more;
+}
+
 function renderTodos() {
   // 子待办跟着父项显示；顶层（没有父项）的按完成状态分成两组。
   const top = snap.todos.filter((t) => t.parent === null || t.parent === undefined);
-  const open = top.filter((t) => !t.done);
+  const open = top.filter((t) => !t.done && !t.waiting);
+  const waiting = top.filter((t) => !t.done && t.waiting).sort((a, b) => a.waiting.since.localeCompare(b.waiting.since));
   const done = top.filter((t) => t.done);
   const childrenOf = (t) => snap.todos.filter((c) => c.parent === t.line);
   $('todo-count').textContent = snap.todos.length ? String(snap.todos.filter((t) => !t.done).length) : '';
   $('todo-select').textContent = selected ? S.cancel : S.select;
-  $('todo-select').hidden = !open.length && !selected;
+  $('todo-select').hidden = !open.length && !waiting.length && !selected;
+  $('todo-clean').hidden = !open.length && !waiting.length;
+  renderClean();
   const body = $('todo-body');
   body.replaceChildren();
   if (!snap.todos.length) {
@@ -601,10 +715,10 @@ function renderTodos() {
     return;
   }
   const keys = selected && selectKeys(snap.todos);
-  const list = (items, into, depth = 0) => {
+  const list = (items, into, depth = 0, grouped = true) => {
     let group = null;
     for (const t of items) {
-      if (depth === 0 && t.group && t.group !== group) {
+      if (grouped && depth === 0 && t.group && t.group !== group) {
         group = t.group;
         const g = document.createElement('div');
         g.className = 'group';
@@ -633,7 +747,8 @@ function renderTodos() {
       }
       const text = document.createElement('span');
       text.className = 'text';
-      text.innerHTML = inline(todoTitle(t));
+      const [title, full] = foldedTitle(t);
+      text.append(title);
       const meta = [];
       if (children.length) {
         const n = children.filter((c) => c.done).length;
@@ -646,8 +761,9 @@ function renderTodos() {
         prog.append(bar);
         meta.push(prog);
       }
-      meta.push(...[dueBadge(t.due, t.done), repeatBadge(t.repeat), priorityBadge(t.priority)].filter(Boolean));
+      meta.push(...[t.done ? null : waitBadge(t.waiting), dueBadge(t.due, t.done), repeatBadge(t.repeat), priorityBadge(t.priority)].filter(Boolean));
       if (meta.length) text.append(' ', ...meta);
+      if (full) text.append(full);
       label.append(box, text);
       const hit = linkEntryFor(current.id, t);
       const chip = linkChip(hit?.entry?.taskId);
@@ -666,13 +782,7 @@ function renderTodos() {
           todos: [t.text],
         }), 'ai'));
       }
-      if (!selected && !t.done && depth === 0) acts.append(todoButton(S.addSub, () => addSubTodo(t, row)));
-      if (!selected) {
-        acts.append(
-          todoButton(S.edit, () => editTodo(t, row)),
-          todoButton(S.remove, () => updateTodo(t, { remove: true }), 'ghost danger'),
-        );
-      }
+      if (!selected) acts.append(todoMenuButton(t, row, depth));
       row.append(...[label, chip, tick, acts].filter(Boolean));
       if (inboxMode() && depth === 0 && !t.done) label.querySelector('.text').append(sortChip(`t:${t.text}`, { kind: 'todo', line: t.line, text: t.text }));
       into.append(row);
@@ -680,6 +790,11 @@ function renderTodos() {
     }
   };
   list(open, body);
+  if (waiting.length) {
+    body.append(h('div', 'group wait-group', `⏸ ${S.wait.title} · ${waiting.length}`));
+    list(waiting, body, 0, false); // 等得最久的在前，不再按原来的分组排
+  }
+  if (snap.hidden?.todos) body.append(h('p', 'meta', fmt(S.hiddenTodos, { n: snap.hidden.todos, f: '.cindy/todos.md' })));
   if (selected) {
     // 刷新后已不存在的待办不再算选中
     const live = new Set(keys.values());
@@ -697,6 +812,101 @@ function renderTodos() {
     list(done, details);
     body.append(details);
   }
+}
+
+// ---------- AI 清积压：AI 只提交建议，在这里逐条或批量确认后才改待办 ----------
+let cleanPicked = new Set(); // 勾上的建议 id
+let cleanBusy = false;
+
+function openCleanAsk() {
+  openAsk({ heading: S.tidy.heading, hint: S.tidy.hint, title: S.tidy.heading, text: fmt(S.tidy.prompt, { dir: current.id }) });
+}
+
+const cleanAction = (s) => (s.action === 'move' ? fmt(S.tidy.move, { p: projects.find((p) => p.id === s.to.id)?.label || s.to.label })
+  : s.action === 'due' ? fmt(S.tidy.due, { d: s.due }) : S.tidy[s.action]);
+
+function renderClean() {
+  const list = snap.suggestions || [];
+  const box = $('clean-box');
+  box.hidden = !list.length;
+  const usable = list.filter((s) => !s.changed).map((s) => s.id);
+  cleanPicked = new Set(usable.filter((id) => cleanPicked.has(id)));
+  if (!list.length) return;
+  const C = S.tidy;
+  const bar = h('div', 'clean-bar');
+  const picked = [...cleanPicked];
+  const accept = todoButton(fmt(C.acceptN, { n: picked.length }), () => applyClean(picked), 'primary');
+  const reject = todoButton(C.rejectN, () => dismissClean(picked));
+  accept.disabled = reject.disabled = !picked.length || cleanBusy;
+  const all = document.createElement('input');
+  all.type = 'checkbox';
+  all.checked = Boolean(usable.length) && picked.length === usable.length;
+  all.disabled = !usable.length;
+  all.addEventListener('change', () => { cleanPicked = new Set(all.checked ? usable : []); withKept(renderClean); });
+  const allLabel = h('label', '');
+  allLabel.append(all, ` ${C.all}`);
+  bar.append(allLabel, reject, accept);
+  const body = h('div', 'clean-list');
+  body.dataset.keep = 'todos:clean';
+  body.append(...list.map((s) => {
+    const row = h('div', `clean-row${s.changed ? ' stale' : ''}`);
+    const pick = document.createElement('input');
+    pick.type = 'checkbox';
+    pick.checked = cleanPicked.has(s.id);
+    pick.disabled = Boolean(s.changed);
+    pick.setAttribute('aria-label', shortTitle(s));
+    pick.addEventListener('change', () => { if (pick.checked) cleanPicked.add(s.id); else cleanPicked.delete(s.id); withKept(renderClean); });
+    const main = h('div', 'clean-main');
+    const [title, full] = foldedTitle(s);
+    main.append(h('span', `clean-action ${s.action}`, cleanAction(s)), title);
+    if (s.children) main.append(h('small', 'meta', ` · ${fmt(S.batch.subs, { n: s.children })}`));
+    if (full) main.append(full);
+    if (s.keepTitle) main.append(h('div', 'evidence clamp', fmt(C.keep, { t: s.keepTitle })));
+    main.append(h('div', 'evidence', fmt(C.reason, { r: s.reason })));
+    if (s.changed) main.append(h('div', 'warn', C.changed));
+    const acts = h('span', 'clean-acts');
+    const yes = todoButton(C.accept, () => applyClean([s.id]));
+    const no = todoButton(C.reject, () => dismissClean([s.id]));
+    yes.disabled = Boolean(s.changed) || cleanBusy;
+    no.disabled = cleanBusy;
+    acts.append(no, yes);
+    row.append(pick, main, acts);
+    return row;
+  }));
+  box.replaceChildren(h('div', 'lib-head', `✦ ${C.box} · ${list.length}`), h('p', 'meta', fmt(C.note, { d: KEEP_DAYS })), body, bar);
+}
+
+/** 照选中的建议改；没做成的弹窗逐条列出原因，仍留在建议区里。 */
+async function applyClean(ids) {
+  if (cleanBusy || !ids.length) return;
+  const C = S.tidy;
+  cleanBusy = true;
+  renderClean();
+  try {
+    const res = await call('applySuggestions', { dir: current.id, ids });
+    const done = [fmt(C.applied, { n: res.changed }), res.spawned ? fmt(S.batch.spawned, { n: res.spawned }) : ''].filter(Boolean).join(' · ');
+    if (res.failed.length) {
+      const why = (f) => ({ CHANGED: C.changed, KEEP_GONE: C.keepGone, NO_PROJECT: C.noProject, NOT_REMOVED: fmt(S.inbox.partial, { p: f.title }) })[f.code]
+        || (/KEEP_FAILED/.test(f.message) ? S.trash.keepFailed : fmt(S.batch.whyFail, { m: f.message || f.code }));
+      showPartial(res, done, why);
+    } else if (res.deleted.length) toastDeleted(done, res.deleted);
+    else toast(done);
+    await syncTodoLinks();
+  } catch (err) {
+    toast(writeError(err));
+  }
+  cleanBusy = false;
+  await load();
+  loadStats(true).catch(() => {}); // 移到别的项目的，那边的待办数也变了
+}
+
+async function dismissClean(ids) {
+  try {
+    await call('dismissSuggestions', { dir: current.id, ids });
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+  }
+  await load();
 }
 
 function renderCandidates() {
@@ -810,6 +1020,7 @@ function renderLibrary() {
     if (inboxMode()) div.append(sortChip(`n:${note.id}`, { kind: 'note', id: note.id }));
     return div;
   };
+  if (snap.hidden?.notes) body.append(h('p', 'meta', fmt(S.hiddenNotes, { n: snap.hidden.notes, f: `${snap.paths.knowledge}/notes.md` })));
   body.append(...notes.slice(0, RECENT_NOTES).map(item));
   const rest = notes.slice(RECENT_NOTES);
   if (rest.length) {
@@ -1153,7 +1364,7 @@ async function load() {
   loadShare(false).catch(() => {});
   // 当前项目的待办数和改动数直接用刚读到的资料，不再跑一遍 git
   const open = snap.todos.filter((t) => !t.done).length;
-  stats.set(dir, { tasks: Array.isArray(taskList) ? taskList : null, health: stats.get(dir)?.health ?? null, summary: { openTodos: open, due: snap.todos.filter((t) => !t.done && t.due), candidates: snap.candidates.length, git: snap.git && { branch: snap.git.branch, changedFiles: snap.git.changedFiles } } });
+  stats.set(dir, { tasks: Array.isArray(taskList) ? taskList : null, health: stats.get(dir)?.health ?? null, summary: { openTodos: open, due: snap.todos.filter((t) => !t.done && t.due), candidates: snap.candidates.length, suggestions: snap.suggestions.length, git: snap.git && { branch: snap.git.branch, changedFiles: snap.git.changedFiles } } });
   loadStats(false).catch(() => {});
 }
 
@@ -1243,6 +1454,16 @@ function titleList(rows) {
   return ul;
 }
 
+/** 有没改成的：弹窗逐条列出。done 说明做成了什么，why(失败项) 给出原因。 */
+function showPartial(res, done, why) {
+  const B = S.batch;
+  const body = h('div', 'md scroll');
+  if (res.changed) body.append(h('p', '', done));
+  body.append(h('p', '', B.partHint), titleList(res.failed.map((f) => [f.title, why(f)])));
+  const undo = res.deleted.length ? [todoButton(S.trash.undo, () => { $('viewer').close(); restoreDeleted(res.deleted); })] : [];
+  showViewer(fmt(B.partTitle, { ok: res.changed, bad: res.failed.length }), body, [...undo, closeButton()]);
+}
+
 /** 执行一次批量改动并说明结果：全部成功用提示条，有没改成的就弹窗逐条列出。 */
 async function runBatch(items, change, after) {
   if (batchBusy || !items.length) return;
@@ -1254,11 +1475,7 @@ async function runBatch(items, change, after) {
     res = await call('batchTodos', { items: items.map(({ dir, line, text }) => ({ dir, line, text })), change });
     const done = [fmt(change.remove ? B.removedN : change.done ? B.doneN : B.changedN, { n: res.changed }), res.spawned ? fmt(B.spawned, { n: res.spawned }) : ''].filter(Boolean).join(' · ');
     if (res.failed.length) {
-      const body = h('div', 'md scroll');
-      if (res.changed) body.append(h('p', '', done));
-      body.append(h('p', '', B.partHint), titleList(res.failed.map((f) => [f.title, f.code === 'CHANGED' ? B.why : /KEEP_FAILED/.test(f.message) ? S.trash.keepFailed : fmt(B.whyFail, { m: f.message || f.code })])));
-      const undo = res.deleted.length ? [todoButton(S.trash.undo, () => { $('viewer').close(); restoreDeleted(res.deleted); })] : [];
-      showViewer(fmt(B.partTitle, { ok: res.changed, bad: res.failed.length }), body, [...undo, closeButton()]);
+      showPartial(res, done, (f) => (f.code === 'CHANGED' ? B.why : /KEEP_FAILED/.test(f.message) ? S.trash.keepFailed : fmt(B.whyFail, { m: f.message || f.code })));
     } else if (res.deleted.length) toastDeleted(done, res.deleted);
     else toast(done);
     await syncTodoLinks();
@@ -1905,6 +2122,7 @@ function renderRail() {
   const dueN = projects.filter((p) => !isArchived(p)).reduce((n, p) => n + (stats.get(p.id)?.summary?.due || []).filter((t) => t.due <= today).length, 0);
   const todayBadges = [];
   if (dueN) todayBadges.push(badge('dot attention', fmt(S.today.badgeDue, { n: dueN })));
+  if (todayNudge) todayBadges.push(badge('dot attention', fmt(S.wait.badgeNudge, { n: todayNudge })));
   if (todayTickable) todayBadges.push(badge('dot done', fmt(S.today.badgeTick, { n: todayTickable })));
   const nodes = [item(TODAY, S.today.title, todayBadges), item(ALL, S.allProjects, [])];
   const live = projects.filter((p) => !isArchived(p));
@@ -2016,7 +2234,7 @@ function dueStrip(rows) {
     row.type = 'button';
     row.className = 'due-row';
     row.title = S.openProject;
-    row.append(...[dueBadge(t.due, false), priorityBadge(t.priority)].filter(Boolean), h('span', 'dt', todoTitle(t)), h('small', 'dp', t.project.label));
+    row.append(...[dueBadge(t.due, false), priorityBadge(t.priority)].filter(Boolean), h('span', 'dt', shortTitle(t)), h('small', 'dp', t.project.label));
     row.addEventListener('click', () => switchTo(t.project.id));
     card.append(row);
   }
@@ -2050,6 +2268,7 @@ function projectCard(row) {
   if (row.done) badge(fmt(S.overview.done, { n: row.done }), 'done');
   if (row.tasks && !row.attention && !row.running && !row.done) badge(S.overview.quiet, 'muted');
   if (isPublic(row.project.id)) badge(S.share.badge, 'public');
+  if (row.summary?.suggestions) badge(fmt(S.overview.suggestions, { n: row.summary.suggestions }), 'todos');
   if (row.summary?.candidates) badge(fmt(S.overview.candidates, { n: row.summary.candidates }), 'todos');
   if (row.summary && isInbox(row.project) && row.summary.openTodos) badge(fmt(S.inbox.toSort, { n: row.summary.openTodos }), 'attention');
   else if (row.summary) badge(row.summary.openTodos ? fmt(S.overview.todos, { n: row.summary.openTodos }) : S.overview.noTodos, row.summary.openTodos ? 'todos' : 'muted');
@@ -2468,7 +2687,11 @@ function hitItem(project, hit, terms) {
   b.type = 'button';
   const kind = hit.kind === 'todo' && hit.done ? 'done' : hit.kind;
   const text = h('span', 'hit-text');
-  text.append(highlight(hit.kind === 'todo' ? hit.text : hit.snippet, terms));
+  if (hit.kind === 'todo') {
+    text.append(highlight(shortTitle(hit), terms));
+    if (hit.snippet) text.append(h('small', 'hit-snippet', ''));
+    text.querySelector('.hit-snippet')?.append(highlight(hit.snippet, terms)); // 命中在折叠起来的那部分
+  } else text.append(highlight(hit.snippet, terms));
   const where = hit.kind === 'todo' ? hit.group : hit.kind === 'note' ? hit.at : [hit.name, hit.title].filter(Boolean).join(' · ');
   if (where) text.append(' ', h('small', '', where));
   b.append(h('span', 'pc-badge', S.search.kinds[kind]), text);
@@ -2499,6 +2722,7 @@ function highlight(value, terms) {
 async function openHit(dir, hit) {
   $('search').value = '';
   runSearch();
+  if (hit.kind === 'todo') opened.add(hit.text); // 跳过去直接看全文
   await switchTo(dir);
   if (current?.id !== dir || !snap) return;
   if (hit.kind === 'doc') {
@@ -2554,6 +2778,7 @@ function tickChip(dir, todo, task, onTick, onDismiss) {
 // ---------- 「今天」页：所有未归档项目里到期的待办、可以勾掉的待办、等你处理、正在跑、刚完成 ----------
 let todayInfo = null; // { today, rows:[{ project, todos, tasks }] }
 let todayTickable = null; // 上次读到的「可以勾掉」条数，项目栏用
+let todayNudge = null; // 上次读到的「该催一下」条数，项目栏用
 let reportState = null; // 定时日报的设置和最近一份，横幅和弹窗用
 let focusTodo = null; // 从「今天」跳到项目后要定位的待办文字
 
@@ -2612,7 +2837,7 @@ function livePicks() {
   return pickState.items.flatMap((t) => {
     const row = todayInfo.rows.find((r) => r.project.id === t.project.id);
     if (!row?.todos) return row ? [t] : [];
-    const same = row.todos.filter((x) => x.text === t.text && !x.due);
+    const same = row.todos.filter((x) => x.text === t.text && !x.due && !x.waiting);
     const now = same.find((x) => x.line === t.line) || same[0];
     return now ? [{ ...t, line: now.line }] : [];
   });
@@ -2631,8 +2856,8 @@ function pickSection(card, section) {
     const row = h('div', 'today-row');
     const title = h('button', 'today-title', '');
     title.type = 'button';
-    title.append(h('span', 'clamp', t.title)); // 很长的待办只露几行，一批 5 条要能一眼看完
-    title.title = S.openProject;
+    title.append(h('span', 'clamp', shortTitle(t)));
+    title.title = todoTitle(t);
     title.addEventListener('click', () => jumpToTodo(t.project.id, t.text));
     const go = todoButton(P.go, async () => {
       go.disabled = true;
@@ -2671,6 +2896,7 @@ function reportBanner() {
 
 function jumpToTodo(dir, text) {
   focusTodo = text;
+  opened.add(text); // 跳过去直接看全文
   switchTo(dir);
 }
 
@@ -2725,12 +2951,40 @@ function renderToday() {
       box2.title = S.tick.ok;
       box2.addEventListener('change', async () => { box2.disabled = true; await tickTodo(t.project.id, t); loadToday(); });
       const badge = t.due > today ? h('span', 'due', T.tomorrow) : dueBadge(t.due, false);
-      const title = h('button', 'today-title', todoTitle(t));
+      const title = h('button', 'today-title', shortTitle(t));
       title.type = 'button';
-      title.title = S.openProject;
+      title.title = todoTitle(t);
       title.addEventListener('click', () => jumpToTodo(t.project.id, t.text));
-      row.append(...[box2, badge, repeatBadge(t.repeat), priorityBadge(t.priority), title, h('small', 'today-project', t.project.label),
+      row.append(...[box2, badge, waitBadge(t.waiting), repeatBadge(t.repeat), priorityBadge(t.priority), title, h('small', 'today-project', t.project.label),
         postponeButton(t, () => loadToday())].filter(Boolean));
+      card.append(row);
+    }
+  }
+
+  // 等别人等久了的：提醒去催，不改待办
+  const nudge = todayInfo.nudge || [];
+  todayNudge = nudge.length;
+  if (nudge.length) {
+    card.append(section(S.wait.nudge, `${nudge.length} · ${fmt(S.wait.nudgeHint, { d: NUDGE_DAYS })}`));
+    for (const { project, todo: t } of nudge) {
+      const row = h('div', 'today-row nudge-row');
+      const title = h('button', 'today-title', shortTitle(t));
+      title.type = 'button';
+      title.title = todoTitle(t);
+      title.addEventListener('click', () => jumpToTodo(project.id, t.text));
+      const nudged = todoButton(S.wait.nudged, async () => {
+        nudged.disabled = true;
+        try {
+          await call('nudgedTodo', { dir: project.id, title: todoTitle(t) });
+          toast(fmt(S.wait.nudgedToast, { d: NUDGE_DAYS }));
+        } catch (err) {
+          toast(fmt(S.failed, { m: err.message }));
+        }
+        loadToday();
+      });
+      const acts = h('span', 'stale-acts');
+      acts.append(nudged, waitButton(project.id, t, loadToday));
+      row.append(waitBadge(t.waiting), title, h('small', 'today-project', project.label), acts);
       card.append(row);
     }
   }
@@ -2757,7 +3011,7 @@ function renderToday() {
       const text = h('button', 'today-title', '');
       text.type = 'button';
       text.title = S.openProject;
-      text.append(h('span', '', todoTitle(x.todo)), h('small', 'today-sub', `${fmt(T.task, { t: x.task.title })} · ${S.link[x.task.status] || ''} · ${ago(x.task.lastActivityAt)}`));
+      text.append(h('span', '', shortTitle(x.todo)), h('small', 'today-sub', `${fmt(T.task, { t: x.task.title })} · ${S.link[x.task.status] || ''} · ${ago(x.task.lastActivityAt)}`));
       text.addEventListener('click', () => jumpToTodo(x.project.id, x.todo.text));
       row.append(h('span', 'dot done', ''), text, h('small', 'today-project', x.project.label),
         tickChip(x.project.id, x.todo, x.task, async () => { await tickTodo(x.project.id, x.todo); loadToday(); }, () => loadToday()));
@@ -2783,7 +3037,8 @@ function renderToday() {
   }
 
   if (!card.children.length) card.append(h('p', 'empty', T.empty));
-  box.replaceChildren(...[reportBanner(), card, staleEntry(), trashEntry(), h('p', 'meta', T.hint)].filter(Boolean));
+  const hidden = rows.filter((r) => r.hidden).map((r) => h('p', 'meta', fmt(S.hiddenToday, { p: r.project.label, n: r.hidden })));
+  box.replaceChildren(...[reportBanner(), ...hidden, card, staleEntry(), trashEntry(), h('p', 'meta', T.hint)].filter(Boolean));
   renderRail();
 }
 
@@ -2970,8 +3225,8 @@ function staleRow(t) {
   }
   const title = h('button', 'today-title', '');
   title.type = 'button';
-  title.title = S.openProject;
-  title.append(h('span', '', todoTitle(t)), h('small', 'today-sub', [fmt(T[t.from], { n: t.days, d: dayLabel(t.since) }), t.children ? fmt(T.subs, { n: t.children }) : ''].filter(Boolean).join(' · ')));
+  title.title = todoTitle(t);
+  title.append(h('span', '', shortTitle(t)), h('small', 'today-sub', [fmt(T[t.from], { n: t.days, d: dayLabel(t.since) }), t.children ? fmt(T.subs, { n: t.children }) : ''].filter(Boolean).join(' · ')));
   title.addEventListener('click', () => jumpToTodo(t.project.id, t.text));
   const keep = todoButton(T.keep, async () => {
     keep.disabled = true;
@@ -3131,6 +3386,7 @@ async function init() {
   $('task-new').addEventListener('click', () => openAsk({ heading: S.newTask, hint: S.newTaskHint, text: '', manual: true }));
   $('ask-text').addEventListener('input', () => { $('ask-send').disabled = !$('ask-text').value.trim(); });
   $('todo-new').placeholder = S.todoNew;
+  $('todo-clean').textContent = S.tidy.button;
   $('todo-add').addEventListener('submit', addTodo);
   $('note-new').placeholder = S.noteNew;
   $('note-add').addEventListener('submit', addNote);
@@ -3152,6 +3408,7 @@ async function init() {
   $('export').textContent = S.export.button;
   $('export').addEventListener('click', () => { if (current && snap) openExport(); });
   $('todo-select').addEventListener('click', toggleSelecting);
+  $('todo-clean').addEventListener('click', openCleanAsk);
   $('todo-select-task').addEventListener('click', askForSelected);
   $('refresh').addEventListener('click', () => (staleOpen ? openStale() : trashOpen ? openTrash() : load()));
   $('report').textContent = S.report.button;

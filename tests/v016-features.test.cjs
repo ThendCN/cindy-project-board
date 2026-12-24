@@ -286,10 +286,10 @@ test('勾掉子待办的 ✅ 日期算动过；没有日期的已勾子项不会
   assert.equal(api.staleAge({ title: '父', due: '2026-11-16', parts: [own] }, { today }).days, 31);
 });
 
-test('待办文件超过读取上限时，没读全的最后一条不列', async () => {
+test('待办文件超过 100 KB 也读全：最后一条照样检查', async () => {
   const p = makeProject('大文件', { [TODOS]: `- [ ] 前面的\n- [ ] 父项\n${'  - [ ] 子项子项子项子项子项\n'.repeat(3000)}` });
   touch(p, 50);
-  assert.deepEqual((await stale(boot({ projects: [p] }))).map((t) => t.title), ['前面的']);
+  assert.deepEqual((await stale(boot({ projects: [p] }))).map((t) => [t.title, t.children]), [['前面的', 0], ['父项', 3000]]);
 });
 
 // ---------- 4. 每日记录和定时刷新 ----------

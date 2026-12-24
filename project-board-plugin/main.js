@@ -219,9 +219,10 @@ const LINK_DUE_MARK = /\s*📅\s*\d{4}-\d{2}-\d{2}/u;
 const LINK_DONE_MARK = /\s*✅\s*\d{4}-\d{2}-\d{2}/u;
 const LINK_REPEAT_MARK = /\s*🔁\s*[^\n📅✅🔺⏫🔼🔽⏬🔁]+?(?=\s*(?:📅|✅|🔺|⏫|🔼|🔽|⏬|🔁|$))/u;
 const LINK_PRIO_MARK = /\s*(?:🔺|⏫|🔼|🔽|⏬)\uFE0F?/u;
+const LINK_WAIT_MARK = /\s*⏸\uFE0F?\s*[^\n⏸📅✅🔺⏫🔼🔽⏬🔁]{1,80}?\s*[（(]?\s*(?:since\s+)?\d{4}-\d{2}-\d{2}(?:\s*起)?(?:\s*[）)])?/u;
 const stripTodoMarks = (text) => {
   const s = String(text || '');
-  const clean = s.replace(LINK_DUE_MARK, '').replace(LINK_DONE_MARK, '').replace(LINK_REPEAT_MARK, '').replace(LINK_PRIO_MARK, '').replace(/\s+/g, ' ').trim();
+  const clean = s.replace(LINK_WAIT_MARK, '').replace(LINK_DUE_MARK, '').replace(LINK_DONE_MARK, '').replace(LINK_REPEAT_MARK, '').replace(LINK_PRIO_MARK, '').replace(/\s+/g, ' ').trim();
   return clean || s.trim();
 };
 
@@ -428,7 +429,7 @@ async function pruneTodoLinksFromRows(rows, validDirs) {
     for (const row of rows) {
       const bucket = links[row.project.id];
       if (!bucket) continue;
-      const openTexts = Array.isArray(row.todos) ? new Set(row.todos.map((t) => t.text)) : null;
+      const openTexts = Array.isArray(row.todos) && !row.hidden ? new Set(row.todos.map((t) => t.text)) : null;
       const openTitles = Array.isArray(row.todos) ? new Set(row.todos.map((t) => t.title || stripTodoMarks(t.text))) : null;
       const activeTasks = Array.isArray(row.tasks) ? new Set(row.tasks.filter((t) => !t.archived).map((t) => t.id)) : null;
       for (const [key, entry] of Object.entries(bucket)) {
@@ -579,6 +580,30 @@ async function batchTodos({ items, change }) {
   return out;
 }
 
+/** 用户确认 AI 的整理建议：工作进程逐条核对后才改。返回形状同 batchTodos，没做成的逐条交回。 */
+async function applySuggestions({ dir, ids }) {
+  await requireProject(dir);
+  const projects = (await listProjects()).map((p) => p.id); // 要移去的项目可能刚从 Cindy 移除
+  const { results } = await node('project/apply-suggestions', { dir, ids, projects });
+  const ok = results.filter((r) => r.ok);
+  await syncTodoLinks(dir, { due: true }, ok.filter((r) => r.action === 'due'));
+  await syncTodoLinks(dir, { remove: true }, ok.filter((r) => r.action !== 'due').map(({ before }) => ({ ok: true, before })));
+  const deleted = ok.filter((r) => r.deletedId).map((r) => r.deletedId);
+  return {
+    changed: ok.length,
+    spawned: ok.filter((r) => r.nextDue).length,
+    failed: results.filter((r) => !r.ok).map(({ title, action, code, message }) => ({ title: title ?? '', action, code, ...(message ? { message: message.slice(0, 120) } : {}) })),
+    deleted: deleted.length ? [{ dir, ids: deleted }] : [],
+  };
+}
+
+// 等待标记里那个「等」字跟着界面语言写。
+// 插件可能是被这次调用唤醒的，先等语言读到。
+async function waitArg(waiting) {
+  await localeReady;
+  return waiting && { ...waiting, zh: /^zh/i.test(uiLocale) };
+}
+
 /** 最近删除的待办。label 为 null：项目已不在 Cindy 里，恢复不了。 */
 async function deletedTodos() {
   const [{ items }, all] = await Promise.all([node('deleted/list', {}), listProjects()]);
@@ -668,17 +693,22 @@ const OPS = {
   moveItem: (args) => moveItem(args).then(todosTouched),
   staleTodos,
   keepTodo,
+  nudgedTodo: (args) => nudgedTodo(args).then(todosTouched),
   snapshot: ({ dir }) => node('project/snapshot', { dir }),
   summary: ({ dir }) => node('project/summary', { dir }),
   search,
-  updateTodo: (args) => node('project/update-todo', args).then(async (r) => {
-    await syncTodoLink(args.dir, args.change, r, args.text);
+  updateTodo: async (args) => {
+    const change = args.change?.waiting ? { ...args.change, waiting: await waitArg(args.change.waiting) } : args.change;
+    const r = await node('project/update-todo', { ...args, change });
+    await syncTodoLink(args.dir, change, r, args.text);
     return todosTouched(r);
-  }),
+  },
   batchTodos: (args) => batchTodos(args).then(todosTouched),
   deletedTodos,
   restoreTodos: (args) => restoreTodos(args).then(todosTouched),
   pickTodos,
+  applySuggestions: (args) => applySuggestions(args).then(todosTouched),
+  dismissSuggestions: (args) => node('project/dismiss-suggestions', args),
   addTodo: (args) => node('project/add-todo', args).then(todosTouched),
   addNote: (args) => node('project/add-note', args).then((r) => { scheduleDue(); return r; }),
   removeNote: (args) => node('project/remove-note', args).then((r) => { scheduleDue(); return r; }),
@@ -753,16 +783,16 @@ const MAX_TASKS = 300;
 const WAIT_MS = 25000;
 // 分区标题：只列不为 0 的状态，全为 0 时显示 empty。宿主会在后面拼上插件名。
 const TITLE_LABELS = {
-  'zh-CN': { awaiting: '待处理', error: '出错', running: '运行中', done: '刚完成', empty: '任务', sep: ' ', due: '到期', tick: '可勾' },
-  'zh-TW': { awaiting: '待處理', error: '出錯', running: '執行中', done: '剛完成', empty: '任務', sep: ' ', due: '到期', tick: '可勾' },
-  en: { awaiting: 'need you', error: 'error', running: 'running', done: 'done', empty: 'Tasks', sep: ' ', due: 'due', tick: 'to tick' },
-  ja: { awaiting: '要対応', error: 'エラー', running: '実行中', done: '完了', empty: 'タスク', sep: ' ', due: '期限', tick: '完了可' },
-  ko: { awaiting: '확인 필요', error: '오류', running: '실행 중', done: '완료', empty: '작업', sep: ' ', due: '마감', tick: '체크 가능' },
-  es: { awaiting: 'pendientes', error: 'con error', running: 'en curso', done: 'listas', empty: 'Tareas', sep: ' ', due: 'vencen', tick: 'por marcar' },
-  fr: { awaiting: 'à valider', error: 'en erreur', running: 'en cours', done: 'terminées', empty: 'Tâches', sep: ' ', due: 'à échéance', tick: 'à cocher' },
-  de: { awaiting: 'offen', error: 'Fehler', running: 'läuft', done: 'fertig', empty: 'Aufgaben', sep: ' ', due: 'fällig', tick: 'abhakbar' },
-  'pt-BR': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ', due: 'vencem', tick: 'a marcar' },
-  'pt-PT': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ', due: 'a vencer', tick: 'a marcar' },
+  'zh-CN': { awaiting: '待处理', error: '出错', running: '运行中', done: '刚完成', empty: '任务', sep: ' ', due: '到期', tick: '可勾', nudge: '该催' },
+  'zh-TW': { awaiting: '待處理', error: '出錯', running: '執行中', done: '剛完成', empty: '任務', sep: ' ', due: '到期', tick: '可勾', nudge: '該催' },
+  en: { awaiting: 'need you', error: 'error', running: 'running', done: 'done', empty: 'Tasks', sep: ' ', due: 'due', tick: 'to tick', nudge: 'to chase' },
+  ja: { awaiting: '要対応', error: 'エラー', running: '実行中', done: '完了', empty: 'タスク', sep: ' ', due: '期限', tick: '完了可', nudge: '催促' },
+  ko: { awaiting: '확인 필요', error: '오류', running: '실행 중', done: '완료', empty: '작업', sep: ' ', due: '마감', tick: '체크 가능', nudge: '재촉' },
+  es: { awaiting: 'pendientes', error: 'con error', running: 'en curso', done: 'listas', empty: 'Tareas', sep: ' ', due: 'vencen', tick: 'por marcar', nudge: 'por reclamar' },
+  fr: { awaiting: 'à valider', error: 'en erreur', running: 'en cours', done: 'terminées', empty: 'Tâches', sep: ' ', due: 'à échéance', tick: 'à cocher', nudge: 'à relancer' },
+  de: { awaiting: 'offen', error: 'Fehler', running: 'läuft', done: 'fertig', empty: 'Aufgaben', sep: ' ', due: 'fällig', tick: 'abhakbar', nudge: 'nachhaken' },
+  'pt-BR': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ', due: 'vencem', tick: 'a marcar', nudge: 'a cobrar' },
+  'pt-PT': { awaiting: 'pendentes', error: 'com erro', running: 'em execução', done: 'concluídas', empty: 'Tarefas', sep: ' ', due: 'a vencer', tick: 'a marcar', nudge: 'a cobrar' },
 };
 let titleLabels = TITLE_LABELS.en;
 let snapshot = null;
@@ -800,9 +830,10 @@ function pickTitleLabels(locale) {
 }
 
 // 有已过期或今天到期的待办时，最前面加「N 到期」；有任务做完待勾的待办时加「M 可勾」。
-function sectionTitle(counts, due, tickableCount = 0) {
-  const n = (due?.overdue || 0) + (due?.today || 0);
+function sectionTitle(counts, dueCounts, tickableCount = 0, due = null) {
+  const n = (dueCounts?.overdue || 0) + (dueCounts?.today || 0);
   const parts = STATUS_ORDER.filter((s) => counts[s] > 0).map((s) => `${counts[s]}${titleLabels.sep}${titleLabels[s]}`);
+  if (due?.nudge) parts.unshift(`${due.nudge.count}${titleLabels.sep}${titleLabels.nudge}`);
   if (tickableCount > 0) parts.unshift(`${tickableCount}${titleLabels.sep}${titleLabels.tick}`);
   if (n) parts.unshift(`${n}${titleLabels.sep}${titleLabels.due}`);
   return parts.length ? parts.join(' · ') : titleLabels.empty;
@@ -812,7 +843,7 @@ const hasTitleConsumer = () => cindy.ui?.hasConsumers?.(SECTION_ID) === true;
 
 function publishTitle() {
   if (!snapshot || snapshot.error) return;
-  cindy.ui?.updateContribution?.(SECTION_ID, () => ({ title: sectionTitle(snapshot.counts, snapshot.due?.counts, snapshot.tickable?.length || 0) }))?.catch(() => {});
+  cindy.ui?.updateContribution?.(SECTION_ID, () => ({ title: sectionTitle(snapshot.counts, snapshot.due?.counts, snapshot.tickable?.length || 0, snapshot.due) }))?.catch(() => {});
 }
 
 // 样式存在插件 /kv 的 style 键（Cindy 统一设置登记的同名字段），缺省 b。
@@ -840,6 +871,7 @@ async function collectTickableForSidebar(tasksByDir, projectLabels) {
     line: todo.line,
     text: todo.text,
     title: todo.title || todo.text,
+    ...(todo.short ? { short: todo.short } : {}),
     task,
   }));
 }
@@ -854,7 +886,7 @@ const projectAt = (dir) => (dir ? board.projects.find((p) => dirKey(p.id) === di
 async function collectSnapshot() {
   const job = stale;
   stale = freshStale();
-  const due = { counts: dueState.counts, items: dueState.items };
+  const due = { counts: dueState.counts, items: dueState.items, ...(dueState.nudge ? { nudge: dueState.nudge } : {}) };
   const age = Date.now() - fullAt;
   try {
     if (typeof cindy.observe?.projectTasks !== 'function') throw codeError('OBSERVE_UNSUPPORTED');
@@ -1080,6 +1112,8 @@ function scheduleSection(part) {
 // ---------- 任务右键「提取知识到项目看板」：往那条任务里发一条消息，请它的 AI 用 propose_knowledge 提交候选 ----------
 // 插件不读任务的对话内容，也不自己判断项目；由那条任务的 AI 按自己的工作目录在 list_projects 里找项目。
 let uiLocale = 'en';
+let localeKnown;
+const localeReady = new Promise((resolve) => { localeKnown = resolve; }); // 启动时读到界面语言（或读失败）后完成
 function pickFrom(table, locale) {
   const value = String(locale || '');
   if (table[value]) return table[value];
@@ -1400,6 +1434,7 @@ async function startSection() {
   const app = await cindy.request({ kind: 'app-context' }).catch(() => null);
   titleLabels = pickTitleLabels(app?.context?.locale);
   uiLocale = app?.context?.locale || 'en';
+  localeKnown();
   const pong = await cindy.ping?.(); // 取回已有的入口需求（侧栏已显示时不会再发 ui-consumers）
   publishEntryTitles();
   setQuickConsumers(pong?.nativeUiConsumers);
@@ -1412,13 +1447,13 @@ const TOOL_ERRORS = {
   ITEM_NOT_FOUND: 'The item was not found, or more than one item matches. Nothing was changed. Check the to-do list or notes before retrying.',
   INVALID_ITEM: 'Pass the item object returned by add_todo or add_note, or {kind:"todo", text}.',
   INVALID_TODO: 'Pass todo as {text} (and optional line) from list_todos, get_today or search_board.',
-  NO_CHANGE: 'Pass at least one of title, due, priority, repeat or clear. The same field cannot be both set and cleared. Nothing was changed.',
-  MARKS_IN_TITLE: 'title is the wording only. Pass the date, priority and repeat rule as due, priority and repeat instead. Nothing was changed.',
+  NO_CHANGE: 'Pass at least one of title, due, priority, repeat, waiting_for, waiting_since or clear. The same field cannot be both set and cleared. Nothing was changed.',
+  MARKS_IN_TITLE: 'title is the wording only. Pass the date, priority, repeat rule and who it waits for as due, priority, repeat and waiting_for instead. Nothing was changed.',
   INVALID_ARGS: 'Check the parameter format and retry.',
   PORT_TAKEN: 'That port is already reserved by another project. Nothing was changed. Omit port to get a free one.',
 };
 
-const CLEARABLE = ['due', 'priority', 'repeat'];
+const CLEARABLE = ['due', 'priority', 'repeat', 'waiting'];
 
 // 写入前重读项目列表：项目刚从 Cindy 移除时不能再写。
 async function write(method, project, params) {
@@ -1429,6 +1464,8 @@ async function write(method, project, params) {
   return result;
 }
 
+const SEARCH_BYTES = 40 * 1024; // 给 AI 的一次结果别太大，会被它的客户端截掉
+
 const TOOLS = {
   async list_projects() {
     const list = [];
@@ -1438,10 +1475,10 @@ const TOOLS = {
     }
     return { projects: list };
   },
-  async list_todos({ project, status = 'open', include_subtodos = true, limit = 50 }) {
+  async list_todos({ project, status = 'open', include_subtodos = true, limit = 50, offset = 0 }) {
     await listProjects();
     await requireProject(project);
-    const res = await node('project/todos', { dir: project, status, includeSubtodos: include_subtodos !== false, limit });
+    const res = await node('project/todos', { dir: project, status, includeSubtodos: include_subtodos !== false, limit, offset });
     const linksMap = await readTodoLinks().catch(() => ({}));
     const dirLinks = linksMap[project];
     let byId = null;
@@ -1454,7 +1491,11 @@ const TOOLS = {
       const task = hit ? byId.get(hit.entry.taskId) : null;
       return task ? { ...t, linkedTask: { id: task.id, title: task.title, status: task.status } } : t;
     });
-    return { project, total: res.total, truncated: res.truncated, todos };
+    return {
+      project, total: res.total, truncated: res.truncated, nextOffset: res.nextOffset,
+      ...(res.truncated ? { note: `Not everything is here: ${todos.length} of ${res.total} returned. Call again with offset ${res.nextOffset} for the rest before saying the list is complete.` } : {}),
+      todos,
+    };
   },
   async get_today({ include_tomorrow = true }) {
     const data = await todayData();
@@ -1469,7 +1510,7 @@ const TOOLS = {
         dueAll.push({
           project: { id: r.project.id, name: r.project.label },
           line: t.line, text: t.text, title: t.title || t.text,
-          due: t.due, priority: t.priority || null, repeat: t.repeat || null, when,
+          due: t.due, priority: t.priority || null, repeat: t.repeat || null, when, ...(t.waiting ? { waiting: t.waiting } : {}),
         });
       }
     }
@@ -1486,19 +1527,27 @@ const TOOLS = {
     const attentionAll = allTasks.filter((t) => t.status === 'awaiting' || t.status === 'error');
     const runningAll = allTasks.filter((t) => t.status === 'running');
     const doneAll = allTasks.filter((t) => t.status === 'done');
+    const nudgeAll = data.nudge.map(({ project, todo, days }) => ({ project: { id: project.id, name: project.label }, line: todo.line, text: todo.text, title: todo.title || todo.text, waiting: todo.waiting, days }));
+    const unread = data.rows.filter((r) => !r.todos || r.hidden).map((r) => r.project.label);
+    const cut = [[dueAll, 50], [nudgeAll, 30], [tickAll, 30], [attentionAll, 20], [runningAll, 20], [doneAll, 20]].some(([list, max]) => list.length > max);
     return {
       today,
+      truncated: cut || unread.length > 0,
+      ...(cut ? { note: 'Some lists are cut short; counts has the full numbers. Use list_todos on a project to read the rest.' } : {}),
+      ...(unread.length ? { unread_projects: unread } : {}),
       counts: {
         overdue: dueAll.filter((t) => t.when === 'overdue').length,
         today: dueAll.filter((t) => t.when === 'today').length,
         tomorrow: dueAll.filter((t) => t.when === 'tomorrow').length,
         tickable: tickAll.length,
+        waiting_long: nudgeAll.length,
         attention: attentionAll.length,
         running: runningAll.length,
         done: doneAll.length,
       },
       due: dueAll.slice(0, 50),
       tickable: tickAll.slice(0, 30),
+      waiting_long: nudgeAll.slice(0, 30),
       tasks: {
         attention: attentionAll.slice(0, 20),
         running: runningAll.slice(0, 20),
@@ -1526,20 +1575,24 @@ const TOOLS = {
     }
     const results = [];
     let total = 0;
+    let bytes = 0;
     let truncated = false;
     for (const p of targets) {
-      const { hits, more } = await node('project/search', { dir: p.id, query });
-      const filtered = kindSet ? hits.filter((h) => kindSet.has(h.kind)) : hits;
-      if (!filtered.length) continue;
+      const { hits, more } = await node('project/search', { dir: p.id, query, ...(kindSet ? { kinds: [...kindSet] } : {}) });
+      if (!hits.length) continue;
       if (more) truncated = true;
-      const room = max - total;
-      if (room <= 0) { truncated = true; break; }
-      const take = filtered.slice(0, room);
-      if (filtered.length > take.length) truncated = true;
+      const take = [];
+      for (const { short, snippet, ...hit } of hits) {
+        const item = hit.kind === 'todo' ? hit : { ...hit, snippet };
+        bytes += new TextEncoder().encode(JSON.stringify(item)).length;
+        if (total + take.length >= max || (total + take.length && bytes > SEARCH_BYTES)) { truncated = true; break; }
+        take.push(item);
+      }
+      if (!take.length) break;
       total += take.length;
       results.push({ project: { id: p.id, name: p.label }, hits: take });
     }
-    return { query: query.trim(), total, truncated, results };
+    return { query: query.trim(), total, truncated, ...(truncated ? { note: 'There are more matches than returned. Add keywords, or limit project or kinds.' } : {}), results };
   },
   async complete_todo({ project, todo, done = true }) {
     if (!todo || typeof todo !== 'object' || typeof todo.text !== 'string' || !todo.text.trim()) throw codeError('INVALID_TODO');
@@ -1550,26 +1603,31 @@ const TOOLS = {
     const item = res.item ? { line: res.item.line, text: res.item.text, title: res.item.title, done: res.item.done, doneDate: res.item.doneDate, repeat: res.item.repeat } : null;
     return { project, item, ...(res.nextRecurring ? { nextRecurring: res.nextRecurring } : {}) };
   },
-  async update_todo({ project, todo, title, due, priority, repeat, clear = [] }) {
+  async update_todo({ project, todo, title, due, priority, repeat, waiting_for, waiting_since, clear = [] }) {
     if (!todo || typeof todo !== 'object' || typeof todo.text !== 'string' || !todo.text.trim()) throw codeError('INVALID_TODO');
     if (todo.line !== undefined && !Number.isInteger(todo.line)) throw codeError('INVALID_TODO');
-    if (!Array.isArray(clear) || clear.some((k) => !CLEARABLE.includes(k))) throw codeError('INVALID_ARGS', 'clear may only contain due, priority and repeat');
-    const change = Object.fromEntries(Object.entries({ title, due, priority, repeat }).filter(([, v]) => v !== undefined));
-    if (clear.some((k) => k in change) || !(Object.keys(change).length + clear.length)) throw codeError('NO_CHANGE');
+    if (!Array.isArray(clear) || clear.some((k) => !CLEARABLE.includes(k))) throw codeError('INVALID_ARGS', 'clear may only contain due, priority, repeat and waiting');
+    const change = Object.fromEntries(Object.entries({ title, due, priority, repeat, waiting_for, waiting_since }).filter(([, v]) => v !== undefined));
+    if (clear.some((k) => k in change) || (clear.includes('waiting') && ('waiting_for' in change || 'waiting_since' in change)) || !(Object.keys(change).length + clear.length)) throw codeError('NO_CHANGE');
     // 空值不当成「去掉」：要去掉必须写在 clear 里，免得 AI 顺手填空把日期抹了。
-    if (Object.values(change).some((v) => typeof v !== 'string' || !v.trim())) throw codeError('INVALID_ARGS', 'title, due, priority and repeat must be non-empty strings; use clear to remove one');
+    if (Object.values(change).some((v) => typeof v !== 'string' || !v.trim())) throw codeError('INVALID_ARGS', 'title, due, priority, repeat, waiting_for and waiting_since must be non-empty strings; use clear to remove one');
     if (title !== undefined && stripTodoMarks(title) !== title.replace(/\s+/g, ' ').trim()) throw codeError('MARKS_IN_TITLE');
+    if (waiting_since !== undefined && waiting_for === undefined) throw codeError('INVALID_ARGS', 'waiting_since needs waiting_for');
+    if (waiting_for !== undefined) change.waiting = await waitArg({ who: waiting_for, since: waiting_since });
+    delete change.waiting_for;
+    delete change.waiting_since;
     for (const key of clear) change[key] = null;
     const res = await write('project/update-todo', project, { line: todo.line, text: todo.text, change, matchTitle: true, preferOpen: true });
     await syncTodoLink(project, change, res, todo.text);
-    const brief = ({ title: t, due: d, priority: p, repeat: r }) => ({ title: t, due: d, priority: p, repeat: r });
+    const brief = ({ title: t, due: d, priority: p, repeat: r, waiting: w }) => ({ title: t, due: d, priority: p, repeat: r, ...(res.item.waiting || res.before.waiting ? { waiting: w ?? null } : {}) });
     return { project, before: brief(res.before), after: brief(res.item), item: { kind: 'todo', line: res.item.line, text: res.item.text } };
   },
-  async add_todo({ project, text, due, priority, repeat }) {
+  async add_todo({ project, text, due, priority, repeat, waiting_for }) {
     const params = { text };
     if (due !== undefined) params.due = due;
     if (priority !== undefined) params.priority = priority;
     if (repeat !== undefined) params.repeat = repeat;
+    if (waiting_for !== undefined) params.waiting = await waitArg({ who: waiting_for });
     const { item } = await write('project/add-todo', project, params);
     return { project, item: { kind: 'todo', ...item } };
   },
@@ -1594,6 +1652,16 @@ const TOOLS = {
   async propose_knowledge({ project, kind, file, text, replaces, evidence }) {
     const { id } = await write('project/propose-knowledge', project, { kind, file, text, replaces, evidence });
     return { project, id };
+  },
+  // 只写进建议区，待办不动；用户在看板里确认后才改。
+  async suggest_todos({ project, suggestions }) {
+    const all = await listProjects();
+    await requireProject(project);
+    if (!Array.isArray(suggestions)) throw codeError('INVALID_ARGS', 'suggestions must be an array');
+    const target = (id) => all.find((p) => p.id === id);
+    const list = suggestions.map((x) => (x?.action === 'move' ? { ...x, to: target(x.to) && { id: x.to, label: target(x.to).label } } : x));
+    const { accepted, waiting, rejected } = await write('project/suggest-todos', project, { suggestions: list });
+    return { project, accepted, rejected, waiting_for_user: waiting, note: 'Nothing in the to-do list has changed. The user reviews these on the project board and decides.' };
   },
 };
 
@@ -1679,13 +1747,33 @@ function dueSummary(rows, today) {
       if (typeof t.due !== 'string' || t.due > tomorrow) continue;
       const when = t.due < today ? 'overdue' : t.due === today ? 'today' : 'tomorrow';
       if (when !== 'tomorrow') byProject[project.id] = (byProject[project.id] || 0) + 1;
-      items.push({ project, line: t.line, text: t.text, title: t.title || t.text, due: t.due, priority: t.priority || null, repeat: t.repeat || null, when });
+      items.push({ project, line: t.line, text: t.text, title: t.title || t.text, due: t.due, priority: t.priority || null, repeat: t.repeat || null, when, ...(t.short ? { short: t.short } : {}) });
     }
   }
   items.sort((a, b) => a.due.localeCompare(b.due) || (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3));
   const counts = { overdue: 0, today: 0, tomorrow: 0 };
   for (const t of items) counts[t.when] += 1;
   return { today, counts, items: items.slice(0, DUE_LIST_MAX), byProject };
+}
+
+// ---------- 在等别人：等满 7 天提醒去催；点了「催过了」，过 7 天还没结果再提醒 ----------
+// 「催过了」只记在这台电脑上，和「保留」同一张表（todoAge.kept），键是 ⏸ 加标题的哈希。
+const NUDGE_DAYS = 7;
+const nudgeKey = (title) => textHash(`⏸${title}`);
+
+/** 该去催的待办，等得最久的在前。rows 同 dueSummary，kept 是 todoAge.kept。 */
+function nudgeList(rows, kept, today) {
+  const now = dayNumber(today);
+  return rows.flatMap(({ project, todos }) => (todos || []).filter((t) => t.waiting && !t.done).map((todo) => ({ project, todo, days: now - dayNumber(todo.waiting.since) })))
+    .filter(({ project, todo, days }) => days >= NUDGE_DAYS && now - (kept[project.id]?.[nudgeKey(todo.title)] ?? -Infinity) >= NUDGE_DAYS)
+    .sort((a, b) => b.days - a.days);
+}
+
+async function nudgedTodo({ dir, title }) {
+  await requireProject(dir);
+  if (typeof title !== 'string' || !title.trim()) throw codeError('INVALID_ITEMS');
+  await changeAge((age) => { (age.kept[dir] ||= {})[nudgeKey(title)] = dayNumber(localDay()); });
+  return { nudged: true };
 }
 
 // ---------- 首页动态推荐（recommendations）：按看板实时状态分层聚焦，清空即传 [] 撤下 ----------
@@ -1911,6 +1999,8 @@ async function refreshDue() {
   }
   const next = dueSummary(rows, localDay());
   await recordTodoAge(rows, new Set(all.map((p) => p.id)), next.today).catch(() => {});
+  const nudge = nudgeList(rows, normalAge((await readKv().catch(() => ({}))).todoAge).kept, next.today);
+  if (nudge.length) next.nudge = { count: nudge.length, items: nudge.slice(0, DUE_LIST_MAX).map(({ project, todo, days }) => ({ project, title: todo.short || todo.title, who: todo.waiting.who, days })) };
   const tickableCount = await countTickableForRecs(rows);
   await syncRecommendations({
     overdue: next.counts.overdue,
@@ -2096,17 +2186,16 @@ async function keepTodo({ dir, title }) {
 
 // ---------- 「今天」页：所有未归档项目的未完成待办（判断到期和可以勾掉）和没归档的任务 ----------
 async function todayData() {
-  const [all, layout, linksMap] = await Promise.all([
-    listProjects(),
-    readLayout().catch(() => ({ archived: {} })),
-    readTodoLinks().catch(() => ({})),
-  ]);
+  const [all, kv] = await Promise.all([listProjects(), readKv().catch(() => ({}))]);
+  const layout = normalLayout(kv.layout);
+  const linksMap = normalTodoLinks(kv.todoLinks);
   const rows = [];
   for (const p of all.filter((x) => !layout.archived[x.id])) {
     const [refs, list] = await Promise.all([node('project/references', { dir: p.id }).catch(() => null), taskList(p.id)]);
     rows.push({
       project: { id: p.id, label: p.label },
       todos: refs ? refs.todos : null,
+      ...(refs?.hidden ? { hidden: refs.hidden } : {}),
       tasks: list.filter((t) => !t.archived).map(({ id, title, status, lastActivityAt }) => ({ id, title, status, lastActivityAt })),
     });
   }
@@ -2114,7 +2203,8 @@ async function todayData() {
   if (Object.keys(linksMap).length) {
     pruneTodoLinksFromRows(rows, new Set(all.map((p) => p.id)));
   }
-  return { today: localDay(), rows, tickable };
+  const today = localDay();
+  return { today, rows, tickable, nudge: nudgeList(rows, normalAge(kv.todoAge).kept, today) };
 }
 
 // ---------- 定时日报 / 周报：到点在后台现算，存进收集箱项目的 .cindy/reports/ ----------
@@ -2315,6 +2405,26 @@ function sliceUtf8(text, startByte, maxBytes) {
   };
 }
 
+const MOBILE_TODO_MAX = 7 * 1024;
+
+/** 手机上的一条待办。长得离谱、单独一条就快占满一条消息的，只给开头并标 tooLong：手机上不能处理，请到电脑上看。 */
+function mobileTodo(t) {
+  if (utf8Bytes(t) <= MOBILE_TODO_MAX) return t;
+  return { ...t, text: '', title: `${String(t.title || t.text).slice(0, 300)}…`, tooLong: true };
+}
+
+/** 按顺序留下不超过 budget 字节、最多 max 条；more 是没放下的条数。 */
+function mobileFit(list, budget, max = Infinity) {
+  const items = [];
+  let bytes = 0;
+  for (const item of list) {
+    bytes += utf8Bytes(item) + 1;
+    if (items.length >= max || bytes > budget) break;
+    items.push(item);
+  }
+  return { items, more: list.length - items.length, bytes: utf8Bytes(items) };
+}
+
 async function mobileToday() {
   const [data, all] = await Promise.all([todayData(), listProjects()]);
   const today = data.today;
@@ -2324,35 +2434,38 @@ async function mobileToday() {
     for (const t of r.todos || []) {
       if (typeof t.due !== 'string' || t.due > tomorrow) continue;
       const when = t.due < today ? 'overdue' : t.due === today ? 'today' : 'tomorrow';
-      due.push({
-        project: r.project,
-        line: t.line, text: t.text, title: (t.title || t.text).slice(0, 180),
-        due: t.due, priority: t.priority || null, repeat: t.repeat || null, when,
-      });
+      due.push(mobileTodo({ project: r.project, ...t, title: t.title || t.text, when }));
     }
   }
   due.sort((a, b) => a.due.localeCompare(b.due) || (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3));
-  const tickable = (data.tickable || []).slice(0, 25).map((x) => ({
-    project: x.project,
-    line: x.todo.line, text: x.todo.text, title: (x.todo.title || x.todo.text).slice(0, 180),
+  const nudge = data.nudge.map(({ project, todo, days }) => mobileTodo({ project, ...todo, title: todo.title || todo.text, days }));
+  const tickable = (data.tickable || []).map((x) => mobileTodo({
+    project: x.project, ...x.todo, title: x.todo.title || x.todo.text,
     task: { id: x.task.id, title: String(x.task.title || '').slice(0, 120), status: x.task.status, lastActivityAt: x.task.lastActivityAt },
   }));
   const allTasks = data.rows.flatMap((r) => (r.tasks || []).map((t) => ({
     id: t.id, title: String(t.title || '').slice(0, 120), status: t.status, lastActivityAt: t.lastActivityAt, project: r.project,
   }))).sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
   const inbox = all.find(isInbox);
-  return {
+  const out = {
     today,
     inbox: inbox ? { id: inbox.id, label: inbox.label } : null,
     projects: all.map((p) => ({ id: p.id, label: p.label })),
-    due: due.slice(0, 40),
-    tickable,
-    tasks: {
-      attention: allTasks.filter((t) => t.status === 'awaiting' || t.status === 'error').slice(0, 15),
-      running: allTasks.filter((t) => t.status === 'running').slice(0, 15),
-      done: allTasks.filter((t) => t.status === 'done').slice(0, 15),
-    },
   };
+  // 一条消息装不下全部：按重要的先后分空间，没放下的条数写在 more 里，页面照实说。
+  let room = MOBILE_MAX_BYTES - 2048 - utf8Bytes(out);
+  const more = {};
+  const take = (key, list, share, max) => {
+    const got = mobileFit(list, room * share, max);
+    room -= got.bytes;
+    if (got.more) more[key] = got.more;
+    return got.items;
+  };
+  Object.assign(out, { due: take('due', due, 0.4, 40), nudge: take('nudge', nudge, 0.4, 20), tickable: take('tickable', tickable, 0.5, 25) });
+  const byStatus = (...want) => allTasks.filter((t) => want.includes(t.status));
+  out.tasks = { attention: take('attention', byStatus('awaiting', 'error'), 0.4, 15), running: take('running', byStatus('running'), 0.5, 15), done: take('done', byStatus('done'), 0.9, 15) };
+  const hidden = data.rows.reduce((n, r) => n + (r.hidden || 0), 0);
+  return { ...out, more, ...(hidden ? { hidden } : {}) };
 }
 
 async function mobileProjects() {
@@ -2402,12 +2515,15 @@ async function mobileProject({ dir, offset = 0 }) {
     const canTick = Boolean(task && FINISHED.has(task.status) && !(hit.entry.dismissedAt && hit.entry.dismissedAt >= task.lastActivityAt));
     return task ? { ...t, linkedTask: { id: task.id, title: task.title, status: task.status, lastActivityAt: task.lastActivityAt }, canTick } : t;
   });
-  return {
-    project: { id: proj.id, label: proj.label },
-    ...snap,
-    todos,
-    tasks: activeTasks,
-  };
+  const start = Number.isInteger(offset) && offset > 0 ? offset : 0;
+  const first = { project: { id: proj.id, label: proj.label }, ...snap, todos: [], tasks: activeTasks };
+  if (start) Object.assign(first, { notes: [], knowledge: [], tasks: [] }); // 往后翻只要待办
+  // 资料和文档标题太长时先让位给待办；页面按总数说明还有多少没列出来。
+  while (utf8Bytes(first) > MOBILE_DOC_SLICE && (first.notes.length || first.knowledge.length)) (first.knowledge.length > first.notes.length ? first.knowledge : first.notes).pop();
+  const page = mobileFit(todos.map((t) => mobileTodo(t.title === t.text ? { ...t, title: undefined } : t)), MOBILE_MAX_BYTES - 1024 - utf8Bytes(first));
+  const next = start + page.items.length;
+  const nextTodos = next < snap.totalTodos ? next : null;
+  return { ...first, todos: page.items, nextTodos, hasMoreTodos: nextTodos !== null };
 }
 
 async function mobileReadDoc({ dir, name, offset = 0 }) {
@@ -2444,9 +2560,10 @@ function mobilePage(list, offset) {
   let bytes = 0;
   let at = Number.isInteger(offset) && offset > 0 ? offset : 0;
   for (; at < list.length; at++) {
-    bytes += utf8Bytes(list[at]);
+    const item = mobileTodo(list[at]);
+    bytes += utf8Bytes(item);
     if (items.length && bytes > MOBILE_DOC_SLICE) break;
-    items.push(list[at]);
+    items.push(item);
   }
   return { items, total: list.length, next: at < list.length ? at : null };
 }
@@ -2485,9 +2602,21 @@ const MOBILE_OPS = {
   mBatchTodos: (args) => batchTodos(args).then((r) => { boardChanged(); return r; }),
   mDeleted: mobileDeleted,
   mRestoreTodos: (args) => restoreTodos(args).then((r) => { boardChanged(); return r; }),
-  mPickTodos: pickTodos,
+  mPickTodos: (args) => pickTodos(args).then((r) => ({ ...r, items: r.items.map(mobileTodo) })),
   mStale: mobileStale,
   mKeepTodo: keepTodo,
+  mNudged: nudgedTodo,
+  // waiting：{ who, since } 标上在等谁；null 取消等待
+  mSetWaiting: async ({ dir, line, text, waiting }) => {
+    await requireProject(dir);
+    if (waiting !== null && typeof waiting?.who !== 'string') throw codeError('INVALID_ARGS');
+    const change = { waiting: await waitArg(waiting) };
+    const r = await node('project/update-todo', { dir, line, text, change });
+    if (r.ok === false) throw codeError('CHANGED');
+    await syncTodoLink(dir, change, r, text);
+    boardChanged();
+    return { waiting: r.item?.waiting ?? null };
+  },
   mAddTodo: async ({ dir, text, due, priority, repeat }) => {
     await requireProject(dir);
     const params = { dir, text };

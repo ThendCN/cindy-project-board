@@ -28,6 +28,9 @@ const TOC_NAME = 'TOC.md';
 // AI 提的知识候选先放这里，用户确认后才写进知识库。目录自带 .gitignore，没确认的内容不会随 git 提交。
 const CANDIDATES_DIR = '.cindy/.knowledge-candidates';
 const CANDIDATES_FILE = `${CANDIDATES_DIR}/candidates.json`;
+// AI 提的待办整理建议，同样只等用户确认、不随 git 提交。
+const SUGGEST_DIR = '.cindy/.todo-suggestions';
+const SUGGEST_FILE = `${SUGGEST_DIR}/suggestions.json`;
 const CANDIDATE_KINDS = new Set(['term', 'architecture', 'correction']);
 // 和 Cindy 自己建的 worktree 放在同一目录、同一分支前缀（cindy/）。宿主只回收自己登记过的 worktree，不会动这些。
 const WORKTREES_DIR = '.cindy-worktrees';
@@ -50,7 +53,9 @@ const TYPES = {
 const typeOf = (name) => TYPES[path.extname(name).slice(1).toLowerCase()] ?? ['other', 'application/octet-stream'];
 // 看板里可以编辑的文档：项目介绍和根目录的配置文件。
 const EDITABLE = new Set(['intro', 'readme', 'agents', 'claude']);
-const MAX_BYTES = 100 * 1024;
+const MAX_BYTES = 100 * 1024; // 整篇拿去显示的文档最多读这么多，超出的部分页面会提示
+const MAX_FILE = 20 * 1024 * 1024; // 待办和资料要逐条解析，整份读；只防误放的超大文件
+const MAX_REPLY = 1000 * 1024; // 宿主一条回包最多 1 MiB，超了会断开整个工作进程
 const BRIEF_CHARS = 240;
 const MAX_DUE = 50; // 总览摘要里每个项目最多带回的有截止日期的待办
 const TODO_LINE = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.*\S)\s*$/;
@@ -61,6 +66,8 @@ const DUE_MARK = /\s*📅\s*(\d{4}-\d{2}-\d{2})/u;
 const DONE_MARK = /\s*✅\s*(\d{4}-\d{2}-\d{2})/u;
 const REPEAT_MARK = /\s*🔁\s*([^\n📅✅🔺⏫🔼🔽⏬🔁]+?)(?=\s*(?:📅|✅|🔺|⏫|🔼|🔽|⏬|🔁|$))/u;
 const PRIORITY_MARK = /\s*(🔺|⏫|🔼|🔽|⏬)\uFE0F?/u;
+// 在等别人：⏸ 等张三（2026-12-20 起）。写在行尾那几个标记前面，Obsidian Tasks 照样认得后面的标记。没写日期的不认。
+const WAIT_MARK = /\s*⏸\uFE0F?\s*(?:等待?|waiting for\s)?\s*([^\n⏸📅✅🔺⏫🔼🔽⏬🔁]{1,60}?)\s*[（(]?\s*(?:since\s+)?(\d{4}-\d{2}-\d{2})(?:\s*起)?(?:\s*[）)])?/u;
 const PRIORITY_OF = { '🔺': 'high', '⏫': 'high', '🔼': 'medium', '🔽': 'low', '⏬': 'low' };
 const PRIORITY_SIGN = { high: '⏫', medium: '🔼', low: '🔽' };
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -76,7 +83,9 @@ const SUB_INDENT = '  ';
 const NOTE_HEADING = /^## \d{4}-\d{2}-\d{2} \d{2}:\d{2} #[0-9a-f]{6}$/;
 
 function reply(message) {
-  process.stdout.write(JSON.stringify(message) + '\n');
+  let line = JSON.stringify(message);
+  if (Buffer.byteLength(line) > 1024 * 1024 - 1024) line = JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'TOO_LARGE' } });
+  process.stdout.write(`${line}\n`);
 }
 
 // ---------- 项目里的路径：先换成真实路径，确认仍在项目目录里，再读写 ----------
@@ -129,17 +138,24 @@ async function createExclusive(file, content, options = {}) {
   await fs.writeFile(file, content, { ...options, flag: 'wx' });
 }
 
-async function readDoc(dir, rel) {
+/** 超过 max 时只读开头，并切在最后一个换行处，不留半行。 */
+async function readDoc(dir, rel, max = MAX_BYTES) {
   try {
     const file = await projectPath(dir, rel);
     const stat = await fs.stat(file);
     if (!stat.isFile()) return null;
     const handle = await fs.open(file, 'r');
     try {
-      const size = Math.min(stat.size, MAX_BYTES);
-      const buffer = Buffer.alloc(size);
-      await handle.read(buffer, 0, size, 0);
-      return { content: buffer.toString('utf8'), truncated: stat.size > MAX_BYTES, mtimeMs: stat.mtimeMs };
+      const buffer = Buffer.alloc(Math.min(stat.size, max));
+      let size = 0;
+      while (size < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, size, buffer.length - size, size);
+        if (!bytesRead) break;
+        size += bytesRead;
+      }
+      const truncated = stat.size > max;
+      const end = truncated ? buffer.lastIndexOf(0x0a, size - 1) + 1 || size : size;
+      return { content: buffer.toString('utf8', 0, end), truncated, mtimeMs: stat.mtimeMs };
     } finally {
       await handle.close();
     }
@@ -148,6 +164,31 @@ async function readDoc(dir, rel) {
     if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === OUTSIDE_PROJECT) return null;
     throw err;
   }
+}
+
+/** 整份读：要解析、统计、搜索或导出的内容都用它，不能只看开头。 */
+const readWhole = (dir, rel) => readDoc(dir, rel, MAX_FILE);
+
+const jsonBytes = (value) => Buffer.byteLength(JSON.stringify(value) ?? '');
+
+/** 按顺序留下总大小不超过 budget 的条目。hidden 是没放进来的条数，页面和 AI 工具据此说明没给全。 */
+function fitBytes(list, budget) {
+  let bytes = 0;
+  const items = [];
+  for (const item of list) {
+    bytes += jsonBytes(item) + 1;
+    if (bytes > budget) break;
+    items.push(item);
+  }
+  return { items, hidden: list.length - items.length };
+}
+
+/** 同上，给整份待办用：先保未完成的，仍按原来的先后排；上级没放进来的子待办当成顶层。 */
+function fitTodos(todos, budget) {
+  const { items, hidden } = fitBytes([...todos.filter((t) => !t.done), ...todos.filter((t) => t.done)], budget);
+  if (!hidden) return { todos, hidden };
+  const kept = new Set(items.map((t) => t.line));
+  return { todos: items.sort((a, b) => a.line - b.line).map((t) => (t.parent !== null && !kept.has(t.parent) ? { ...t, parent: null } : t)), hidden };
 }
 
 /** 文件开头的一级标题是文档标题，不是分组。 */
@@ -291,24 +332,97 @@ function nextRepeatDate(ruleStr, currentDue, today = localDate()) {
   return null;
 }
 
-/** 从待办文字里拆出看板认识的标记；title 是去掉这些标记后的文字。 */
+/** 从待办文字里拆出看板认识的标记；title 是去掉这些标记后的文字。waiting、short 只在有的时候才带。 */
 function todoMarks(text) {
   const due = DUE_MARK.exec(text)?.[1] ?? null;
   const doneDate = DONE_MARK.exec(text)?.[1] ?? null;
   const repeat = REPEAT_MARK.exec(text)?.[1]?.trim() ?? null;
   const sign = PRIORITY_MARK.exec(text)?.[1];
-  const title = text.replace(DUE_MARK, '').replace(DONE_MARK, '').replace(REPEAT_MARK, '').replace(PRIORITY_MARK, '').replace(/\s+/g, ' ').trim();
-  return { title: title || text, due, doneDate, repeat, priority: sign ? PRIORITY_OF[sign] : null };
+  const wait = WAIT_MARK.exec(text);
+  const title = text.replace(WAIT_MARK, '').replace(DUE_MARK, '').replace(DONE_MARK, '').replace(REPEAT_MARK, '').replace(PRIORITY_MARK, '').replace(/\s+/g, ' ').trim();
+  return {
+    title: title || text, due, doneDate, repeat, priority: sign ? PRIORITY_OF[sign] : null,
+    ...(wait && parseYmd(wait[2]) ? { waiting: { who: wait[1].trim(), since: wait[2] } } : {}),
+    ...headline(title || text),
+  };
 }
 
-/** 按给定的截止日期、重复周期、重要程度和完成日期重写标记，其余文字不动。值为 undefined 的保持原样。 */
-function withMarks(text, { due, repeat, priority, doneDate }) {
+// ---------- 长待办的短标题：只用来显示，不改原文 ----------
+const SHORT_WIDTH = 40; // 短标题最多约 40 个汉字宽（西文字母算半个）
+const WHOLE_WIDTH = 48; // 去掉来源后不超过这个宽度就整条显示
+const charWidth = (ch) => (/[\u1100-\u11ff\u2e80-\ua4cf\uac00-\ud7ff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]/.test(ch) ? 1 : 0.5);
+const widthOf = (text) => [...text].reduce((n, ch) => n + charWidth(ch), 0);
+// 开头的「来自微信·会话·人·01-05 08:30（#901）：」
+const LEAD_SOURCE = /^(?:来自|來自|From )\s*[^·:：]{1,20}\s*·.{1,80}?\d{1,2}:\d{2}(?:\s*[–—~-]\s*\d{1,2}:\d{2})?(?:\s*[（(][^（）()]{0,60}[）)])?\s*[：:]\s*/u;
+const LEAD_SOURCE_NO_TIME = /^(?:来自|來自|From )\s*[^·:：]{1,20}\s*·[^：:]{1,80}[：:]\s*/u;
+// 夹在中间的「（来自微信·…）」和末尾带日期的「（收工回写 11-17）」
+const INNER_SOURCE = /\s*[（(](?:来自|來自|From )[^（）()]{2,120}[）)]\s*([：:])?/u;
+const TAIL_SOURCE = /\s*[（(][^（）()]{1,20}\s\d{1,2}-\d{1,2}(?:\s\d{1,2}:\d{2})?[）)]\s*$/u;
+
+/** 截到最多 SHORT_WIDTH 宽：优先断在不在括号、引号里的标点处，断得太短就直接截。 */
+function clip(text) {
+  if (widthOf(text) <= SHORT_WIDTH) return text;
+  let width = 0;
+  let depth = 0;
+  let cut = 0;
+  let end = 0;
+  for (const ch of text) {
+    if (depth === 0 && /[，、,：:；;—]/u.test(ch) && width >= SHORT_WIDTH * 0.6) cut = end;
+    if (/[（(「『【《“]/u.test(ch)) depth += 1;
+    else if (/[）)」』】》”]/u.test(ch)) depth = Math.max(0, depth - 1);
+    width += charWidth(ch);
+    if (width > SHORT_WIDTH) break;
+    end += ch.length;
+  }
+  return `${text.slice(0, cut || end).trimEnd()}…`;
+}
+
+/** 列表里显示的短标题：去掉来源，取第一句。本来就短、也没写来源的返回空对象，照原样显示。 */
+function headline(title) {
+  if (widthOf(title) <= WHOLE_WIDTH && !/来自|來自|From |[）)]\s*$/u.test(title)) return {};
+  let rest = title;
+  let head = null;
+  const lead = LEAD_SOURCE.exec(rest) ?? LEAD_SOURCE_NO_TIME.exec(rest);
+  const inner = lead ? null : INNER_SOURCE.exec(rest);
+  const tail = lead || inner ? null : TAIL_SOURCE.exec(rest);
+  if (lead) rest = rest.slice(lead[0].length);
+  else if (inner) {
+    const before = rest.slice(0, inner.index);
+    if (inner[1] && widthOf(before) >= 4) head = before; // 「做什么（来自…）：细节」：冒号前面就是标题
+    rest = before + (inner[1] ?? '') + rest.slice(inner.index + inner[0].length);
+  } else if (tail) rest = rest.slice(0, tail.index);
+  rest = rest.trim();
+  if (!rest) return {};
+  if (head === null && widthOf(rest) <= WHOLE_WIDTH) head = rest;
+  if (head === null) {
+    // 第一句；太短（不到 6 个字宽）就接上下一句。
+    head = rest;
+    for (const m of rest.matchAll(/[。！？!?；;](?=.)|\.(?=\s)/gu)) {
+      if (widthOf(rest.slice(0, m.index)) >= 6) { head = rest.slice(0, m.index); break; }
+    }
+    // 还是长就先去掉括号里的补充说明，再截断。
+    if (widthOf(head) > SHORT_WIDTH) head = head.replace(/\s*[（(][^（）()]*[）)]/gu, '') || head;
+  }
+  const open = (head.match(/「/g) ?? []).length - (head.match(/」/g) ?? []).length;
+  if (head.startsWith('「') && open > 0) head = head.slice(1);
+  const short = clip(head.replace(/[。；;，,\s]+$/u, '').trim());
+  return short && short !== title ? { short } : {};
+}
+
+/** 按给定的截止日期、重复周期、重要程度、完成日期和等待重写标记，其余文字不动。值为 undefined 的保持原样。 */
+function withMarks(text, { due, repeat, priority, doneDate, waiting }) {
   let rest = text;
   if (due !== undefined) rest = rest.replace(DUE_MARK, '');
   if (repeat !== undefined) rest = rest.replace(REPEAT_MARK, '');
   if (priority !== undefined) rest = rest.replace(PRIORITY_MARK, '');
   if (doneDate !== undefined) rest = rest.replace(DONE_MARK, '');
+  if (waiting !== undefined) rest = rest.replace(WAIT_MARK, '');
   rest = rest.trim();
+  if (waiting) {
+    const at = [DUE_MARK, REPEAT_MARK, PRIORITY_MARK, DONE_MARK].map((re) => re.exec(rest)?.index ?? rest.length).reduce((a, b) => Math.min(a, b));
+    const mark = waiting.zh ? `⏸ 等${waiting.who}（${waiting.since} 起）` : `⏸ waiting for ${waiting.who} (since ${waiting.since})`;
+    rest = [rest.slice(0, at).trimEnd(), mark, rest.slice(at).trimStart()].filter(Boolean).join(' ');
+  }
   const add = [];
   if (due !== undefined && due) add.push(`📅 ${due}`);
   if (repeat !== undefined && repeat) add.push(`🔁 ${repeat}`);
@@ -442,9 +556,14 @@ async function removeWorktree({ dir, name }) {
   return { ok: true };
 }
 
+/** 各个列表里一条未完成待办要用到的字段。 */
+const openFields = ({ line, text, group, title, short, due, priority, repeat, waiting }) => ({
+  line, text, group, title, due, priority, repeat, ...(short ? { short } : {}), ...(waiting ? { waiting } : {}),
+});
+
 /** 总览卡片用的轻量摘要：只读待办计数与分支、未提交改动数。 */
 async function summary({ dir }) {
-  const todos = await readDoc(dir, DOCS.todos);
+  const todos = await readWhole(dir, DOCS.todos);
   const items = todos ? parseTodos(todos.content) : [];
   let repo = null;
   if ((await git(dir, ['rev-parse', '--is-inside-work-tree'])) === 'true') {
@@ -454,9 +573,10 @@ async function summary({ dir }) {
     ]);
     repo = { branch, changedFiles: porcelain ? porcelain.split('\n').length : 0 };
   }
+  const suggestions = (await readSuggestions(dir)).length;
   // 总览「到期」卡用：未完成且有截止日期的待办（今天到期、过期由页面按本机日期判断）。
-  const due = items.filter((t) => !t.done && t.due).slice(0, MAX_DUE).map(({ line, text, title, due: date, priority, repeat }) => ({ line, text, title, due: date, priority, repeat }));
-  return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, due, candidates: (await readCandidates(dir)).length, git: repo };
+  const due = items.filter((t) => !t.done && t.due).slice(0, MAX_DUE).map((t) => { const { group, ...rest } = openFields(t); return rest; });
+  return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, due, candidates: (await readCandidates(dir)).length, ...(suggestions ? { suggestions } : {}), git: repo };
 }
 
 // ---------- 项目体检：只读，只给事实，提示规则在页面里 ----------
@@ -601,7 +721,7 @@ async function lineTimes(dir, lines) {
  * 只在用户点开清理时调用（要跑 git），不能放进定时刷新。
  */
 async function staleTodos({ dir }) {
-  const doc = await readDoc(dir, DOCS.todos);
+  const doc = await readWhole(dir, DOCS.todos);
   const all = doc ? parseTodos(doc.content) : [];
   const tops = all.filter((t) => t.parent === null);
   if (doc?.truncated) tops.pop(); // 文件超过读取上限时，最后一条可能没读全，子待办数不准，不列
@@ -614,29 +734,29 @@ async function staleTodos({ dir }) {
     return at !== undefined && at <= doc.mtimeMs ? { ...own, at, from: 'git' } : { ...own, at: doc.mtimeMs, from: 'file' };
   };
   return {
-    todos: tops.filter((t) => !t.done).map((t) => {
+    // 在等别人的有单独的催办提醒，不算放着没动。
+    todos: tops.filter((t) => !t.done && !t.waiting).map((t) => {
       const end = subtreeEnd(lines, t.line);
       const subs = all.filter((x) => x.line > t.line && x.line < end);
-      const { line, text, title, due, priority, repeat } = t;
-      return { line, text, title, due, priority, repeat, children: subs.length, parts: [t, ...subs].map(evidence) };
+      return { ...openFields(t), children: subs.length, parts: [t, ...subs].map(evidence) };
     }),
   };
 }
 
 /**
- * 「今天」页挑待办用，只读：没完成、没定日期的顶层待办，和这个项目最近一次动静（待办或资料文件修改、当前分支最近一次提交）。
+ * 「今天」页挑待办用，只读：没完成、没定日期、也不在等别人的顶层待办，和这个项目最近一次动静（待办或资料文件修改、当前分支最近一次提交）。
  * 只在打开「今天」页和点「换一批」时调用，不进定时刷新。
  */
 async function pickable({ dir }) {
-  const doc = await readDoc(dir, DOCS.todos);
+  const doc = await readWhole(dir, DOCS.todos);
   const all = doc ? parseTodos(doc.content) : [];
   const tops = all.filter((t) => t.parent === null);
   if (doc?.truncated) tops.pop(); // 同 staleTodos：最后一条可能没读全
-  const todos = tops.filter((t) => !t.done && !t.due);
+  const todos = tops.filter((t) => !t.done && !t.due && !t.waiting);
   if (!todos.length) return { todos: [], at: 0 };
   const [notesAt, commit] = await Promise.all([mtimeOf(dir, DOCS.notes), git(dir, ['log', '-1', '--format=%ct'])]);
   return {
-    todos: todos.map(({ line, text, title, group, priority, repeat }) => ({ line, text, title, group, priority, repeat })),
+    todos: todos.map(openFields),
     at: Math.max(doc.mtimeMs, notesAt ?? 0, commit ? Number(commit) * 1000 : 0),
   };
 }
@@ -648,7 +768,7 @@ async function pickable({ dir }) {
  */
 async function activity({ dir, since, until }) {
   if (!Number.isFinite(since) || !Number.isFinite(until) || since >= until) throw new Error('INVALID_RANGE');
-  const doc = await readDoc(dir, DOCS.todos);
+  const doc = await readWhole(dir, DOCS.todos);
   const items = doc ? parseTodos(doc.content) : [];
   const inRange = (ms) => ms >= since && ms < until;
   const isRepo = (await git(dir, ['rev-parse', '--is-inside-work-tree'])) === 'true';
@@ -705,25 +825,29 @@ function snippetOf(text, terms) {
 }
 
 /** 在一个项目的待办、收集的资料和知识库 Markdown 文档里找关键词。 */
-async function search({ dir, query }) {
+async function search({ dir, query, kinds }) {
   const terms = searchTerms(query);
+  const want = (kind) => !Array.isArray(kinds) || kinds.includes(kind);
   const hits = [];
-  const todos = await readDoc(dir, DOCS.todos);
+  const todos = want('todo') && await readWhole(dir, DOCS.todos);
   for (const t of todos ? parseTodos(todos.content) : []) {
-    if (snippetOf(t.text, terms)) hits.push({ kind: 'todo', line: t.line, text: t.text, title: t.title, done: t.done, group: t.group, due: t.due, priority: t.priority, repeat: t.repeat });
+    const snippet = snippetOf(t.text, terms);
+    // 命中的字被短标题折叠掉时，带上命中处的一段，看得出为什么搜到它。
+    if (snippet) hits.push({ kind: 'todo', done: t.done, ...openFields(t), ...(t.short && snippetOf(t.short, terms) === null ? { snippet } : {}) });
   }
-  const notes = await readDoc(dir, DOCS.notes);
+  const notes = want('note') && await readWhole(dir, DOCS.notes);
   for (const note of notes ? parseNotes(notes.content) : []) {
     const snippet = snippetOf(note.text, terms);
     if (snippet) hits.push({ kind: 'note', id: note.id, at: note.at, snippet });
   }
-  for (const file of await listKnowledge(dir)) {
+  for (const file of want('doc') ? await listKnowledge(dir) : []) {
     if (file.kind !== 'md') continue;
-    const doc = await readDoc(dir, `${KNOWLEDGE_DIR}/${file.name}`);
+    const doc = await readWhole(dir, `${KNOWLEDGE_DIR}/${file.name}`);
     const snippet = doc && snippetOf(doc.content, terms);
     if (snippet) hits.push({ kind: 'doc', name: file.name, title: file.title, snippet });
   }
-  return { hits: hits.slice(0, MAX_HITS), more: hits.length > MAX_HITS };
+  const { items } = fitBytes(hits.slice(0, MAX_HITS), MAX_REPLY / 2);
+  return { hits: items, more: hits.length > items.length };
 }
 
 /** 收集的资料按条拆开，最新的在前。每条的 id 是标题（时间 + 随机后缀），撤销和删除都用它。 */
@@ -987,17 +1111,24 @@ async function openFile({ dir, name }) {
 }
 
 async function snapshot({ dir }) {
-  const entries = await Promise.all(Object.entries(DOCS).map(async ([id, rel]) => [id, await readDoc(dir, rel)]));
-  const docs = Object.fromEntries(entries);
-  return {
-    docs,
+  const docs = Object.fromEntries(await Promise.all(Object.entries(DOCS).filter(([id]) => id !== 'todos' && id !== 'notes').map(async ([id, rel]) => [id, await readDoc(dir, rel)])));
+  const [todosDoc, notesDoc] = await Promise.all([readWhole(dir, DOCS.todos), readWhole(dir, DOCS.notes)]);
+  const todos = todosDoc ? parseTodos(todosDoc.content) : [];
+  const notes = notesDoc ? parseNotes(notesDoc.content) : [];
+  const out = {
+    // 待办和资料只给解析好的条目，不再带一份原文：两份加起来，大文件会撑破回包上限。
+    docs: { ...docs, todos: todosDoc && { truncated: todosDoc.truncated }, notes: notesDoc && { truncated: notesDoc.truncated } },
     paths: { ...DOCS, knowledge: KNOWLEDGE_DIR },
-    todos: docs.todos ? parseTodos(docs.todos.content) : [],
-    notes: docs.notes ? parseNotes(docs.notes.content) : [],
     knowledge: await listKnowledge(dir),
     candidates: await readCandidates(dir),
+    suggestions: await listSuggestions(dir, todosDoc?.content ?? ''),
     git: await gitStatus(dir),
   };
+  // 待办和资料用剩下的空间：待办优先，但给资料至少留四分之一。
+  const room = Math.max(MAX_REPLY - jsonBytes(out), MAX_REPLY / 4);
+  const fitted = fitTodos(todos, Math.max(room - jsonBytes(notes), room * 0.75));
+  const shown = fitBytes(notes, room - jsonBytes(fitted.todos));
+  return { ...out, todos: fitted.todos, notes: shown.items, hidden: { todos: fitted.hidden, notes: shown.hidden } };
 }
 
 // ---------- 导出：把一个项目的待办和资料整理成一份 Markdown ----------
@@ -1032,7 +1163,7 @@ async function exportProject({ dir, title, lang, intro }) {
   const date = localDate(new Date());
   const out = [`# ${name}`, '', `> ${L.exported.replace('{d}', date)}`, ''];
 
-  const introDoc = intro ? await readDoc(dir, DOCS.intro) : null;
+  const introDoc = intro ? await readWhole(dir, DOCS.intro) : null;
   if (introDoc?.content.trim()) {
     // 介绍开头的一级标题就是项目名，和导出文件的标题重复，去掉。
     const lines = introDoc.content.split(/\r?\n/);
@@ -1041,7 +1172,7 @@ async function exportProject({ dir, title, lang, intro }) {
     out.push(`## ${L.intro}`, '', demote(lines.join('\n'), 1).trim(), '');
   }
 
-  const todosDoc = await readDoc(dir, DOCS.todos);
+  const todosDoc = await readWhole(dir, DOCS.todos);
   const todos = todosDoc ? parseTodos(todosDoc.content) : [];
   out.push(`## ${L.todos}`, '');
   for (const [heading, done] of [[L.open, false], [L.done, true]]) {
@@ -1062,7 +1193,7 @@ async function exportProject({ dir, title, lang, intro }) {
     flush();
   }
 
-  const notesDoc = await readDoc(dir, DOCS.notes);
+  const notesDoc = await readWhole(dir, DOCS.notes);
   const notes = notesDoc ? parseNotes(notesDoc.content) : [];
   out.push(`## ${L.notes}`, '');
   if (!notes.length) out.push(L.none, '');
@@ -1089,9 +1220,12 @@ async function readOrEmpty(file) {
   }
 }
 
-function todoText(value) {
+const MAX_TODO = 500;
+
+/** 用户或 AI 新写的待办文字。max 只在改已有的长待办时放宽到它原来的长度。 */
+function todoText(value, max = MAX_TODO) {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
-  if (!text || text.length > 500) throw new Error('to-do text must be 1-500 characters');
+  if (!text || text.length > max) throw new Error(`to-do text must be 1-${max} characters`);
   return text;
 }
 
@@ -1157,11 +1291,20 @@ function checkedChange(change) {
       out.repeat = parsed.normalized;
     }
   }
+  if (change?.waiting !== undefined) out.waiting = change.waiting === null ? null : checkedWaiting(change.waiting);
   return out;
 }
 
+/** 在等谁、从哪天起。who 里不能有标记符号和日期，否则写进去就认不回来。 */
+function checkedWaiting({ who, since, zh }) {
+  const name = typeof who === 'string' ? who.replace(/\s+/g, ' ').trim().replace(/^(?:等待?|waiting for\s+)(?=\S)/u, '') : '';
+  if (!name || name.length > 40 || /[⏸📅✅🔺⏫🔼🔽⏬🔁]|\d{4}-\d{2}-\d{2}/u.test(name)) throw new Error('waiting.who must be 1-40 characters without marks or dates');
+  if (since !== undefined && since !== null && !parseYmd(since)) throw new Error('waiting.since must be YYYY-MM-DD');
+  return { who: name, since: since ?? localDate(), zh: zh === true };
+}
+
 /**
- * 修改一条待办：change 为 {done} 勾选、{text} 改整行文字、{title} 只改文字保留标记、{due}/{priority}/{repeat} 改标记，
+ * 修改一条待办：change 为 {done} 勾选、{text} 改整行文字、{title} 只改文字保留标记、{due}/{priority}/{repeat}/{waiting} 改标记，
  * 或 {remove:true} 删除（连同它的子待办，先留底，返回 deletedId）。在看板里勾掉时行尾写上 ✅ 完成日期，取消勾选时去掉。
  * 若原待办未完成且带有可识别的 🔁 重复规则，勾掉时自动在原行紧上方生成下一期未完成待办（子待办一并重置为未完成）。
  * AI 可能同时改写这个文件，所以重新读取并核对；找不到或不唯一就报 CHANGED。
@@ -1173,7 +1316,7 @@ async function updateTodo({ dir, line, text, change, matchTitle = false, preferO
     const res = await deleteTodos(dir, (lines) => [locate(lines)].filter((at) => at >= 0));
     if (!res.deleted.length) return { ok: false, code: 'CHANGED' };
     const [{ id, text: oldText }] = res.deleted;
-    return { ok: true, todos: parseTodos(res.content), before: { text: oldText, ...todoMarks(oldText) }, deletedId: id };
+    return { ok: true, todos: replyTodos(parseTodos(res.content)), before: { text: oldText, ...todoMarks(oldText) }, deletedId: id };
   }
   const file = await projectPath(dir, DOCS.todos);
   // 保留每行原有的换行符，避免改一行就让整份文件在 git 里出现 diff。
@@ -1186,9 +1329,11 @@ async function updateTodo({ dir, line, text, change, matchTitle = false, preferO
   await writeAtomic(file, content);
   const todos = parseTodos(content);
   const item = todos.find((t) => t.line === completedLine) ?? null;
-  return { ok: true, todos, before, ...(item ? { item } : {}), ...(nextRecurring ? { nextRecurring } : {}) };
+  return { ok: true, todos: replyTodos(todos), before, ...(item ? { item } : {}), ...(nextRecurring ? { nextRecurring } : {}) };
 }
 
+// 改完带回最新的待办；文件特别大时只带得下前面的，页面会接着重读。
+const replyTodos = (todos) => fitTodos(todos, MAX_REPLY * 0.9).todos;
 const linesOf = (parts) => parts.filter((_, i) => i % 2 === 0);
 
 /** 在 parts（带换行符拆开的数组）里改第 target 行的待办；勾掉重复待办时在它上方插入下一期。文字不合法时抛错。 */
@@ -1205,16 +1350,17 @@ function applyTodoChange(parts, target, change, todayStr) {
   const before = { text: oldRest, ...oldMarks };
 
   parts[target * 2] = lines[target].replace(TODO_LINE, (_, a, mark, b, rest) => {
-    let next = change?.text === undefined ? rest : todoText(change.text);
+    let next = change?.text === undefined ? rest : todoText(change.text, Math.max(MAX_TODO, rest.length));
     if (change?.title !== undefined) {
       const old = todoMarks(rest);
-      next = withMarks(todoText(change.title), { due: old.due, repeat: old.repeat, priority: old.priority, doneDate: old.doneDate });
+      // 等待标记原样接回去，不换写法。
+      next = withMarks([todoText(change.title, Math.max(MAX_TODO, old.title.length)), WAIT_MARK.exec(rest)?.[0].trim()].filter(Boolean).join(' '), { due: old.due, repeat: old.repeat, priority: old.priority, doneDate: old.doneDate });
     }
     if (typeof change?.done === 'boolean') {
       const had = todoMarks(next).doneDate;
       marks.doneDate = change.done ? had || todayStr : null;
     }
-    return `${a}${typeof change?.done === 'boolean' ? (change.done ? 'x' : ' ') : mark}${b}${todoText(withMarks(next, marks))}`;
+    return `${a}${typeof change?.done === 'boolean' ? (change.done ? 'x' : ' ') : mark}${b}${withMarks(next, marks)}`;
   });
 
   // 重复待办从 [ ] 勾成 [x] 时，在原行紧上方生成下一期未完成待办（含重置后的子待办）。
@@ -1222,19 +1368,20 @@ function applyTodoChange(parts, target, change, todayStr) {
   if (wasOpen && change?.done === true && effectiveRepeat) {
     const nextDue = nextRepeatDate(effectiveRepeat, marks.due !== undefined ? marks.due : oldMarks.due, todayStr);
     if (nextDue) {
-      const nextParentText = todoText(withMarks(oldRest, {
+      const nextParentText = withMarks(oldRest, {
         due: nextDue,
         repeat: effectiveRepeat,
         priority: marks.priority !== undefined ? marks.priority : oldMarks.priority,
         doneDate: null,
-      }));
+        waiting: null,
+      });
       const nextParentLine = `${oldMatch[1]} ${oldMatch[3]}${nextParentText}`;
       const end = subtreeEnd(lines, target);
       const childRows = [];
       for (let i = target + 1; i < end; i++) {
         const cm = TODO_LINE.exec(lines[i]);
         if (!cm) continue;
-        const resetBody = todoText(withMarks(cm[4], { doneDate: null }));
+        const resetBody = withMarks(cm[4], { doneDate: null, waiting: null });
         childRows.push(`${cm[1]} ${cm[3]}${resetBody}`);
       }
       const inserted = [nextParentLine, ...childRows];
@@ -1511,15 +1658,14 @@ async function restoreTodos({ dir, ids }) {
 
 /**
  * 新增一条未完成待办；文件不存在时创建。
- * 支持可选 due / priority / repeat 参数（Obsidian Tasks 标记）。
+ * 支持可选 due / priority / repeat / waiting 参数（Obsidian Tasks 标记）。
  * 有分组时放在第一个分组之前：不知道它属于哪组，就不落进任何一组。没有分组时追加到末尾。
  */
-async function addTodo({ dir, text, parent, due, priority, repeat }) {
+async function addTodo({ dir, text, parent, due, priority, repeat, waiting }) {
   const file = await projectPath(dir, DOCS.todos);
   const content = await readOrEmpty(file);
   const eol = /\r\n/.test(content) ? '\r\n' : '\n';
-  const marks = checkedChange({ due, priority, repeat });
-  const saved = Object.keys(marks).length ? todoText(withMarks(todoText(text), marks)) : todoText(text);
+  const saved = withMarks(todoText(text), checkedChange({ due, priority, repeat, waiting }));
   const row = `- [ ] ${saved}`;
   // 同 updateTodo：保留每行原有的换行符。
   const parts = content.split(/(\r?\n)/);
@@ -1536,7 +1682,7 @@ async function addTodo({ dir, text, parent, due, priority, repeat }) {
     else parts.splice(end * 2 - 1, 0, eol, sub);
     const next = parts.join('');
     await writeAtomic(file, next);
-    return { ok: true, todos: parseTodos(next), item: { line: end, text: saved } };
+    return { ok: true, todos: replyTodos(parseTodos(next)), item: { line: end, text: saved } };
   }
   const firstGroup = lines.findIndex((line, i) => HEADING.test(line) && !isDocTitle(lines, i));
   let next;
@@ -1556,7 +1702,7 @@ async function addTodo({ dir, text, parent, due, priority, repeat }) {
     line = at + above.length;
   }
   await writeAtomic(file, next);
-  return { ok: true, todos: parseTodos(next), item: { line, text: saved } };
+  return { ok: true, todos: replyTodos(parseTodos(next)), item: { line, text: saved } };
 }
 
 /**
@@ -1786,6 +1932,134 @@ async function rejectCandidate({ dir, id }) {
   return { ok: true };
 }
 
+// ---------- AI 的待办整理建议：只写进建议区，用户在看板里确认后才改待办 ----------
+const SUGGEST_ACTIONS = new Set(['done', 'remove', 'duplicate', 'move', 'due']);
+const MAX_SUGGESTIONS = 300;
+
+async function readSuggestions(dir) {
+  try {
+    const list = JSON.parse((await readOrEmpty(await projectPath(dir, SUGGEST_FILE))) || '[]');
+    // 文件谁都能改，格式不对的不显示。
+    return Array.isArray(list) ? list.filter((s) => typeof s?.id === 'string' && SUGGEST_ACTIONS.has(s.action) && Number.isInteger(s.line) && typeof s.text === 'string' && typeof s.reason === 'string') : [];
+  } catch (err) {
+    if (err instanceof SyntaxError || err.code === OUTSIDE_PROJECT) return []; // 同 readCandidates
+    throw err;
+  }
+}
+
+async function writeSuggestions(dir, list) {
+  await writeAtomic(await projectPath(dir, `${SUGGEST_DIR}/.gitignore`), '*\n');
+  await writeAtomic(await projectPath(dir, SUGGEST_FILE), JSON.stringify(list, null, 2) + '\n');
+}
+
+/** 行号和原文都对得上、或原文唯一的未完成待办；否则 -1，不猜。 */
+const locateOpen = (lines, todo) => locateBatch(lines, [{ line: todo?.line, text: todo?.text }])[0];
+
+/** 「重复」要留下的那一条现在在哪：必须还没完成，而且不是要删的这条或它的子待办。找不到返回 -1。 */
+function locateKeep(lines, target, keep) {
+  const at = locateOpen(lines, keep);
+  return at >= target && at < subtreeEnd(lines, target) ? -1 : at;
+}
+
+/** 给看板显示的建议：带上短标题，待办已被改过、对不上的标 changed。 */
+async function listSuggestions(dir, content) {
+  const list = await readSuggestions(dir);
+  if (!list.length) return [];
+  const lines = content.split(/\r?\n/);
+  return list.map((s) => {
+    const at = locateOpen(lines, s);
+    const changed = at < 0 || (s.action === 'duplicate' && locateKeep(lines, at, s.keep) < 0);
+    const { title, short } = todoMarks(s.text);
+    const children = at < 0 ? 0 : lines.slice(at + 1, subtreeEnd(lines, at)).filter((l) => TODO_LINE.test(l)).length;
+    return { ...s, title, ...(short ? { short } : {}), ...(children ? { children } : {}), ...(s.keep ? { keepTitle: ((k) => k.short ?? k.title)(todoMarks(s.keep.text)) } : {}), ...(changed ? { changed } : {}) };
+  });
+}
+
+/** 提交一批建议，逐条核对；不合格的在 rejected 里说明原因，其余照收。同一条待办只留最新的一条建议。 */
+async function suggestTodos({ dir, suggestions, today }) {
+  if (!Array.isArray(suggestions) || !suggestions.length || suggestions.length > 50) throw new Error('suggestions must be 1-50 items');
+  const lines = (await readOrEmpty(await projectPath(dir, DOCS.todos))).split(/\r?\n/);
+  let list = await readSuggestions(dir);
+  const rejected = [];
+  let accepted = 0;
+  suggestions.forEach((raw, index) => {
+    try {
+      if (!SUGGEST_ACTIONS.has(raw?.action)) throw new Error(`action must be one of ${[...SUGGEST_ACTIONS].join(', ')}`);
+      const reason = candidateText(raw.reason, 'reason', 500);
+      const at = locateOpen(lines, raw.todo);
+      if (at < 0) throw new Error('todo was not found among the open to-dos; pass line and text exactly as list_todos returned them');
+      const entry = { id: randomBytes(4).toString('hex'), action: raw.action, line: at, text: TODO_LINE.exec(lines[at])[4], reason, at: Date.now() };
+      if (raw.action === 'due') {
+        if (!parseYmd(raw.due) || raw.due < (today ?? localDate())) throw new Error('due must be YYYY-MM-DD, today or later');
+        entry.due = raw.due;
+      } else if (raw.action === 'move') {
+        if (typeof raw.to?.id !== 'string' || path.resolve(raw.to.id) === path.resolve(dir)) throw new Error('to must be the id of another project');
+        entry.to = { id: raw.to.id, label: String(raw.to.label ?? '') };
+      } else if (raw.action === 'duplicate') {
+        const keep = locateKeep(lines, at, raw.duplicate_of);
+        if (keep < 0) throw new Error('duplicate_of must be another open to-do of the same project');
+        entry.keep = { line: keep, text: TODO_LINE.exec(lines[keep])[4] };
+        if (list.some((s) => s.action !== 'due' && s.line === keep && s.text === entry.keep.text)) throw new Error('duplicate_of already has a suggestion that would close, delete or move it');
+      }
+      if (entry.action !== 'due' && list.some((s) => s.keep?.line === at && s.keep.text === entry.text)) throw new Error('another suggestion keeps this to-do as the one to stay');
+      const next = [...list.filter((s) => s.line !== at || s.text !== entry.text), entry];
+      if (next.length > MAX_SUGGESTIONS) throw new Error(`at most ${MAX_SUGGESTIONS} suggestions can wait for confirmation`);
+      list = next;
+      accepted += 1;
+    } catch (err) {
+      rejected.push({ index, message: err.message });
+    }
+  });
+  if (accepted) await writeSuggestions(dir, list);
+  return { ok: true, accepted, waiting: list.length, rejected };
+}
+
+/**
+ * 用户确认了若干条建议：照一次读到的内容核对全部，再从下往上逐条做，上面还没做的行号不变。
+ * 对不上的、目标项目已不在 projects 里的都不动，逐条交回；做成的从建议区移除。
+ */
+async function applySuggestions({ dir, ids, projects = [], today }) {
+  if (!Array.isArray(ids) || !ids.length) throw new Error('ids must not be empty');
+  const list = await readSuggestions(dir);
+  const chosen = list.filter((s) => ids.includes(s.id));
+  const lines = (await readOrEmpty(await projectPath(dir, DOCS.todos))).split(/\r?\n/);
+  const targets = locateBatch(lines, chosen);
+  // 这一批里会被勾掉、删掉或移走的行（连同子待办）：不能再当作「留下的那条」。
+  const leaving = new Set();
+  chosen.forEach((s, i) => { if (targets[i] >= 0 && s.action !== 'due') for (let at = targets[i]; at < subtreeEnd(lines, targets[i]); at++) leaving.add(at); });
+  const results = ids.filter((id) => !chosen.some((s) => s.id === id)).map((id) => ({ id, ok: false, code: 'CHANGED' }));
+  for (const i of chosen.map((_, n) => n).sort((a, b) => targets[b] - targets[a])) {
+    const s = chosen[i];
+    const line = targets[i];
+    const base = { id: s.id, action: s.action, title: todoMarks(s.text).title.slice(0, 180), before: s.text };
+    const run = async () => {
+      if (line < 0) return { ok: false, code: 'CHANGED' };
+      if (s.action === 'move') {
+        if (!projects.includes(s.to?.id)) return { ok: false, code: 'NO_PROJECT' };
+        const moved = await moveTodo({ dir, line, text: s.text, to: s.to.id });
+        return moved.ok && !moved.removed ? { ok: false, code: 'NOT_REMOVED' } : moved;
+      }
+      if (s.action === 'duplicate') {
+        const keep = locateKeep(lines, line, s.keep);
+        if (keep < 0 || leaving.has(keep)) return { ok: false, code: 'KEEP_GONE' };
+      }
+      const change = s.action === 'due' ? { due: s.due } : s.action === 'done' ? { done: true } : { remove: true };
+      return (await batchTodos({ dir, items: [{ line, text: s.text }], change, today })).results[0];
+    };
+    results.push({ ...base, ...(await run().catch((err) => ({ ok: false, code: 'FAILED', message: err.message }))) });
+  }
+  const finished = new Set(results.filter((r) => r.ok || r.code === 'NOT_REMOVED').map((r) => r.id));
+  if (finished.size) await writeSuggestions(dir, list.filter((s) => !finished.has(s.id)));
+  return { ok: true, results };
+}
+
+/** 不采纳：只从建议区移除，待办不动。 */
+async function dismissSuggestions({ dir, ids }) {
+  if (!Array.isArray(ids)) throw new Error('ids must be an array');
+  await writeSuggestions(dir, (await readSuggestions(dir)).filter((s) => !ids.includes(s.id)));
+  return { ok: true };
+}
+
 /** 在 AGENTS.md 加入项目资料入口，并确保 CLAUDE.md 导入 AGENTS.md；已有的不重复加。 */
 async function addEntry({ dir, lang }) {
   // CLAUDE.md / AGENTS.md 常是互相指向的软链接：projectPath 给出链接指向的真实文件，写到那里，不把链接替换成普通文件。
@@ -1820,61 +2094,75 @@ function serialized(fn) {
 /** 输入框 @ 引用的候选：资料库文档和未完成的待办（顺带返回资料和知识候选条数供首页推荐复用）。只读文件，不跑 git，保证 2 秒内答完。 */
 async function references({ dir }) {
   const [todos, knowledge, notes, candidates] = await Promise.all([
-    readDoc(dir, DOCS.todos),
+    readWhole(dir, DOCS.todos),
     listKnowledge(dir),
-    readDoc(dir, DOCS.notes),
+    readWhole(dir, DOCS.notes),
     readCandidates(dir),
   ]);
   const hasNotes = Boolean(notes?.content.trim());
   const noteCount = hasNotes ? parseNotes(notes.content).length : 0;
+  const open = fitBytes(todos ? parseTodos(todos.content).filter((t) => !t.done).map(openFields) : [], MAX_REPLY * 0.8);
   return {
     knowledge: knowledge.map(({ name, title }) => ({ name, title })),
     notes: hasNotes,
     noteCount,
     candidateCount: candidates.length,
-    todos: todos ? parseTodos(todos.content).filter((t) => !t.done).map(({ line, text, group, title, due, priority, repeat }) => ({ line, text, group, title, due, priority, repeat })) : [],
+    todos: open.items,
+    hidden: open.hidden,
   };
 }
 
-/** 给 AI list_todos 工具用的结构化待办查询。只读文件，不跑 git。 */
-async function listTodos({ dir, status = 'open', includeSubtodos = true, limit = 50 }) {
-  if (!['open', 'done', 'all'].includes(status)) throw new Error('status must be open, done or all');
+const LIST_BYTES = 40 * 1024; // 一次给 AI 太多会被它的客户端截掉，分页给
+
+/** 给 AI list_todos 工具用的结构化待办查询。只读文件，不跑 git。没给全时 truncated 为真，nextOffset 是下一页的起点。 */
+async function listTodos({ dir, status = 'open', includeSubtodos = true, limit = 50, offset = 0 }) {
+  if (!['open', 'waiting', 'done', 'all'].includes(status)) throw new Error('status must be open, waiting, done or all');
   const max = Number.isInteger(limit) ? Math.max(1, Math.min(200, limit)) : 50;
-  const doc = await readDoc(dir, DOCS.todos);
+  const start = Number.isInteger(offset) && offset > 0 ? offset : 0;
+  const doc = await readWhole(dir, DOCS.todos);
   let items = doc ? parseTodos(doc.content) : [];
   if (status === 'open') items = items.filter((t) => !t.done);
+  else if (status === 'waiting') items = items.filter((t) => !t.done && t.waiting);
   else if (status === 'done') items = items.filter((t) => t.done);
   if (includeSubtodos === false) items = items.filter((t) => t.parent === null);
-  return {
-    total: items.length,
-    truncated: items.length > max,
-    todos: items.slice(0, max),
-  };
+  // 短标题只给页面用；AI 拿原文。单独一条就超过上限时也照给，免得翻不过去。
+  const page = items.slice(start, start + max).map(({ short, ...t }) => t);
+  const todos = fitBytes(page, LIST_BYTES).items;
+  if (!todos.length && page.length) todos.push(page[0]);
+  const next = start + todos.length;
+  return { total: items.length, truncated: next < items.length, nextOffset: next < items.length ? next : null, todos };
+}
+
+/** 不切开多字节字符的截断位置。 */
+function cutUtf8(buf, max) {
+  let end = max;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  return end;
 }
 
 /** 读单条收集的资料（手机端轻看板按需展开全文用），限制在 28 KB 内。 */
 async function readNote({ dir, id }) {
   if (typeof id !== 'string' || !NOTE_HEADING.test(`## ${id}`)) throw new Error('invalid note id');
-  const doc = await readDoc(dir, DOCS.notes);
+  const doc = await readWhole(dir, DOCS.notes);
   const note = doc ? parseNotes(doc.content).find((n) => n.id === id) : null;
   if (!note) return null;
   const max = 28 * 1024;
   const buf = Buffer.from(note.text, 'utf8');
   if (buf.length <= max) return { id: note.id, at: note.at, text: note.text, truncated: false };
-  return { id: note.id, at: note.at, text: buf.subarray(0, max).toString('utf8'), truncated: true };
+  return { id: note.id, at: note.at, text: buf.toString('utf8', 0, cutUtf8(buf, max)), truncated: true };
 }
 
 /** 手机端轻看板单项目快照：裁剪体量，确保 JSON 远低于 40 KiB。 */
 async function mobileSnapshot({ dir, offset = 0, limit = 60 }) {
   const start = Number.isInteger(offset) && offset >= 0 ? offset : 0;
-  const max = Number.isInteger(limit) ? Math.max(1, Math.min(80, limit)) : 60;
+  const max = Number.isInteger(limit) ? Math.max(1, Math.min(80, limit)) : 60; // main.js 再按大小分页
   const [todosDoc, notesDoc, knowledge, candidates] = await Promise.all([
-    readDoc(dir, DOCS.todos), readDoc(dir, DOCS.notes), listKnowledge(dir), readCandidates(dir),
+    readWhole(dir, DOCS.todos), readWhole(dir, DOCS.notes), listKnowledge(dir), readCandidates(dir),
   ]);
   const allTodos = todosDoc ? parseTodos(todosDoc.content) : [];
   const openTodos = allTodos.filter((t) => !t.done);
   const doneTodos = allTodos.filter((t) => t.done);
-  const ordered = [...openTodos, ...doneTodos.slice(0, 30)];
+  const ordered = [...openTodos.filter((t) => !t.waiting), ...openTodos.filter((t) => t.waiting), ...doneTodos];
   const notes = notesDoc ? parseNotes(notesDoc.content) : [];
   let repo = null;
   if ((await git(dir, ['rev-parse', '--is-inside-work-tree'])) === 'true') {
@@ -1889,7 +2177,6 @@ async function mobileSnapshot({ dir, offset = 0, limit = 60 }) {
     totalTodos: ordered.length,
     openCount: openTodos.length,
     doneCount: doneTodos.length,
-    hasMoreTodos: start + max < ordered.length,
     notes: notes.slice(0, 20).map(({ id, at, text }) => ({ id, at, preview: text.slice(0, 180), more: text.length > 180 })),
     totalNotes: notes.length,
     knowledge: knowledge.slice(0, 60).map(({ name, kind, title, size }) => ({ name, kind, title, size })),
@@ -1939,12 +2226,14 @@ async function readReport({ dir, name }) {
 /** 本项目看板页：未完成的待办、资料库文档、最近 3 条收集的资料、待确认的知识数。只读文件，不跑 git。 */
 async function panel({ dir }) {
   const [todosDoc, notesDoc, knowledge, candidates] = await Promise.all([
-    readDoc(dir, DOCS.todos), readDoc(dir, DOCS.notes), listKnowledge(dir), readCandidates(dir),
+    readWhole(dir, DOCS.todos), readWhole(dir, DOCS.notes), listKnowledge(dir), readCandidates(dir),
   ]);
   const todos = todosDoc ? parseTodos(todosDoc.content) : [];
   const notes = notesDoc ? parseNotes(notesDoc.content) : [];
+  const open = fitBytes(todos.filter((t) => !t.done).map(openFields), MAX_REPLY / 2);
   return {
-    todos: todos.filter((t) => !t.done).map(({ line, text, group, title, due, priority, repeat }) => ({ line, text, group, title, due, priority, repeat })),
+    todos: open.items,
+    hidden: open.hidden,
     doneCount: todos.filter((t) => t.done).length,
     knowledge: knowledge.map(({ name, title, mtimeMs }) => ({ name, title, mtimeMs })),
     notes: notes.slice(0, 3).map(({ id, at, text }) => ({ id, at, text: text.slice(0, 300) })),
@@ -1997,6 +2286,9 @@ const METHODS = {
   'project/propose-knowledge': serialized(proposeKnowledge),
   'project/accept-candidate': serialized(acceptCandidate),
   'project/reject-candidate': serialized(rejectCandidate),
+  'project/suggest-todos': serialized(suggestTodos),
+  'project/apply-suggestions': serialized(applySuggestions),
+  'project/dismiss-suggestions': serialized(dismissSuggestions),
   'project/create-worktree': serialized(createWorktree),
   'project/write-report': serialized(writeReport),
   'project/read-report': readReport,
