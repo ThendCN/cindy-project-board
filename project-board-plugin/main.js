@@ -725,6 +725,12 @@ const OPS = {
   addEntry: (args) => node('project/add-entry', args),
   acceptCandidate: (args) => node('project/accept-candidate', args).then((r) => { scheduleDue(); return r; }),
   rejectCandidate: (args) => node('project/reject-candidate', args).then((r) => { scheduleDue(); return r; }),
+  // 项目守则：草稿的确认、预览和写入都只从看板页面来，AI 工具只能提交草稿。
+  readRule: (args) => node('project/read-rule', args),
+  acceptRule: (args) => node('project/accept-rule', args),
+  rejectRules: (args) => node('project/reject-rules', args),
+  previewRules: (args) => node('project/preview-rules', args),
+  writeRules: (args) => node('project/write-rules', args),
   tasks,
   openTask: ({ taskId }) => cindy.observe.openTask({ taskId }),
   askAi,
@@ -1652,6 +1658,11 @@ const TOOLS = {
   async propose_knowledge({ project, kind, file, text, replaces, evidence }) {
     const { id } = await write('project/propose-knowledge', project, { kind, file, text, replaces, evidence });
     return { project, id };
+  },
+  // 只存成草稿；用户在看板里逐条定完、看过预览后才写进项目。
+  async propose_rules({ project, target, items, questions }) {
+    const { accepted, waiting, rejected } = await write('project/propose-rules', project, { target, items, questions });
+    return { project, target, accepted, rejected, waiting_for_user: waiting, note: 'No project file has changed. The user confirms, edits or dismisses each entry on the project board. Do not create or edit the target file, AGENTS.md or CLAUDE.md yourself.' };
   },
   // 只写进建议区，待办不动；用户在看板里确认后才改。
   async suggest_todos({ project, suggestions }) {

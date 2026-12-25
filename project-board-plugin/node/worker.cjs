@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 const { execFile, spawn } = require('node:child_process');
-const { randomBytes } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 
 const KNOWLEDGE_DIR = '.cindy/project-knowledge';
 const DOCS = {
@@ -574,9 +574,11 @@ async function summary({ dir }) {
     repo = { branch, changedFiles: porcelain ? porcelain.split('\n').length : 0 };
   }
   const suggestions = (await readSuggestions(dir)).length;
+  const ruleStatus = await rulesStatus(dir);
+  const rules = { verify: ruleStatus.verify.state, security: ruleStatus.security.state, drafts: (await readRuleDrafts(dir)).length };
   // 总览「到期」卡用：未完成且有截止日期的待办（今天到期、过期由页面按本机日期判断）。
   const due = items.filter((t) => !t.done && t.due).slice(0, MAX_DUE).map((t) => { const { group, ...rest } = openFields(t); return rest; });
-  return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, due, candidates: (await readCandidates(dir)).length, ...(suggestions ? { suggestions } : {}), git: repo };
+  return { openTodos: items.filter((t) => !t.done).length, doneTodos: items.filter((t) => t.done).length, due, candidates: (await readCandidates(dir)).length, ...(suggestions ? { suggestions } : {}), rules, git: repo };
 }
 
 // ---------- 项目体检：只读，只给事实，提示规则在页面里 ----------
@@ -1122,6 +1124,7 @@ async function snapshot({ dir }) {
     knowledge: await listKnowledge(dir),
     candidates: await readCandidates(dir),
     suggestions: await listSuggestions(dir, todosDoc?.content ?? ''),
+    rules: { ...(await rulesStatus(dir)), drafts: await readRuleDrafts(dir) },
     git: await gitStatus(dir),
   };
   // 待办和资料用剩下的空间：待办优先，但给资料至少留四分之一。
@@ -2060,6 +2063,347 @@ async function dismissSuggestions({ dir, ids }) {
   return { ok: true };
 }
 
+// ---------- 项目守则：验收步骤和安全底线 ----------
+// 和知识候选同一套流程：AI 只提交草稿，用户逐条确认、修改或忽略。不同的是每条都定完后才一次写成一个新文件：
+// 目标文件已存在就不写，绝不往已有的守则里追加或覆盖。草稿和知识候选放同一个目录（自带 .gitignore）。
+const RULES_FILE = `${CANDIDATES_DIR}/rules.json`;
+const RULE_TARGETS = { verify: '.agents/skills/verify/SKILL.md', security: 'docs/SECURITY.md' };
+const CLAUDE_VERIFY = '.claude/skills/verify'; // Claude Code 只从 .claude/skills 找技能
+const RULE_SECTIONS = ['never', 'ask', 'allowed']; // 安全底线固定三栏；验收步骤的小标题由草稿自己写
+const MAX_RULES = 60; // 每份守则最多等着确认的条数
+const MAX_SIMILAR = 5;
+const SKILL_DIRS = ['.agents/skills', '.claude/skills', '.codex/skills'];
+const DOC_DIRS = ['.', '.github', 'docs', 'doc', KNOWLEDGE_DIR];
+// 名字像、但不在标准位置的文件只当「可能是」，交给用户自己看，不判成有，也不判成没有。
+const RULE_LIKE = {
+  verify: /verif|acceptance|smoke|^testing\b|test[-_ ]?(?:plan|guide)|验收|驗收|测试(?:步骤|说明|指南|流程)|測試(?:步驟|說明|指南|流程)|検証|검증/i,
+  security: /security|guardrail|安全|底线|底線|红线|紅線|セキュリティ|보안/i,
+};
+const RULE_HEADING = {
+  verify: /verif|acceptance|test|验收|驗收|验证|驗證|测试|測試|検証|テスト|검증|테스트/i,
+  security: /security|guardrail|never|安全|底线|底線|红线|紅線|禁止|セキュリティ|보안/i,
+};
+
+// 写进守则文件的固定文字，跟界面语言走。
+const RULES_TEXT = {
+  'zh-CN': { pointers: '项目守则', verify: '验收步骤', security: '安全底线', description: '改完这个项目、准备回报或上线前，照这里的步骤验收。', never: '绝对不做', ask: '先问再做', allowed: '可以直接做', source: (e) => `（出处：${e}）`, answered: (d) => `用户 ${d} 确认`, readVerify: '改完照着验', readSecurity: '动手前先读', stub: (f) => `完整步骤在 \`${f}\`，读那个文件并照做。` },
+  'zh-TW': { pointers: '專案守則', verify: '驗收步驟', security: '安全底線', description: '改完這個專案、準備回報或上線前，照這裡的步驟驗收。', never: '絕對不做', ask: '先問再做', allowed: '可以直接做', source: (e) => `（出處：${e}）`, answered: (d) => `使用者 ${d} 確認`, readVerify: '改完照著驗', readSecurity: '動手前先讀', stub: (f) => `完整步驟在 \`${f}\`，讀那個檔案並照做。` },
+  en: { pointers: 'Project Rules', verify: 'Verification steps', security: 'Safety rules', description: 'Follow these steps to verify a change in this project before reporting it done or releasing it.', never: 'Never do', ask: 'Ask first', allowed: 'Fine to do', source: (e) => ` (source: ${e})`, answered: (d) => `confirmed by the user on ${d}`, readVerify: 'follow after every change', readSecurity: 'read before you start', stub: (f) => `The full steps are in \`${f}\`. Read that file and follow it.` },
+  ja: { pointers: 'プロジェクトのルール', verify: '検証手順', security: '安全ルール', description: 'このプロジェクトの変更を報告・公開する前に、この手順で検証する。', never: '絶対にしない', ask: '先に確認する', allowed: 'そのまま進めてよい', source: (e) => `（出典：${e}）`, answered: (d) => `${d} ユーザー確認`, readVerify: '変更後にこの手順で検証', readSecurity: '作業前に読む', stub: (f) => `手順の全文は \`${f}\` にあります。そのファイルを読んで従ってください。` },
+  ko: { pointers: '프로젝트 규칙', verify: '검증 절차', security: '안전 규칙', description: '이 프로젝트의 변경을 보고하거나 배포하기 전에 이 절차로 검증한다.', never: '절대 하지 않음', ask: '먼저 물어보기', allowed: '바로 해도 됨', source: (e) => ` (출처: ${e})`, answered: (d) => `${d} 사용자 확인`, readVerify: '변경 후 이 절차로 검증', readSecurity: '작업 전에 읽기', stub: (f) => `전체 절차는 \`${f}\`에 있습니다. 그 파일을 읽고 따르세요.` },
+  es: { pointers: 'Reglas del proyecto', verify: 'Pasos de verificación', security: 'Reglas de seguridad', description: 'Sigue estos pasos para verificar un cambio en este proyecto antes de darlo por terminado o publicarlo.', never: 'No hacer nunca', ask: 'Preguntar antes', allowed: 'Se puede hacer directamente', source: (e) => ` (fuente: ${e})`, answered: (d) => `confirmado por el usuario el ${d}`, readVerify: 'síguelos después de cada cambio', readSecurity: 'léelas antes de empezar', stub: (f) => `Los pasos completos están en \`${f}\`. Lee ese archivo y síguelo.` },
+  fr: { pointers: 'Règles du projet', verify: 'Étapes de vérification', security: 'Règles de sécurité', description: 'Suivre ces étapes pour vérifier une modification de ce projet avant de la déclarer terminée ou de la publier.', never: 'Ne jamais faire', ask: 'Demander avant', allowed: 'Possible directement', source: (e) => ` (source : ${e})`, answered: (d) => `confirmé par l’utilisateur le ${d}`, readVerify: 'à suivre après chaque modification', readSecurity: 'à lire avant de commencer', stub: (f) => `Les étapes complètes sont dans \`${f}\`. Lisez ce fichier et suivez-le.` },
+  de: { pointers: 'Projektregeln', verify: 'Prüfschritte', security: 'Sicherheitsregeln', description: 'Mit diesen Schritten eine Änderung an diesem Projekt prüfen, bevor sie als fertig gemeldet oder veröffentlicht wird.', never: 'Niemals tun', ask: 'Vorher fragen', allowed: 'Direkt erlaubt', source: (e) => ` (Quelle: ${e})`, answered: (d) => `vom Nutzer am ${d} bestätigt`, readVerify: 'nach jeder Änderung befolgen', readSecurity: 'vor Beginn lesen', stub: (f) => `Die vollständigen Schritte stehen in \`${f}\`. Lies diese Datei und halte dich daran.` },
+  'pt-BR': { pointers: 'Regras do projeto', verify: 'Etapas de verificação', security: 'Regras de segurança', description: 'Siga estas etapas para verificar uma alteração neste projeto antes de dá-la como concluída ou publicá-la.', never: 'Nunca fazer', ask: 'Perguntar antes', allowed: 'Pode fazer direto', source: (e) => ` (fonte: ${e})`, answered: (d) => `confirmado pelo usuário em ${d}`, readVerify: 'siga após cada alteração', readSecurity: 'leia antes de começar', stub: (f) => `As etapas completas estão em \`${f}\`. Leia esse arquivo e siga-o.` },
+  'pt-PT': { pointers: 'Regras do projeto', verify: 'Passos de verificação', security: 'Regras de segurança', description: 'Siga estes passos para verificar uma alteração neste projeto antes de a dar como concluída ou de a publicar.', never: 'Nunca fazer', ask: 'Perguntar antes', allowed: 'Pode fazer diretamente', source: (e) => ` (fonte: ${e})`, answered: (d) => `confirmado pelo utilizador em ${d}`, readVerify: 'siga após cada alteração', readSecurity: 'leia antes de começar', stub: (f) => `Os passos completos estão em \`${f}\`. Leia esse ficheiro e siga-o.` },
+};
+
+// 守则会随 git 提交，草稿里不许带账号口令和个人信息。只认明显的写法，提示词里另外要求 AI 自己避开。
+const SENSITIVE = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'a private key'],
+  [/\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|LTAI\w{12,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.)/, 'an access key'],
+  [/:\/\/[^\s/:@]+:[^\s/@]+@/, 'credentials in a URL'],
+  [/(?:passw(?:or)?d|pwd|passphrase|secret|token|api[-_ ]?key|access[-_ ]?key|密码|密碼|口令|密钥|密鑰|秘钥)["'`”」]?\s*(?:[:：=]|是|为|為)\s*["'`“「]?(?=[\w!@#$%^&*+.~-]*\d)[\w!@#$%^&*+.~-]{6,}/i, 'a password or token'],
+  [/(?:passw(?:or)?d|pwd|passphrase|密码|密碼|口令)\s+["'`“「]?(?=[\w!@#$%^&*+.~-]*\d)(?=[\w!@#$%^&*+.~-]*[a-z])[\w!@#$%^&*+.~-]{6,}/i, 'a password'],
+  [/(?<!\d)1[3-9]\d{9}(?!\d)/, 'a phone number'],
+  [/(?<!\d)\d{6}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\w)/, 'an ID number'],
+  [/(?<![\w.+-])(?!git@)[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/i, 'an email address'],
+];
+const sensitiveIn = (text) => SENSITIVE.find(([re]) => re.test(text))?.[1] ?? null;
+
+/** rel 处有没有东西。悬空链接、目录、指向项目外的都算「有但读不了」：不能当成没有，更不能往上写。 */
+async function ruleEntry(dir, rel) {
+  try {
+    await fs.lstat(path.join(dir, rel));
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+    return { path: rel, unreadable: true };
+  }
+  const stat = await projectPath(dir, rel).then((file) => fs.stat(file)).catch(() => null);
+  return stat?.isFile() ? { path: rel, ...(stat.size ? {} : { empty: true }) } : { path: rel, unreadable: true };
+}
+
+const namesIn = (dir, rel) => projectPath(dir, rel).then((p) => fs.readdir(p, { withFileTypes: true })).catch(() => []);
+
+/** 名字或标题相近的内容：别处的技能、文档，以及 AGENTS.md / CLAUDE.md 里的小节。 */
+async function similarRules(dir, docs) {
+  const out = { verify: [], security: [] };
+  const add = (rel, name) => {
+    for (const id of Object.keys(out)) if (RULE_LIKE[id].test(name) && !out[id].some((x) => x.path === rel)) out[id].push({ path: rel });
+  };
+  for (const base of SKILL_DIRS) {
+    for (const entry of await namesIn(dir, base)) {
+      const rel = `${base}/${entry.name}/SKILL.md`;
+      if (Object.values(RULE_LIKE).some((re) => re.test(entry.name)) && (await ruleEntry(dir, rel))) add(rel, entry.name);
+    }
+  }
+  for (const base of DOC_DIRS) {
+    for (const entry of await namesIn(dir, base)) {
+      if (!entry.isDirectory() && /\.(?:md|markdown|txt)$/i.test(entry.name)) add(base === '.' ? entry.name : `${base}/${entry.name}`, entry.name);
+    }
+  }
+  for (const [rel, content] of docs) {
+    for (const line of content.split(/\r?\n/)) {
+      const heading = HEADING.exec(line)?.[1];
+      if (!heading) continue;
+      for (const id of Object.keys(out)) if (RULE_HEADING[id].test(heading) && !out[id].some((x) => x.path === rel)) out[id].push({ path: rel, heading: heading.slice(0, 80) });
+    }
+  }
+  return out;
+}
+
+// 指向认路径，不认标题：用户或 AI 自己写的说法不一样，也算有。
+const mentionsRule = (content, id) => content.includes(RULE_TARGETS[id]) || (id === 'verify' && /\.(?:agents|claude)\/skills\/verify\b/.test(content));
+
+/** 每份守则的情况：ready 有 / unreadable 有但读不了 / similar 只找到相近的 / none 没有。pointed 是新任务从说明文件里能不能找到它。 */
+async function rulesStatus(dir) {
+  const [agents, claude] = (await Promise.all([readWhole(dir, DOCS.agents), readWhole(dir, DOCS.claude)])).map((doc) => doc?.content ?? '');
+  const similar = await similarRules(dir, [[DOCS.agents, agents], [DOCS.claude, claude]]);
+  const out = {};
+  for (const id of Object.keys(RULE_TARGETS)) {
+    const found = [];
+    for (const rel of [RULE_TARGETS[id], ...(id === 'verify' ? [`${CLAUDE_VERIFY}/SKILL.md`] : [])]) {
+      const entry = await ruleEntry(dir, rel);
+      if (entry) found.push(entry);
+    }
+    const hit = found.find((x) => !x.unreadable) ?? found[0];
+    if (hit) {
+      const pointed = mentionsRule(agents, id) && (importsAgents(claude) || mentionsRule(claude, id));
+      out[id] = { state: hit.unreadable ? 'unreadable' : 'ready', path: hit.path, pointed, ...(hit.empty ? { empty: true } : {}) };
+    } else {
+      const list = similar[id];
+      out[id] = { state: list.length ? 'similar' : 'none', path: RULE_TARGETS[id], similar: list.slice(0, MAX_SIMILAR), more: Math.max(0, list.length - MAX_SIMILAR) };
+    }
+  }
+  return out;
+}
+
+/** 只能打开状态里列出来的文件，页面传别的路径不读。 */
+async function readRule({ dir, path: rel }) {
+  const status = await rulesStatus(dir);
+  const listed = Object.values(status).flatMap((s) => (s.state === 'ready' ? [s.path] : (s.similar || []).map((x) => x.path)));
+  const doc = listed.includes(rel) ? await readDoc(dir, rel) : null;
+  if (!doc) throw new Error(`${rel} cannot be opened`);
+  return doc;
+}
+
+async function readRuleDrafts(dir) {
+  try {
+    const list = JSON.parse((await readOrEmpty(await projectPath(dir, RULES_FILE))) || '[]');
+    const text = (v) => typeof v === 'string';
+    return Array.isArray(list) ? list.filter((r) => text(r?.id) && Object.hasOwn(RULE_TARGETS, r.target) && text(r.section) && text(r.evidence) && (text(r.text) || text(r.question))) : [];
+  } catch (err) {
+    if (err instanceof SyntaxError || err.code === OUTSIDE_PROJECT) return []; // 同 readCandidates
+    throw err;
+  }
+}
+
+async function writeRuleDrafts(dir, list) {
+  await writeAtomic(await projectPath(dir, `${CANDIDATES_DIR}/.gitignore`), '*\n');
+  await writeAtomic(await projectPath(dir, RULES_FILE), JSON.stringify(list, null, 2) + '\n');
+}
+
+function ruleSection(target, value) {
+  if (target === 'security') {
+    if (!RULE_SECTIONS.includes(value)) throw new Error(`section must be one of ${RULE_SECTIONS.join(', ')} for target security`);
+    return value;
+  }
+  const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').replace(/^[#\s]+/, '').trim() : '';
+  if (!text || text.length > 60) throw new Error('section must be a heading of 1-60 characters');
+  return text;
+}
+
+/** AI 提交守则草稿：能用的留下，不能用的逐条说明原因。守则文件已经有了就整批不收。 */
+async function proposeRules({ dir, target, items = [], questions = [] }) {
+  if (!Object.hasOwn(RULE_TARGETS, target)) throw new Error('target must be verify or security');
+  if (!Array.isArray(items) || !Array.isArray(questions) || !(items.length + questions.length)) throw new Error('pass at least one entry in items or questions');
+  const now = (await rulesStatus(dir))[target];
+  if (now.state === 'ready' || now.state === 'unreadable') throw new Error(`${now.path} already exists in this project and is never overwritten; nothing was proposed`);
+  const list = await readRuleDrafts(dir);
+  const rejected = [];
+  let accepted = 0;
+  const take = (kind, index, build) => {
+    try {
+      const entry = build();
+      // 只说是哪一类，不把内容再带回对话里
+      const found = sensitiveIn([entry.section, entry.text, entry.question, entry.evidence].filter(Boolean).join('\n'));
+      if (found) throw new Error(`it looks like it contains ${found}; leave out credentials and personal data, in evidence too`);
+      if (list.some((r) => r.target === target && (entry.question ? r.question === entry.question : r.text === entry.text))) return;
+      if (list.filter((r) => r.target === target).length >= MAX_RULES) throw new Error(`at most ${MAX_RULES} entries can wait for confirmation`);
+      list.push({ id: randomBytes(4).toString('hex'), target, ...entry, at: Date.now() });
+      accepted += 1;
+    } catch (err) {
+      rejected.push({ kind, index, message: err.message });
+    }
+  };
+  items.forEach((raw, i) => take('item', i, () => ({ section: ruleSection(target, raw?.section), text: candidateText(raw?.text, 'text', 2000), evidence: candidateText(raw?.evidence, 'evidence', 500) })));
+  questions.forEach((raw, i) => take('question', i, () => ({
+    section: ruleSection(target, raw?.section),
+    question: candidateText(raw?.question, 'question', 500),
+    evidence: raw?.evidence === undefined ? '' : candidateText(raw.evidence, 'evidence', 500),
+  })));
+  if (accepted) await writeRuleDrafts(dir, list);
+  return { ok: true, accepted, waiting: list.filter((r) => r.target === target && !r.accepted).length, rejected };
+}
+
+/** 用户定一条草稿：确认（text、section 是改过的内容；问题必须给出回答）。 */
+async function acceptRule({ dir, id, text, section, today }) {
+  const list = await readRuleDrafts(dir);
+  const rule = list.find((r) => r.id === id);
+  if (!rule) return { ok: false, code: 'CHANGED' };
+  if (text !== undefined || rule.text === undefined) rule.text = candidateText(text, 'text', 2000);
+  if (section !== undefined) rule.section = ruleSection(rule.target, section);
+  if (sensitiveIn(`${rule.section}\n${rule.text}`)) return { ok: false, code: 'SENSITIVE' };
+  rule.accepted = true;
+  if (rule.question) rule.answered = DATE.test(today) ? today : localDate();
+  await writeRuleDrafts(dir, list);
+  return { ok: true };
+}
+
+async function rejectRules({ dir, ids }) {
+  if (!Array.isArray(ids)) throw new Error('ids must be an array');
+  const list = await readRuleDrafts(dir);
+  const rest = list.filter((r) => !ids.includes(r.id));
+  if (rest.length === list.length) return { ok: false, code: 'CHANGED' };
+  await writeRuleDrafts(dir, rest);
+  return { ok: true };
+}
+
+/** 确认过的条目排成文件。一行的写成列表项；带命令块的多行内容原样成段，出处跟在后面。 */
+function ruleContent(target, rules, lang) {
+  const T = RULES_TEXT[lang] ?? RULES_TEXT.en;
+  const sections = target === 'security' ? RULE_SECTIONS : [...new Set(rules.map((r) => r.section))];
+  const blocks = target === 'verify' ? [`---\nname: verify\ndescription: ${T.description}\n---`] : [];
+  blocks.push(`# ${T[target]}`);
+  for (const section of sections) {
+    const rows = rules.filter((r) => r.section === section);
+    if (!rows.length) continue;
+    blocks.push(`## ${target === 'security' ? T[section] : section}`);
+    let list = null;
+    for (const r of rows) {
+      const source = T.source((r.answered ? T.answered(r.answered) : r.evidence).replace(/\s+/g, ' '));
+      // 回答常常只有「可以」两个字，连同问题一起写才看得懂
+      const body = r.question ? `${r.question}${r.text.includes('\n') ? '\n\n' : ' '}${r.text}` : r.text;
+      if (body.includes('\n')) {
+        blocks.push(`${body}\n\n${source.trim()}`);
+        list = null;
+      } else {
+        const row = `- ${body.replace(/^(?:[-*+]|\d+[.)])\s+/, '')}${source}`;
+        if (list === null) list = blocks.push(row) - 1;
+        else blocks[list] += `\n${row}`;
+      }
+    }
+  }
+  return `${blocks.join('\n\n')}\n`;
+}
+
+/** 说明文件的原文。不是 UTF-8 的读出来再写回去会弄坏原有内容，宁可不动。 */
+async function guideText(file) {
+  const raw = await fs.readFile(file).catch((err) => { if (err.code === 'ENOENT') return Buffer.alloc(0); throw err; });
+  const text = raw.toString('utf8');
+  if (!Buffer.from(text, 'utf8').equals(raw)) throw new Error(`${path.basename(file)} is not UTF-8 text, so it was left unchanged`);
+  return text;
+}
+
+/** 往说明文件里加指向，只加没有的。已有另一份守则的指向时紧跟在它后面，不再起一节。没有要加的返回 null。 */
+function addRuleLines(content, rules, lang) {
+  const T = RULES_TEXT[lang] ?? RULES_TEXT.en;
+  const missing = rules.filter(({ id }) => !mentionsRule(content, id));
+  if (!missing.length) return null;
+  const colon = /^zh|^ja/.test(lang) ? '：' : ': ';
+  const rows = missing.map(({ id, path: rel }) => `- ${T[id]}${colon}\`${rel}\`${/^zh|^ja/.test(lang) ? `（${T[id === 'verify' ? 'readVerify' : 'readSecurity']}）` : ` (${T[id === 'verify' ? 'readVerify' : 'readSecurity']})`}`);
+  const parts = content.split(/(\r?\n)/);
+  const title = parts.findIndex((line) => line === `## ${T.pointers}`);
+  const at = title < 0 ? -1 : parts.findIndex((line, i) => i > title && i % 2 === 0 && /^- /.test(line) && Object.keys(RULE_TARGETS).some((id) => mentionsRule(line, id)));
+  if (at < 0) {
+    const lines = [`## ${T.pointers}`, '', ...rows];
+    return { lines, next: appendLines(content, lines) };
+  }
+  const eol = parts[at + 1] || (/\r\n/.test(content) ? '\r\n' : '\n');
+  parts[at] += rows.map((row) => eol + row).join('');
+  return { lines: rows, next: parts.join('') };
+}
+
+/** AGENTS.md 和 CLAUDE.md 各要加什么。CLAUDE.md 已导入 AGENTS.md，或两者是同一个文件时不用再加。 */
+async function pointerPlan(dir, rules, lang) {
+  const agentsFile = await projectPath(dir, DOCS.agents);
+  const claudeFile = await projectPath(dir, DOCS.claude);
+  const [agents, claude] = await Promise.all([guideText(agentsFile), guideText(claudeFile)]);
+  const plan = [];
+  const push = (rel, file, content, change) => change && plan.push({ path: rel, file, action: content === '' ? 'create' : 'add', ...change });
+  push(DOCS.agents, agentsFile, agents, addRuleLines(agents, rules, lang));
+  if (claudeFile !== agentsFile && !importsAgents(claude)) {
+    push(DOCS.claude, claudeFile, claude, claude === '' ? { lines: ['@AGENTS.md'], next: '@AGENTS.md\n' } : addRuleLines(claude, rules, lang));
+  }
+  return plan;
+}
+
+/**
+ * 算出要写什么、写到哪。target 是要新建的守则；不传就只给已有的守则补指向。
+ * 返回的 token 盖住全部内容：写入时重算一遍，对不上就说明预览之后又变了。
+ */
+async function rulePlan(dir, target, lang) {
+  const status = await rulesStatus(dir);
+  let content = null;
+  let link = false;
+  let rules;
+  if (target) {
+    if (!Object.hasOwn(RULE_TARGETS, target)) throw new Error('target must be verify or security');
+    if (status[target].state === 'ready' || status[target].state === 'unreadable') return { ok: false, code: 'EXISTS', path: status[target].path };
+    const drafts = (await readRuleDrafts(dir)).filter((r) => r.target === target);
+    if (!drafts.length || drafts.some((r) => !r.accepted)) return { ok: false, code: 'PENDING' };
+    content = ruleContent(target, drafts, lang);
+    // .claude/skills 本身就链接到 .agents/skills 时，写好后那边自然就有，不用再建
+    link = target === 'verify' && !(await ruleEntry(dir, CLAUDE_VERIFY)) && (await projectPath(dir, path.dirname(CLAUDE_VERIFY))) !== (await projectPath(dir, '.agents/skills'));
+    rules = [{ id: target, path: RULE_TARGETS[target] }];
+  } else {
+    rules = Object.entries(status).filter(([, s]) => s.state === 'ready' && !s.pointed).map(([id, s]) => ({ id, path: s.path }));
+  }
+  const pointers = await pointerPlan(dir, rules, lang);
+  const file = content === null ? null : { path: RULE_TARGETS[target], content };
+  const token = createHash('sha256').update(JSON.stringify([file, link, pointers.map((p) => [p.path, p.next])])).digest('hex');
+  return { ok: true, file, link, pointers, token };
+}
+
+async function previewRules({ dir, target = null, lang }) {
+  const plan = await rulePlan(dir, target, lang);
+  if (!plan.ok) return plan;
+  return { ...plan, link: plan.link ? { path: CLAUDE_VERIFY, to: path.posix.dirname(RULE_TARGETS.verify) } : null, pointers: plan.pointers.map(({ path: rel, action, lines }) => ({ path: rel, action, lines })) };
+}
+
+/** 让 Claude Code 也读到验收步骤：用相对软链接；系统不让建（多见于 Windows）就放一份只写着去哪读的 SKILL.md。 */
+async function linkClaudeVerify(dir, lang) {
+  const parent = await projectPath(dir, path.dirname(CLAUDE_VERIFY));
+  await fs.mkdir(parent, { recursive: true });
+  const target = await projectPath(dir, path.dirname(RULE_TARGETS.verify));
+  const at = path.join(parent, path.basename(CLAUDE_VERIFY));
+  try {
+    await fs.symlink(path.relative(parent, target), at, 'dir');
+  } catch (err) {
+    if (err.code === 'EEXIST') return;
+    const T = RULES_TEXT[lang] ?? RULES_TEXT.en;
+    await fs.mkdir(at);
+    await createExclusive(path.join(at, 'SKILL.md'), `---\nname: verify\ndescription: ${T.description}\n---\n\n${T.stub(RULE_TARGETS.verify)}\n`, { encoding: 'utf8' });
+  }
+}
+
+/** 用户看过预览后写入。守则文件只新建，已存在时 createExclusive 会失败；说明文件只加行。 */
+async function writeRules({ dir, target = null, lang, token }) {
+  const plan = await rulePlan(dir, target, lang);
+  if (!plan.ok) return plan;
+  if (plan.token !== token) return { ok: false, code: 'CHANGED' };
+  if (plan.file) {
+    const folder = await projectPath(dir, path.dirname(plan.file.path));
+    await fs.mkdir(folder, { recursive: true });
+    await createExclusive(path.join(folder, path.basename(plan.file.path)), plan.file.content, { encoding: 'utf8' });
+    // 文件已经写好，草稿就算用完；后面加指向万一失败，看板上还能单独补。
+    await writeRuleDrafts(dir, (await readRuleDrafts(dir)).filter((r) => r.target !== target));
+    if (plan.link) await linkClaudeVerify(dir, lang);
+  }
+  for (const p of plan.pointers) await writeAtomic(p.file, p.next);
+  return { ok: true, files: [plan.file?.path, ...plan.pointers.map((p) => p.path)].filter(Boolean) };
+}
+
 /** 在 AGENTS.md 加入项目资料入口，并确保 CLAUDE.md 导入 AGENTS.md；已有的不重复加。 */
 async function addEntry({ dir, lang }) {
   // CLAUDE.md / AGENTS.md 常是互相指向的软链接：projectPath 给出链接指向的真实文件，写到那里，不把链接替换成普通文件。
@@ -2286,6 +2630,12 @@ const METHODS = {
   'project/propose-knowledge': serialized(proposeKnowledge),
   'project/accept-candidate': serialized(acceptCandidate),
   'project/reject-candidate': serialized(rejectCandidate),
+  'project/read-rule': readRule,
+  'project/propose-rules': serialized(proposeRules),
+  'project/accept-rule': serialized(acceptRule),
+  'project/reject-rules': serialized(rejectRules),
+  'project/preview-rules': serialized(previewRules),
+  'project/write-rules': serialized(writeRules),
   'project/suggest-todos': serialized(suggestTodos),
   'project/apply-suggestions': serialized(applySuggestions),
   'project/dismiss-suggestions': serialized(dismissSuggestions),

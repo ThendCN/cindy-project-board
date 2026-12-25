@@ -216,7 +216,7 @@ test('CLAUDE.md 是指向 AGENTS.md 的软链接时，只写一次，并且保�
 
 test('总览摘要：统计未完成 / 已完成待办，不是 Git 仓库时 git 为 null', async () => {
   const dir = await project({ '.cindy/todos.md': TODOS });
-  assert.deepEqual(await call('project/summary', { dir }), { openTodos: 2, doneTodos: 1, due: [], candidates: 0, git: null });
+  assert.deepEqual(await call('project/summary', { dir }), { openTodos: 2, doneTodos: 1, due: [], candidates: 0, rules: { verify: 'none', security: 'none', drafts: 0 }, git: null });
   // 未完成且有截止日期的待办带回给总览的「到期」卡；已完成的不带
   const dated = await project({ '.cindy/todos.md': '- [ ] 甲 📅 2026-12-07 ⏫\n- [x] 乙 📅 2026-12-01\n- [ ] 丙\n' });
   assert.deepEqual((await call('project/summary', { dir: dated })).due, [{ line: 0, text: '甲 📅 2026-12-07 ⏫', title: '甲', due: '2026-12-07', priority: 'high', repeat: null }]);
