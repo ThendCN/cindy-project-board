@@ -146,6 +146,24 @@ button.small { padding: 0 10px; font-size: 12px; }
 .clean-bar label { margin-right: auto; font-size: 12px; }
 .candidate-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-top: 4px; }
 .candidate-acts button { padding: 0 8px; font-size: 12px; }
+/* 项目守则 */
+.rule-row { flex-wrap: wrap; }
+.rule-row .name { flex: 1 1 180px; overflow-wrap: anywhere; }
+.rule-similar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+.rule-similar button { max-width: 100%; text-align: left; overflow-wrap: anywhere; white-space: normal; }
+.rule-drafts { margin-top: 10px; padding-top: 4px; border-top: 1px solid var(--line); }
+.rule-drafts .notes { max-height: 420px; }
+.rule-drafts > .meta { margin: 6px 0 0; overflow-wrap: anywhere; }
+.candidate.settled .md, .candidate.settled .rule-question { color: var(--muted); }
+.rule-ok { flex: none; color: var(--success-fg, #22a35a); }
+.rule-question { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.rule-edit { display: flex; flex-direction: column; gap: 8px; }
+.rule-edit p { margin: 0; overflow-wrap: anywhere; }
+.rule-edit .doc-edit { height: 32vh; }
+.rule-edit select { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px 6px; }
+.rule-preview h4 { margin: 12px 0 4px; font-size: 13px; overflow-wrap: anywhere; }
+.rule-preview h4:first-child { margin-top: 0; }
+.rule-preview pre { margin: 0; padding: 8px 10px; background: var(--hover); border-radius: 8px; font: 12px/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .git dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0 0 8px; }
 .git dt { color: var(--muted); } .git dd { margin: 0; word-break: break-all; }
 .commits { list-style: none; margin: 0; padding: 0; font-size: 12px; }

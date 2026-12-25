@@ -5,8 +5,8 @@
   "name": "Project Board",
   "description": "Per-project tasks, to-dos, docs and Git, plus an overview. Sidebar shows tasks, teammates and chats by status (titles and status only). Once you confirm, it can share a local port via Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to it.",
   "whenToUse": "When the user wants an overview of projects, today's due items and active tasks, to search or list to-dos and notes, to save, edit, postpone or tick off a to-do (including via WeChat), to propose lasting knowledge, or to reserve a local port.",
-  "version": "0.18.0",
-  "releaseNotes": "Large to-do and note files are read in full. New: AI suggests how to clear a backlog, each with a reason, and nothing changes until you confirm. Mark a to-do as waiting on someone and get a reminder after 7 days. Long to-dos show a one-line title; tap for the full text. One new AI tool (suggest_todos); no new host permissions.",
+  "version": "0.19.0",
+  "releaseNotes": "New Project rules card: see whether a project has verification steps and safety rules, open them, or have AI draft what is missing from project records. You confirm, edit or dismiss each entry and preview the result; existing files are never overwritten, and AGENTS.md / CLAUDE.md get a short pointer. One new AI tool (propose_rules); no new host permissions.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "recommendations": [
@@ -258,6 +258,45 @@
           "evidence": { "type": "string", "description": "What proves it, 1-500 characters, such as a file, test or commit." }
         },
         "required": ["project", "kind", "file", "text", "evidence"]
+      }
+    },
+    {
+      "name": "propose_rules",
+      "description": "Propose a draft of a project's verification steps (verify) or safety rules (security) for the user to review on the board. No project file changes until the user has decided on every entry and confirmed the preview. Submit only what project records support, with the source in evidence; put anything uncertain in questions instead of guessing. Never include credentials or personal data. Fails if the project already has the file. Returns {accepted, rejected:[{kind, index, message}], waiting_for_user}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": { "type": "string", "description": "Project id from list_projects." },
+          "target": { "type": "string", "enum": ["verify", "security"], "description": "verify: how to check a change, saved as .agents/skills/verify/SKILL.md. security: what must never be done, needs asking first or is fine to do, saved as docs/SECURITY.md." },
+          "items": {
+            "type": "array",
+            "maxItems": 60,
+            "items": {
+              "type": "object",
+              "properties": {
+                "section": { "type": "string", "description": "For security: never, ask or allowed. For verify: a short heading such as Backend tests, 1-60 characters; reuse it to group steps." },
+                "text": { "type": "string", "description": "One rule or step in Markdown, 1-2000 characters, in the user's language. Commands may use a code block." },
+                "evidence": { "type": "string", "description": "Where it comes from, 1-500 characters, such as a file and line, a commit or a document." }
+              },
+              "required": ["section", "text", "evidence"]
+            }
+          },
+          "questions": {
+            "type": "array",
+            "maxItems": 60,
+            "description": "What the records do not settle, for the user to answer.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "section": { "type": "string", "description": "Same as in items: where the answer would most likely belong." },
+                "question": { "type": "string", "description": "One question, 1-500 characters, in the user's language." },
+                "evidence": { "type": "string", "description": "Optional: what raised the question, 1-500 characters." }
+              },
+              "required": ["section", "question"]
+            }
+          }
+        },
+        "required": ["project", "target"]
       }
     },
     {

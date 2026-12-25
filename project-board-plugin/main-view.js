@@ -977,6 +977,183 @@ function editCandidate(candidate) {
   area.focus();
 }
 
+// ---------- 项目守则：验收步骤和安全底线有没有；没有的让 AI 起草，逐条定完、看过预览才写进项目 ----------
+const RULE_IDS = ['verify', 'security'];
+let rulesBusy = false;
+
+function renderRules() {
+  const R = S.rules;
+  $('rules-title').textContent = R.title;
+  $('rules-list').replaceChildren(...RULE_IDS.map(ruleRow));
+  $('rules-drafts').replaceChildren(...RULE_IDS.map(ruleDrafts).filter(Boolean));
+}
+
+function ruleRow(id) {
+  const R = S.rules;
+  const status = snap.rules[id];
+  const missing = status.state === 'none' || status.state === 'similar';
+  const li = h('li', 'rule-row');
+  const name = h('div', 'name', R[id]);
+  name.append(h('small', '', status.state === 'none' ? R.none
+    : status.state === 'similar' ? R.similar
+      : `${status.state === 'unreadable' ? R.unreadable : status.empty ? R.empty : R.ready} · ${status.path}`));
+  if (status.state === 'similar') {
+    const list = h('div', 'rule-similar');
+    for (const x of status.similar) list.append(todoButton(x.heading ? `${x.path} › ${x.heading}` : x.path, () => viewRule(x.path), 'ghost small'));
+    if (status.more) list.append(h('small', '', fmt(R.more, { n: status.more })));
+    name.append(list);
+  }
+  if (status.state === 'ready' && !status.pointed) name.append(h('small', '', R.unpointed));
+  li.append(name);
+  if (status.state === 'ready') {
+    if (!status.pointed) li.append(todoButton(R.addPointer, () => previewRules(null)));
+    li.append(todoButton(S.view, () => viewRule(status.path)));
+  } else if (missing && !snap.rules.drafts.some((r) => r.target === id)) li.append(todoButton(R.draft, () => askRules(id), 'ai'));
+  return li;
+}
+
+function askRules(id) {
+  const R = S.rules;
+  const { path, similar } = snap.rules[id];
+  const near = similar.length ? `\n\n${fmt(R.promptSimilar, { f: similar.map((x) => x.path).join(S.joiner) })}` : '';
+  openAsk({ heading: R.askTitle[id], hint: R.askHint, title: R.askTitle[id], text: fmt(R.prompt[id], { dir: current.id, f: path }) + near });
+}
+
+async function viewRule(path) {
+  try {
+    showViewer(path, mdBody(await call('readRule', { dir: current.id, path })), [closeButton()]);
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+  }
+}
+
+function ruleDrafts(id) {
+  const R = S.rules;
+  const list = snap.rules.drafts.filter((r) => r.target === id);
+  if (!list.length) return null;
+  const left = list.filter((r) => !r.accepted).length;
+  const box = h('div', 'rule-drafts');
+  const head = h('div', 'lib-head');
+  head.append(h('span', '', `✦ ${fmt(R.draftOf, { r: R[id] })}`), h('span', '', left ? fmt(R.left, { n: left }) : R.settled));
+  const body = h('div', 'notes');
+  body.dataset.keep = `rules:${id}`;
+  body.append(...list.map(ruleCard));
+  const foot = h('div', 'candidate-acts');
+  const preview = todoButton(R.preview, () => previewRules(id), 'primary');
+  preview.disabled = left > 0 || rulesBusy;
+  foot.append(todoButton(R.discard, () => askConfirm(R.discardAsk, text(fmt(R.draftOf, { r: R[id] })), () => ruleCall('rejectRules', { ids: list.map((r) => r.id) }))), preview);
+  box.append(head, body, h('p', 'meta', fmt(R.writeTo, { f: snap.rules[id].path })), foot);
+  return box;
+}
+
+const ruleSectionName = (r) => (r.target === 'security' ? S.rules[r.section] : r.section);
+
+function ruleCard(r) {
+  const R = S.rules;
+  const div = h('div', `note candidate${r.accepted ? ' settled' : ''}`);
+  const head = h('div', 'note-head');
+  head.append(h('span', '', [ruleSectionName(r), r.question ? R.question : ''].filter(Boolean).join(' · ')), h('span', 'rule-ok', r.accepted ? `✓ ${R.accepted}` : ''));
+  div.append(head);
+  if (r.question) div.append(h('div', 'rule-question', r.question));
+  if (r.text) {
+    const body = h('div', 'md');
+    body.innerHTML = markdown(r.text);
+    div.append(body);
+  }
+  if (r.evidence) div.append(h('div', 'evidence', fmt(R.source, { e: r.evidence })));
+  const acts = h('div', 'candidate-acts');
+  acts.append(todoButton(S.candidateReject, () => ruleCall('rejectRules', { ids: [r.id] })));
+  acts.append(todoButton(r.question && !r.text ? R.answer : S.edit, () => editRule(r)));
+  if (!r.accepted && !r.question) acts.append(todoButton(R.accept, () => ruleCall('acceptRule', { id: r.id }), 'primary'));
+  div.append(acts);
+  return div;
+}
+
+/** 定一条或几条草稿。返回是否成功；失败时说明原因，编辑框里的内容不丢。 */
+async function ruleCall(op, args) {
+  let done = false;
+  try {
+    const res = await call(op, { dir: current.id, today: localDate(), ...args });
+    done = res.ok;
+    if (!done) toast(res.code === 'SENSITIVE' ? S.rules.sensitive : S.candidateChanged);
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+  }
+  await load();
+  return done;
+}
+
+function editRule(r) {
+  const R = S.rules;
+  const box = h('div', 'rule-edit');
+  if (r.question) box.append(h('p', '', r.question));
+  let section = null;
+  if (r.target === 'security') {
+    section = h('select');
+    section.append(...['never', 'ask', 'allowed'].map((v) => new Option(R[v], v, false, v === r.section)));
+    const label = h('label', 'meta', `${R.section} `);
+    label.append(section);
+    box.append(label);
+  }
+  const area = h('textarea', 'doc-edit');
+  area.value = r.text ?? '';
+  area.maxLength = 2000;
+  box.append(area);
+  const accept = todoButton(R.accept, async () => {
+    accept.disabled = true;
+    if (await ruleCall('acceptRule', { id: r.id, text: area.value, ...(section ? { section: section.value } : {}) })) $('viewer').close();
+    accept.disabled = !area.value.trim();
+  }, 'primary');
+  accept.disabled = !area.value.trim();
+  area.addEventListener('input', () => { accept.disabled = !area.value.trim(); });
+  showViewer(`${R[r.target]} · ${ruleSectionName(r)}`, box, [todoButton(S.cancel, () => $('viewer').close()), accept]);
+  area.focus();
+}
+
+/** 写入前把每个文件要写的内容原样摆出来。target 为 null 时只补指向。 */
+async function previewRules(target) {
+  const R = S.rules;
+  const args = { dir: current.id, target, lang };
+  const failed = async (res) => {
+    toast(res.code === 'EXISTS' ? fmt(R.exists, { f: res.path }) : R.changed);
+    await load();
+  };
+  let plan;
+  try {
+    plan = await call('previewRules', args);
+  } catch (err) {
+    toast(fmt(S.failed, { m: err.message }));
+    return;
+  }
+  if (!plan.ok) return failed(plan);
+  const body = h('div', 'scroll rule-preview');
+  const part = (title, content) => {
+    body.append(h('h4', '', title));
+    if (content) body.append(h('pre', '', content));
+  };
+  if (plan.file) part(fmt(R.create, { f: plan.file.path }), plan.file.content);
+  if (plan.link) part(fmt(R.link, { f: plan.link.path, t: plan.link.to }));
+  for (const p of plan.pointers) part(fmt(p.action === 'create' ? R.create : R.add, { f: p.path }), p.lines.join('\n'));
+  const save = todoButton(R.write, async () => {
+    if (rulesBusy) return;
+    rulesBusy = save.disabled = true;
+    try {
+      const res = await call('writeRules', { ...args, token: plan.token });
+      $('viewer').close();
+      rulesBusy = false;
+      if (!res.ok) return await failed(res);
+      toast(fmt(R.written, { f: res.files.join(S.joiner) }));
+    } catch (err) {
+      $('viewer').close();
+      toast(fmt(S.failed, { m: err.message }));
+    } finally {
+      rulesBusy = false;
+    }
+    await load();
+  }, 'primary');
+  showViewer(R.previewTitle, body, [todoButton(S.cancel, () => $('viewer').close()), save]);
+}
+
 function renderLibrary() {
   const { knowledge, notes } = snap;
   document.querySelector('[data-ai="knowledge"]').textContent = knowledge.length ? S.update : S.create;
@@ -1327,6 +1504,7 @@ function render() {
     renderTasks();
     renderIntro();
     renderTodos();
+    renderRules();
     renderCandidates();
     renderLibrary();
     renderFiles();
@@ -1364,7 +1542,7 @@ async function load() {
   loadShare(false).catch(() => {});
   // 当前项目的待办数和改动数直接用刚读到的资料，不再跑一遍 git
   const open = snap.todos.filter((t) => !t.done).length;
-  stats.set(dir, { tasks: Array.isArray(taskList) ? taskList : null, health: stats.get(dir)?.health ?? null, summary: { openTodos: open, due: snap.todos.filter((t) => !t.done && t.due), candidates: snap.candidates.length, suggestions: snap.suggestions.length, git: snap.git && { branch: snap.git.branch, changedFiles: snap.git.changedFiles } } });
+  stats.set(dir, { tasks: Array.isArray(taskList) ? taskList : null, health: stats.get(dir)?.health ?? null, summary: { openTodos: open, due: snap.todos.filter((t) => !t.done && t.due), candidates: snap.candidates.length, suggestions: snap.suggestions.length, rules: { verify: snap.rules.verify.state, security: snap.rules.security.state, drafts: snap.rules.drafts.length }, git: snap.git && { branch: snap.git.branch, changedFiles: snap.git.changedFiles } } });
   loadStats(false).catch(() => {});
 }
 
@@ -2270,6 +2448,7 @@ function projectCard(row) {
   if (isPublic(row.project.id)) badge(S.share.badge, 'public');
   if (row.summary?.suggestions) badge(fmt(S.overview.suggestions, { n: row.summary.suggestions }), 'todos');
   if (row.summary?.candidates) badge(fmt(S.overview.candidates, { n: row.summary.candidates }), 'todos');
+  if (row.summary?.rules?.drafts) badge(fmt(S.rules.badge, { n: row.summary.rules.drafts }), 'todos');
   if (row.summary && isInbox(row.project) && row.summary.openTodos) badge(fmt(S.inbox.toSort, { n: row.summary.openTodos }), 'attention');
   else if (row.summary) badge(row.summary.openTodos ? fmt(S.overview.todos, { n: row.summary.openTodos }) : S.overview.noTodos, row.summary.openTodos ? 'todos' : 'muted');
 
@@ -2283,6 +2462,7 @@ function projectCard(row) {
   ].filter(Boolean).join(' · ');
 
   card.append(head, badges, meta);
+  if (row.summary?.rules && !isInbox(row.project)) card.append(h('small', 'pc-meta', RULE_IDS.map((id) => `${S.rules[id]} ${S.rules.state[row.summary.rules[id]]}`).join(' · ')));
   const hints = healthHints(row);
   if (hints.length) {
     const box = h('div', 'pc-health');

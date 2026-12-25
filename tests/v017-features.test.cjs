@@ -591,8 +591,8 @@ test('挑选、批量、删除留底的文案：桌面和手机 10 种语言相�
   }
 });
 
-test('清单：工具只比 0.17 多了 suggest_todos，remove_item 的参数不变', () => {
-  assert.equal(manifest.tools.length, 21);
+test('清单：工具只比 0.17 多了 suggest_todos 和 propose_rules，remove_item 的参数不变', () => {
+  assert.equal(manifest.tools.length, 22);
   const { parameters, approval } = manifest.tools.find((t) => t.name === 'remove_item');
   assert.deepEqual(Object.keys(parameters.properties), ['project', 'item']);
   assert.deepEqual(parameters.required, ['project', 'item']);
