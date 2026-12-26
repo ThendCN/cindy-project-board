@@ -3102,6 +3102,32 @@ async function tickTodo(dir, todo) {
   }
 }
 
+const SOON_DAYS = 7; // 和 main.js 的 SOON_DAYS 一致
+
+/** 明天之后、到第 7 天为止到期的待办，早到期的在前，同一天按重要程度。 */
+function soonTodos(rows, today) {
+  const base = new Date(`${today}T12:00:00`);
+  const [from, to] = [localDate(addDays(base, 1)), localDate(addDays(base, SOON_DAYS))];
+  return rows.flatMap((r) => (r.todos || []).filter((t) => t.due > from && t.due <= to).map((t) => ({ ...t, project: r.project })))
+    .sort((a, b) => a.due.localeCompare(b.due) || (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3));
+}
+
+/** 「今天」页里有日期的一条待办：勾选、日期、标记、标题、项目、推迟。 */
+function dueRow(t, badge, later) {
+  const row = h('div', `today-row due-item${later ? ' later' : ''}`);
+  const check = document.createElement('input');
+  check.type = 'checkbox';
+  check.title = S.tick.ok;
+  check.addEventListener('change', async () => { check.disabled = true; await tickTodo(t.project.id, t); loadToday(); });
+  const title = h('button', 'today-title', shortTitle(t));
+  title.type = 'button';
+  title.title = todoTitle(t);
+  title.addEventListener('click', () => jumpToTodo(t.project.id, t.text));
+  row.append(...[check, badge, waitBadge(t.waiting), repeatBadge(t.repeat), priorityBadge(t.priority), title, h('small', 'today-project', t.project.label),
+    postponeButton(t, () => loadToday())].filter(Boolean));
+  return row;
+}
+
 function renderToday() {
   const box = $('today');
   box.hidden = false;
@@ -3124,21 +3150,7 @@ function renderToday() {
     const over = due.filter((t) => t.due < today).length;
     const now = due.filter((t) => t.due === today).length;
     card.append(section(T.due, fmt(T.dueCount, { over, today: now, tomorrow: due.length - over - now })));
-    for (const t of due) {
-      const row = h('div', `today-row${t.due > today ? ' later' : ''}`);
-      const box2 = document.createElement('input');
-      box2.type = 'checkbox';
-      box2.title = S.tick.ok;
-      box2.addEventListener('change', async () => { box2.disabled = true; await tickTodo(t.project.id, t); loadToday(); });
-      const badge = t.due > today ? h('span', 'due', T.tomorrow) : dueBadge(t.due, false);
-      const title = h('button', 'today-title', shortTitle(t));
-      title.type = 'button';
-      title.title = todoTitle(t);
-      title.addEventListener('click', () => jumpToTodo(t.project.id, t.text));
-      row.append(...[box2, badge, waitBadge(t.waiting), repeatBadge(t.repeat), priorityBadge(t.priority), title, h('small', 'today-project', t.project.label),
-        postponeButton(t, () => loadToday())].filter(Boolean));
-      card.append(row);
-    }
+    for (const t of due) card.append(dueRow(t, t.due > today ? h('span', 'due', T.tomorrow) : dueBadge(t.due, false), t.due > today));
   }
 
   // 等别人等久了的：提醒去催，不改待办
@@ -3217,8 +3229,15 @@ function renderToday() {
   }
 
   if (!card.children.length) card.append(h('p', 'empty', T.empty));
+
+  // 接下来 7 天：单独一张卡，免得和今天要处理的混在一起。
+  const soon = soonTodos(rows, today);
+  const soonCard = soon.length ? h('section', 'card today-card') : null;
+  soonCard?.append(section(fmt(S.later.soon, { d: SOON_DAYS }), String(soon.length)),
+    ...soon.map((t) => dueRow(t, h('span', 'due', `${dayLabel(t.due)} ${weekday(t.due)}`))));
+
   const hidden = rows.filter((r) => r.hidden).map((r) => h('p', 'meta', fmt(S.hiddenToday, { p: r.project.label, n: r.hidden })));
-  box.replaceChildren(...[reportBanner(), ...hidden, card, staleEntry(), trashEntry(), h('p', 'meta', T.hint)].filter(Boolean));
+  box.replaceChildren(...[reportBanner(), ...hidden, card, soonCard, staleEntry(), trashEntry(), h('p', 'meta', T.hint)].filter(Boolean));
   renderRail();
 }
 

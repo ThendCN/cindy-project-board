@@ -5,8 +5,8 @@
   "name": "Project Board",
   "description": "Per-project tasks, to-dos, docs and Git, plus an overview. Sidebar shows tasks, teammates and chats by status (titles and status only). Once you confirm, it can share a local port via Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to it.",
   "whenToUse": "When the user wants an overview of projects, today's due items and active tasks, to search or list to-dos and notes, to save, edit, postpone or tick off a to-do (including via WeChat), to propose lasting knowledge, or to reserve a local port.",
-  "version": "0.19.0",
-  "releaseNotes": "New Project rules card: see whether a project has verification steps and safety rules, open them, or have AI draft what is missing from project records. You confirm, edit or dismiss each entry and preview the result; existing files are never overwritten, and AGENTS.md / CLAUDE.md get a short pointer. One new AI tool (propose_rules); no new host permissions.",
+  "version": "0.20.0",
+  "releaseNotes": "The Today page, on desktop and mobile, now has a Next 7 days card listing to-dos due after tomorrow, so postponed items stay in sight and can be ticked off or moved from there. The get_today AI tool takes an optional days value to look up to 30 days ahead. No new permissions.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "recommendations": [
@@ -87,11 +87,12 @@
     },
     {
       "name": "get_today",
-      "description": "Read today's summary across all unarchived registered projects: overdue/today/tomorrow to-dos, to-dos that have waited on someone for 7 days or more (waiting_long), open to-dos whose linked task has finished (tickable), and active task titles/statuses (attention, running, done; no message contents). counts has full numbers; truncated and unread_projects say when something is missing. Changes nothing.",
+      "description": "Read today's summary across all unarchived registered projects: overdue/today/tomorrow to-dos (further ahead with days), to-dos that have waited on someone for 7 days or more (waiting_long), open to-dos whose linked task has finished (tickable), and active task titles/statuses (attention, running, done; no message contents). counts has full numbers; truncated and unread_projects say when something is missing. Changes nothing.",
       "parameters": {
         "type": "object",
         "properties": {
-          "include_tomorrow": { "type": "boolean", "description": "Include to-dos due tomorrow; defaults to true." }
+          "include_tomorrow": { "type": "boolean", "description": "Include to-dos due tomorrow; defaults to true." },
+          "days": { "type": "integer", "minimum": 2, "maximum": 30, "description": "Also list to-dos due up to this many days from today, marked upcoming; 7 covers the coming week. Omit to stop at tomorrow." }
         }
       }
     },

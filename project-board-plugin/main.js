@@ -1503,16 +1503,18 @@ const TOOLS = {
       todos,
     };
   },
-  async get_today({ include_tomorrow = true }) {
+  async get_today({ include_tomorrow = true, days }) {
+    if (days !== undefined && !(Number.isInteger(days) && days >= 2 && days <= 30)) throw codeError('INVALID_ARGS', 'days must be an integer from 2 to 30');
     const data = await todayData();
     const today = data.today;
     const tomorrow = nextDay(today);
-    const maxDay = include_tomorrow === false ? today : tomorrow;
+    const maxDay = days ? dayAfter(today, days) : tomorrow;
     const dueAll = [];
     for (const r of data.rows) {
       for (const t of r.todos || []) {
         if (typeof t.due !== 'string' || t.due > maxDay) continue;
-        const when = t.due < today ? 'overdue' : t.due === today ? 'today' : 'tomorrow';
+        const when = t.due < today ? 'overdue' : t.due === today ? 'today' : t.due === tomorrow ? 'tomorrow' : 'upcoming';
+        if (when === 'tomorrow' && include_tomorrow === false) continue;
         dueAll.push({
           project: { id: r.project.id, name: r.project.label },
           line: t.line, text: t.text, title: t.title || t.text,
@@ -1545,6 +1547,7 @@ const TOOLS = {
         overdue: dueAll.filter((t) => t.when === 'overdue').length,
         today: dueAll.filter((t) => t.when === 'today').length,
         tomorrow: dueAll.filter((t) => t.when === 'tomorrow').length,
+        ...(days ? { upcoming: dueAll.filter((t) => t.when === 'upcoming').length } : {}),
         tickable: tickAll.length,
         waiting_long: nudgeAll.length,
         attention: attentionAll.length,
@@ -2064,6 +2067,7 @@ let ageDay = ''; // 今天已经记过一遍了
 
 const dayNumber = (day) => { const [y, m, d] = day.split('-').map(Number); return Math.round(Date.UTC(y, m - 1, d) / 86400000); };
 const dayOfNumber = (n) => new Date(n * 86400000).toISOString().slice(0, 10);
+const dayAfter = (day, n) => dayOfNumber(dayNumber(day) + n);
 function textHash(text) {
   let hash = 0x811c9dc5;
   for (const byte of new TextEncoder().encode(text)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
@@ -2436,19 +2440,25 @@ function mobileFit(list, budget, max = Infinity) {
   return { items, more: list.length - items.length, bytes: utf8Bytes(items) };
 }
 
+const SOON_DAYS = 7; // 「接下来 7 天」：明天之后、到第 7 天为止；和 main-view.js 的 SOON_DAYS 一致
+
 async function mobileToday() {
   const [data, all] = await Promise.all([todayData(), listProjects()]);
   const today = data.today;
   const tomorrow = nextDay(today);
+  const soonEnd = dayAfter(today, SOON_DAYS);
   const due = [];
+  const upcoming = [];
   for (const r of data.rows) {
     for (const t of r.todos || []) {
-      if (typeof t.due !== 'string' || t.due > tomorrow) continue;
-      const when = t.due < today ? 'overdue' : t.due === today ? 'today' : 'tomorrow';
-      due.push(mobileTodo({ project: r.project, ...t, title: t.title || t.text, when }));
+      if (typeof t.due !== 'string' || t.due > soonEnd) continue;
+      const when = t.due < today ? 'overdue' : t.due === today ? 'today' : t.due === tomorrow ? 'tomorrow' : 'upcoming';
+      (when === 'upcoming' ? upcoming : due).push(mobileTodo({ project: r.project, ...t, title: t.title || t.text, when }));
     }
   }
-  due.sort((a, b) => a.due.localeCompare(b.due) || (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3));
+  const byDue = (a, b) => a.due.localeCompare(b.due) || (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3);
+  due.sort(byDue);
+  upcoming.sort(byDue);
   const nudge = data.nudge.map(({ project, todo, days }) => mobileTodo({ project, ...todo, title: todo.title || todo.text, days }));
   const tickable = (data.tickable || []).map((x) => mobileTodo({
     project: x.project, ...x.todo, title: x.todo.title || x.todo.text,
@@ -2472,7 +2482,7 @@ async function mobileToday() {
     if (got.more) more[key] = got.more;
     return got.items;
   };
-  Object.assign(out, { due: take('due', due, 0.4, 40), nudge: take('nudge', nudge, 0.4, 20), tickable: take('tickable', tickable, 0.5, 25) });
+  Object.assign(out, { due: take('due', due, 0.4, 40), nudge: take('nudge', nudge, 0.4, 20), tickable: take('tickable', tickable, 0.5, 25), upcoming: take('upcoming', upcoming, 0.3, 20) });
   const byStatus = (...want) => allTasks.filter((t) => want.includes(t.status));
   out.tasks = { attention: take('attention', byStatus('awaiting', 'error'), 0.4, 15), running: take('running', byStatus('running'), 0.5, 15), done: take('done', byStatus('done'), 0.9, 15) };
   const hidden = data.rows.reduce((n, r) => n + (r.hidden || 0), 0);
