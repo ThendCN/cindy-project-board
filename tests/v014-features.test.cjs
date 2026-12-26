@@ -324,6 +324,68 @@ test('todoLinks 超过 200 条上限时自动按时间淘汰最旧记录，保�
   assert.equal(norm['/proj']['todo-0'], undefined);
 });
 
+// ---------- 接下来 7 天：今天页只列到明天，往后几天到期的单独列（电脑、手机、AI 三处范围一致） ----------
+const soonProjects = () => {
+  const a = makeProject('示例甲', {
+    '.cindy/todos.md': `- [ ] 今天的 📅 ${shift(0)}\n- [ ] 明天的 📅 ${shift(1)}\n- [ ] 第七天 📅 ${shift(7)}\n- [ ] 后天普通 📅 ${shift(2)}\n- [ ] 第八天 📅 ${shift(8)}\n- [x] 后天做完了 📅 ${shift(2)}\n- [ ] 没日期\n`,
+  });
+  const b = makeProject('示例乙', { '.cindy/todos.md': `- [ ] 后天重要 ⏫ 📅 ${shift(2)}\n` });
+  const old = makeProject('归档的', { '.cindy/todos.md': `- [ ] 归档里的 📅 ${shift(3)}\n` });
+  for (const p of [a, b, old]) p.tasks = [];
+  return { projects: [a, b, old], kv: { layout: { groups: [], of: {}, archived: { [old.id]: true } } } };
+};
+const SOON = ['后天重要', '后天普通', '第七天'];
+
+test('get_today 的 days：列出接下来几天到期的，不传时和以前一样，乱传就报错', async () => {
+  const h = boot(soonProjects());
+  const plain = (await h.tool('get_today', {})).result;
+  assert.deepEqual(plain.due.map((t) => t.title), ['今天的', '明天的']);
+  assert.equal('upcoming' in plain.counts, false);
+
+  const week = (await h.tool('get_today', { days: 7 })).result;
+  assert.deepEqual(week.due.map((t) => [t.title, t.when]), [['今天的', 'today'], ['明天的', 'tomorrow'], ...SOON.map((t) => [t, 'upcoming'])]);
+  assert.equal(week.counts.upcoming, 3);
+  assert.deepEqual([week.counts.today, week.counts.tomorrow], [1, 1]);
+
+  const three = (await h.tool('get_today', { days: 3, include_tomorrow: false })).result;
+  assert.deepEqual(three.due.map((t) => t.title), ['今天的', '后天重要', '后天普通']);
+
+  for (const days of [0, 1, 31, 2.5, '7']) assert.equal((await h.tool('get_today', { days })).ok, false, String(days));
+  const decl = manifest.tools.find((t) => t.name === 'get_today').parameters.properties.days;
+  assert.deepEqual([decl.type, decl.minimum, decl.maximum], ['integer', 2, 30]);
+});
+
+test('接下来 7 天：电脑和手机的今天页列出同样的待办，不混进到期待办里', async () => {
+  const h = boot(soonProjects());
+  const mobile = (await h.op('project-board-mobile', 'mToday', {}, { mobilePageId: 'mp-soon' })).data;
+  assert.deepEqual(mobile.due.map((t) => t.title), ['今天的', '明天的']);
+  assert.deepEqual(mobile.upcoming.map((t) => t.title), SOON);
+
+  const src = fs.readFileSync(path.join(PLUGIN, 'main-view.js'), 'utf8');
+  const soonTodos = new Function('localDate', 'addDays', 'PRIORITY_RANK', `${/const SOON_DAYS = .*/.exec(src)[0]}\n${/function soonTodos\([\s\S]*?\n}/.exec(src)[0]}; return soonTodos;`)(
+    (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+    (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n),
+    { high: 0, medium: 1, low: 2 },
+  );
+  const data = await h.api.todayData();
+  assert.deepEqual(soonTodos(data.rows, data.today).map((t) => [t.title, t.project.label]), [['后天重要', '示例乙'], ['后天普通', '示例甲'], ['第七天', '示例甲']]);
+  // 跨年
+  const rows = [{ project: { label: 'x' }, todos: ['2026-12-31', '2027-01-01', '2027-01-06', '2027-01-07'].map((due) => ({ due })) }];
+  assert.deepEqual(soonTodos(rows, '2026-12-30').map((t) => t.due), ['2027-01-01', '2027-01-06']);
+});
+
+test('手机今天页：往后几天的待办再多也不挤掉今天的，放不下的给出条数', async () => {
+  const p = makeProject('很多', { '.cindy/todos.md': `- [ ] 今天的 📅 ${shift(0)}\n${Array.from({ length: 200 }, (_, i) => `- [ ] 往后${i} ${'很长的说明'.repeat(30)} 📅 ${shift(3)}`).join('\n')}\n` });
+  p.tasks = [{ id: 'tr', title: '在跑', status: 'running', lastActivityAt: 1, archived: false }];
+  const h = boot({ projects: [p] });
+  const { data } = await h.op('project-board-mobile', 'mToday', {}, { mobilePageId: 'mp-many' });
+  assert.equal(data.due.length, 1);
+  assert.equal(data.tasks.running.length, 1);
+  assert.ok(data.upcoming.length > 0);
+  assert.equal(data.upcoming.length + data.more.upcoming, 200);
+  assert.ok(Buffer.byteLength(JSON.stringify(data), 'utf8') <= 40 * 1024);
+});
+
 // ---------- 3. 手机端独立轻频道 + 40 KiB 守门 ----------
 test('手机端频道：mToday / mProjects / mProject / mReadDoc 分片 / mAddTodo 去重 / 40 KiB 守门', async () => {
   const bigMd = '# 大文档\n\n' + '中文测试段落内容，用来验证多字节字符边界切分不会乱码。'.repeat(1200);

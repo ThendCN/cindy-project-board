@@ -365,6 +365,14 @@ body.searching #board, body.searching #overview { display: none !important; }
 .stale-hint { margin: 0; word-break: normal; overflow-wrap: anywhere; }
 @media (max-width: 640px) { .stale-row { flex-wrap: wrap; } .stale-row .today-title { flex-basis: 50%; } .stale-acts { flex-basis: 100%; flex-wrap: wrap; padding-left: 26px; } }
 .today-row.later { opacity: .75; }
+.due-item > .due, .due-item > .rep { flex: none; white-space: nowrap; }
+@media (max-width: 640px) {
+  .due-item { flex-wrap: wrap; row-gap: 2px; }
+  .due-item > * { order: 2; }
+  .due-item > input { order: 0; }
+  .due-item > .today-title { order: 1; flex-basis: calc(100% - 40px); }
+  .due-item > button.ghost { margin-left: auto; }
+}
 .today-task:hover, .today-title:hover { background: var(--hover); }
 .today-title { flex: 1; min-width: 0; display: flex; flex-direction: column; text-align: left; border: 0; border-radius: 6px; background: transparent; padding: 0 4px; overflow-wrap: anywhere; }
 .today-sub, .today-project, .today-when { color: var(--muted); font-size: 11.5px; }
