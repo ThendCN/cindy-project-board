@@ -24,6 +24,7 @@ const isArchived = (p) => Boolean(layout.archived[p.id]);
 const stats = new Map(); // 项目 id → { tasks, summary }：项目栏和总览用；读不到为 null（旧版 Cindy 没有任务接口）
 let ask = null; // { heading, title, text }
 let selected = null; // 多选模式下为选中待办的 key 集合（见 selectKeys），不在多选模式时为 null
+let todoFilter = ''; // 待办列表的筛选词；切换项目时清空
 let editingIntro = null; // 正在编辑时为打开编辑时读到的内容，保存时用来核对文件是否被别处改过
 let introOpen = false; // 项目介绍是否展开全文；切换项目时收起
 // 收集箱分拣：key 是「t:待办文字」或「n:资料 id」
@@ -530,9 +531,78 @@ function selectedTodos() {
   return snap.todos.filter((t) => !t.done && selected.has(keys.get(t.line)));
 }
 
+// ---------- 筛选这个项目的待办：只改显示，不动文件 ----------
+const FILTER_FROM = 10; // 待办多于这个数才显示筛选框，少的一眼看得完
+
+/** 对上筛选词的待办行号；没在筛选时为 null。多个词都要对上，分组名、日期、在等谁也算。 */
+function filterHits() {
+  const terms = todoFilter.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return null;
+  return new Set(snap.todos.filter((t) => {
+    const text = `${t.text}\n${t.group || ''}`.toLowerCase();
+    return terms.every((x) => text.includes(x));
+  }).map((t) => t.line));
+}
+
+/** 筛选时要显示的行号：对上的，加上它们的各级父项和子待办。hits 为 null 时全部显示，返回 null。 */
+function filterShown(hits) {
+  if (!hits) return null;
+  const byLine = new Map(snap.todos.map((t) => [t.line, t]));
+  const parentOf = (t) => byLine.get(t.parent);
+  const out = new Set(hits);
+  for (const t of snap.todos) {
+    if (hits.has(t.line)) for (let p = parentOf(t); p; p = parentOf(p)) out.add(p.line);
+    else for (let p = parentOf(t); p; p = parentOf(p)) if (hits.has(p.line)) { out.add(t.line); break; }
+  }
+  return out;
+}
+
+function setTodoFilter(value) {
+  todoFilter = value.trim();
+  if ($('todo-filter').value.trim() !== todoFilter) $('todo-filter').value = todoFilter;
+}
+
+function applyTodoFilter(value) {
+  setTodoFilter(value);
+  if (!snap) return;
+  withKept(renderTodos);
+  $('todo-body').scrollTop = 0;
+}
+
+/** 「全选」管的待办：未完成、对上筛选词的；带出来的父项和子待办不算，已完成那组多选时不显示，里面的也不算。 */
+function selectable() {
+  const hits = filterHits();
+  const byLine = new Map(snap.todos.map((t) => [t.line, t]));
+  const top = (t) => { while (byLine.has(t.parent)) t = byLine.get(t.parent); return t; };
+  return snap.todos.filter((t) => !t.done && !top(t).done && (!hits || hits.has(t.line)));
+}
+
+function toggleSelectAll() {
+  const keys = selectKeys(snap.todos);
+  const list = selectable().map((t) => keys.get(t.line));
+  const all = list.every((k) => selected.has(k));
+  for (const k of list) if (all) selected.delete(k); else selected.add(k);
+  withKept(renderTodos);
+}
+
+function renderFilterBar(hits) {
+  const open = snap.todos.filter((t) => !t.done);
+  $('todo-filter-bar').hidden = !(snap.todos.length > FILTER_FROM || todoFilter || (selected && open.length));
+  $('todo-filter-count').textContent = hits ? `${open.filter((t) => hits.has(t.line)).length} / ${open.length}` : '';
+}
+
 function renderSelectBar() {
   $('todo-select-bar').hidden = !selected;
+  $('todo-all').hidden = !selected;
   if (!selected) return;
+  const list = selectable();
+  const keys = selectKeys(snap.todos);
+  $('todo-all').disabled = !list.length;
+  $('todo-all').textContent = list.length && list.every((t) => selected.has(keys.get(t.line))) ? S.filter.none : fmt(S.filter.all, { n: list.length });
+  const shown = filterShown(filterHits());
+  const off = shown ? selectedTodos().filter((t) => !shown.has(t.line)).length : 0;
+  $('todo-select-off').hidden = !off;
+  $('todo-select-off').textContent = fmt(S.filter.off, { n: off });
   $('todo-select-task').textContent = fmt(S.selectedTask, { n: selected.size });
   $('todo-select-task').disabled = selected.size === 0;
   const dir = current.id;
@@ -637,7 +707,8 @@ function sortChip(key, item) {
 
 function renderInboxBar() {
   const bar = $('inbox-bar');
-  const items = inboxMode() ? inboxItems().filter((x) => checked.has(x.key) && targetOf(x.key)) : [];
+  const shown = inboxMode() ? filterShown(filterHits()) : null; // 筛掉没显示的待办不一起移
+  const items = inboxMode() ? inboxItems().filter((x) => checked.has(x.key) && targetOf(x.key) && (!shown || x.item.kind !== 'todo' || shown.has(x.item.line))) : [];
   bar.hidden = !items.length;
   if (!items.length) return;
   bar.replaceChildren(h('span', '', fmt(S.inbox.picked, { n: items.length })), todoButton(fmt(S.inbox.moveN, { n: items.length }), () => moveItems(items), 'primary'));
@@ -701,6 +772,10 @@ function renderTodos() {
   const waiting = top.filter((t) => !t.done && t.waiting).sort((a, b) => a.waiting.since.localeCompare(b.waiting.since));
   const done = top.filter((t) => t.done);
   const childrenOf = (t) => snap.todos.filter((c) => c.parent === t.line);
+  const hits = filterHits();
+  const shown = filterShown(hits);
+  const visible = (items) => (shown ? items.filter((t) => shown.has(t.line)) : items);
+  renderFilterBar(hits);
   $('todo-count').textContent = snap.todos.length ? String(snap.todos.filter((t) => !t.done).length) : '';
   $('todo-select').textContent = selected ? S.cancel : S.select;
   $('todo-select').hidden = !open.length && !waiting.length && !selected;
@@ -726,7 +801,7 @@ function renderTodos() {
         into.append(g);
       }
       const row = document.createElement('div');
-      row.className = `todo${t.done ? ' done' : ''}${depth ? ' sub' : ''}`;
+      row.className = `todo${t.done ? ' done' : ''}${depth ? ' sub' : ''}${hits && !hits.has(t.line) ? ' ctx' : ''}`;
       row.style.setProperty('--depth', depth);
       row.dataset.todo = t.text;
       const children = childrenOf(t);
@@ -786,13 +861,19 @@ function renderTodos() {
       row.append(...[label, chip, tick, acts].filter(Boolean));
       if (inboxMode() && depth === 0 && !t.done) label.querySelector('.text').append(sortChip(`t:${t.text}`, { kind: 'todo', line: t.line, text: t.text }));
       into.append(row);
-      if (children.length) list(children, into, depth + 1);
+      if (children.length) list(visible(children), into, depth + 1);
     }
   };
-  list(open, body);
-  if (waiting.length) {
-    body.append(h('div', 'group wait-group', `⏸ ${S.wait.title} · ${waiting.length}`));
-    list(waiting, body, 0, false); // 等得最久的在前，不再按原来的分组排
+  if (shown && !shown.size) {
+    const none = h('p', 'empty', `${fmt(S.filter.empty, { q: todoFilter })} `);
+    none.append(todoButton(S.filter.clear, () => applyTodoFilter(''), 'ghost small'));
+    body.append(none);
+  }
+  list(visible(open), body);
+  const waits = visible(waiting);
+  if (waits.length) {
+    body.append(h('div', 'group wait-group', `⏸ ${S.wait.title} · ${waits.length}`));
+    list(waits, body, 0, false); // 等得最久的在前，不再按原来的分组排
   }
   if (snap.hidden?.todos) body.append(h('p', 'meta', fmt(S.hiddenTodos, { n: snap.hidden.todos, f: '.cindy/todos.md' })));
   if (selected) {
@@ -802,14 +883,16 @@ function renderTodos() {
   }
   renderSelectBar();
   renderInboxBar();
-  if (done.length && !selected) {
+  const finished = visible(done);
+  if (finished.length && !selected) {
     const details = document.createElement('details');
     details.className = 'done-list';
-    details.dataset.keep = 'todos:done';
+    details.dataset.keep = shown ? 'todos:done-found' : 'todos:done';
+    details.open = Boolean(shown); // 筛选时直接展开对上的
     const summary = document.createElement('summary');
-    summary.textContent = fmt(S.doneCount, { n: done.length });
+    summary.textContent = fmt(S.doneCount, { n: finished.length });
     details.append(summary);
-    list(done, details);
+    list(finished, details);
     body.append(details);
   }
 }
@@ -1732,6 +1815,7 @@ async function addTodo(event) {
   try {
     await call('addTodo', { dir: current.id, text });
     input.value = '';
+    setTodoFilter(''); // 新加的多半对不上筛选词，清掉才看得见
     await load();
   } catch (err) {
     toast(fmt(S.failed, { m: err.message }));
@@ -3527,6 +3611,7 @@ function switchTo(id) {
   editingIntro = null;
   introOpen = false;
   selected = null;
+  setTodoFilter('');
   shareDraft = null;
   staleOpen = false;
   trashOpen = false;
@@ -3607,6 +3692,11 @@ async function init() {
   $('export').textContent = S.export.button;
   $('export').addEventListener('click', () => { if (current && snap) openExport(); });
   $('todo-select').addEventListener('click', toggleSelecting);
+  $('todo-filter').placeholder = S.filter.placeholder;
+  $('todo-filter').setAttribute('aria-label', S.filter.placeholder);
+  $('todo-filter').addEventListener('input', (e) => { if (!e.isComposing) applyTodoFilter($('todo-filter').value); }); // 拼音没选定时先不筛
+  $('todo-filter').addEventListener('compositionend', () => applyTodoFilter($('todo-filter').value));
+  $('todo-all').addEventListener('click', toggleSelectAll);
   $('todo-clean').addEventListener('click', openCleanAsk);
   $('todo-select-task').addEventListener('click', askForSelected);
   $('refresh').addEventListener('click', () => (staleOpen ? openStale() : trashOpen ? openTrash() : load()));
