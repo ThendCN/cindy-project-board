@@ -25,6 +25,7 @@ const stats = new Map(); // 项目 id → { tasks, summary }：项目栏和总�
 let ask = null; // { heading, title, text }
 let selected = null; // 多选模式下为选中待办的 key 集合（见 selectKeys），不在多选模式时为 null
 let todoFilter = ''; // 待办列表的筛选词；切换项目时清空
+let noteFilter = ''; // 收集的资料的筛选词；切换项目时清空
 let editingIntro = null; // 正在编辑时为打开编辑时读到的内容，保存时用来核对文件是否被别处改过
 let introOpen = false; // 项目介绍是否展开全文；切换项目时收起
 // 收集箱分拣：key 是「t:待办文字」或「n:资料 id」
@@ -532,7 +533,7 @@ function selectedTodos() {
 }
 
 // ---------- 筛选这个项目的待办：只改显示，不动文件 ----------
-const FILTER_FROM = 10; // 待办多于这个数才显示筛选框，少的一眼看得完
+const FILTER_FROM = 10; // 待办、资料多于这个数才显示筛选框，少的一眼看得完
 
 /** 对上筛选词的待办行号；没在筛选时为 null。多个词都要对上，分组名、日期、在等谁也算。 */
 function filterHits() {
@@ -707,8 +708,11 @@ function sortChip(key, item) {
 
 function renderInboxBar() {
   const bar = $('inbox-bar');
-  const shown = inboxMode() ? filterShown(filterHits()) : null; // 筛掉没显示的待办不一起移
-  const items = inboxMode() ? inboxItems().filter((x) => checked.has(x.key) && targetOf(x.key) && (!shown || x.item.kind !== 'todo' || shown.has(x.item.line))) : [];
+  // 筛掉没显示的待办和资料不一起移
+  const shown = inboxMode() ? filterShown(filterHits()) : null;
+  const hits = inboxMode() ? noteHits() : null;
+  const visible = (item) => (item.kind === 'todo' ? !shown || shown.has(item.line) : !hits || hits.some((n) => n.id === item.id));
+  const items = inboxMode() ? inboxItems().filter((x) => checked.has(x.key) && targetOf(x.key) && visible(x.item)) : [];
   bar.hidden = !items.length;
   if (!items.length) return;
   bar.replaceChildren(h('span', '', fmt(S.inbox.picked, { n: items.length })), todoButton(fmt(S.inbox.moveN, { n: items.length }), () => moveItems(items), 'primary'));
@@ -786,6 +790,7 @@ function renderTodos() {
   if (!snap.todos.length) {
     selected = null;
     renderSelectBar();
+    renderInboxBar(); // 没有待办时，收集的资料也要能一起移
     body.innerHTML = `<p class="empty">${esc(S.todosEmpty)}</p>`;
     return;
   }
@@ -1237,6 +1242,29 @@ async function previewRules(target) {
   showViewer(R.previewTitle, body, [todoButton(S.cancel, () => $('viewer').close()), save]);
 }
 
+/** 对上筛选词的资料；没在筛选时为 null。多个词都要对上，记下的日期也算。 */
+function noteHits() {
+  const terms = noteFilter.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return null;
+  return snap.notes.filter((n) => {
+    const text = `${n.at}\n${n.text}`.toLowerCase();
+    return terms.every((x) => text.includes(x));
+  });
+}
+
+function setNoteFilter(value) {
+  noteFilter = value.trim();
+  if ($('note-filter').value.trim() !== noteFilter) $('note-filter').value = noteFilter;
+}
+
+function applyNoteFilter(value) {
+  setNoteFilter(value);
+  if (!snap) return;
+  withKept(renderLibrary);
+  renderInboxBar();
+  $('note-body').scrollTop = 0;
+}
+
 function renderLibrary() {
   const { knowledge, notes } = snap;
   document.querySelector('[data-ai="knowledge"]').textContent = knowledge.length ? S.update : S.create;
@@ -1255,6 +1283,9 @@ function renderLibrary() {
   }
 
   $('note-count').textContent = notes.length ? String(notes.length) : '';
+  const hits = noteHits();
+  $('note-filter-bar').hidden = !(notes.length > FILTER_FROM || noteFilter);
+  $('note-filter-count').textContent = hits ? `${hits.length} / ${notes.length}` : '';
   const body = $('note-body');
   body.replaceChildren();
   if (!notes.length) {
@@ -1281,6 +1312,15 @@ function renderLibrary() {
     return div;
   };
   if (snap.hidden?.notes) body.append(h('p', 'meta', fmt(S.hiddenNotes, { n: snap.hidden.notes, f: `${snap.paths.knowledge}/notes.md` })));
+  if (hits) {
+    if (!hits.length) {
+      const none = h('p', 'empty', `${fmt(S.noteFilter.empty, { q: noteFilter })} `);
+      none.append(todoButton(S.filter.clear, () => applyNoteFilter(''), 'ghost small'));
+      body.append(none);
+    }
+    body.append(...hits.map(item)); // 筛选时对上的都直接列出，不折叠
+    return;
+  }
   body.append(...notes.slice(0, RECENT_NOTES).map(item));
   const rest = notes.slice(RECENT_NOTES);
   if (rest.length) {
@@ -1385,6 +1425,7 @@ async function addNote(event) {
   try {
     await call('addNote', { dir: current.id, text });
     input.value = '';
+    setNoteFilter(''); // 同待办：清掉才看得见新加的
     await load();
   } catch (err) {
     toast(fmt(S.failed, { m: err.message }));
@@ -3612,6 +3653,7 @@ function switchTo(id) {
   introOpen = false;
   selected = null;
   setTodoFilter('');
+  setNoteFilter('');
   shareDraft = null;
   staleOpen = false;
   trashOpen = false;
@@ -3697,6 +3739,10 @@ async function init() {
   $('todo-filter').addEventListener('input', (e) => { if (!e.isComposing) applyTodoFilter($('todo-filter').value); }); // 拼音没选定时先不筛
   $('todo-filter').addEventListener('compositionend', () => applyTodoFilter($('todo-filter').value));
   $('todo-all').addEventListener('click', toggleSelectAll);
+  $('note-filter').placeholder = S.noteFilter.placeholder;
+  $('note-filter').setAttribute('aria-label', S.noteFilter.placeholder);
+  $('note-filter').addEventListener('input', (e) => { if (!e.isComposing) applyNoteFilter($('note-filter').value); });
+  $('note-filter').addEventListener('compositionend', () => applyNoteFilter($('note-filter').value));
   $('todo-clean').addEventListener('click', openCleanAsk);
   $('todo-select-task').addEventListener('click', askForSelected);
   $('refresh').addEventListener('click', () => (staleOpen ? openStale() : trashOpen ? openTrash() : load()));
