@@ -5,8 +5,8 @@
   "name": "Project Board",
   "description": "Per-project tasks, to-dos, docs and Git, plus an overview. Sidebar shows tasks, teammates and chats by status (titles and status only). Once you confirm, it can share a local port via Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to it.",
   "whenToUse": "When the user wants an overview of projects, today's due items and active tasks, to search or list to-dos and notes, to save, edit, postpone or tick off a to-do (including via WeChat), to propose lasting knowledge, or to reserve a local port.",
-  "version": "0.21.0",
-  "releaseNotes": "On the desktop board, a project with more than 10 to-dos now has a filter box above the list: type a few words to show only matching items, including their group, date or who they wait on. When selecting several, Select all picks everything the filter shows, ready to date, prioritize, tick off or delete together. No new permissions.",
+  "version": "0.22.0",
+  "releaseNotes": "On the desktop board, a project with more than 10 collected notes now has a filter box above them: type a few words or a date to list every matching note, including older ones that are normally folded away. In the Inbox, moving several items at once leaves out notes the filter hides, and now also works when there are notes but no to-dos. No new permissions.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "recommendations": [
