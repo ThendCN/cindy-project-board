@@ -711,6 +711,7 @@ const OPS = {
   dismissSuggestions: (args) => node('project/dismiss-suggestions', args),
   addTodo: (args) => node('project/add-todo', args).then(todosTouched),
   addNote: (args) => node('project/add-note', args).then((r) => { scheduleDue(); return r; }),
+  editNote: (args) => node('project/edit-note', args),
   removeNote: (args) => node('project/remove-note', args).then((r) => { scheduleDue(); return r; }),
   readKnowledge: (args) => node('project/read-knowledge', args),
   removeFile: (args) => node('project/remove-file', args),

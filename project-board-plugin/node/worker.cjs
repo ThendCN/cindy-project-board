@@ -1746,9 +1746,9 @@ function appendLines(content, lines) {
   return prefix + eol + body;
 }
 
-function noteText(value) {
+function noteText(value, max = 10000) {
   const text = typeof value === 'string' ? value.replace(/\r\n/g, '\n').trim() : '';
-  if (!text || text.length > 10000) throw new Error('note text must be 1-10000 characters');
+  if (!text || text.length > max) throw new Error(`note text must be 1-${max} characters`);
   return text;
 }
 
@@ -1761,6 +1761,28 @@ async function addNote({ dir, text }) {
   const id = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())} #${randomBytes(3).toString('hex')}`;
   await writeAtomic(file, appendLines(await readOrEmpty(file), [`## ${id}`, '', ...body.split('\n')]));
   return { ok: true, id };
+}
+
+/**
+ * 改一条资料的正文，标题（时间和编号）不变。原文和打开编辑时读到的 expected 对不上就报 CHANGED，不改文件，
+ * 并带回现在的正文（条目不在了为 null）。原本就超过一万字的，改完不能比原来更长。
+ */
+async function editNote({ dir, id, text, expected }) {
+  const file = await projectPath(dir, DOCS.notes);
+  const content = await readOrEmpty(file);
+  const note = parseNotes(content).find((n) => n.id === id);
+  if (!note || note.text !== expected) return { ok: false, code: 'CHANGED', text: note?.text ?? null };
+  const body = noteText(text, Math.max(10000, note.text.length));
+  const eol = /\r\n/.test(content) ? '\r\n' : '\n';
+  const lines = content.split(/(?<=\n)/);
+  // 编号重复时 parseNotes 先给出文件里靠后的那条，这里定位同一条。
+  const start = lines.findLastIndex((line) => line.trimEnd() === `## ${id}`);
+  const next = lines.findIndex((line, i) => i > start && NOTE_HEADING.test(line.trimEnd()));
+  let end = next < 0 ? lines.length : next;
+  while (end > start + 1 && !lines[end - 1].trim()) end--; // 与下一条之间的空行留着
+  lines.splice(start, end - start, ...[`## ${id}`, '', ...body.split('\n')].map((line) => line + eol));
+  await writeAtomic(file, lines.join(''));
+  return { ok: true };
 }
 
 /** 删除一条资料：从它的标题删到下一条的标题。找不到就报 CHANGED，不改文件。 */
@@ -2616,6 +2638,7 @@ const METHODS = {
   'project/add-note': serialized(addNote),
   'project/move-todo': serialized(moveTodo),
   'project/move-note': serialized(moveNote),
+  'project/edit-note': serialized(editNote),
   'project/remove-note': serialized(removeNote),
   'project/write-doc': serialized(writeDoc),
   'project/remove-file': serialized(removeFile),
