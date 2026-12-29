@@ -1302,7 +1302,7 @@ function renderLibrary() {
     at.textContent = note.at;
     const acts = document.createElement('span');
     acts.className = 'acts';
-    acts.append(todoButton(S.remove, () => askConfirm(S.noteRemoveAsk, mdBody({ content: note.text }), () => removeNote(note))));
+    acts.append(todoButton(S.edit, () => editNote(note), 'ghost note-edit'), todoButton(S.remove, () => askConfirm(S.noteRemoveAsk, mdBody({ content: note.text }), () => removeNote(note))));
     head.append(at, acts);
     const text = document.createElement('div');
     text.className = 'md';
@@ -1443,6 +1443,37 @@ function askConfirm(title, body, onOk) {
   dialog.returnValue = '';
   dialog.addEventListener('close', () => { if (dialog.returnValue === 'ok') onOk(); }, { once: true });
   dialog.showModal();
+}
+
+function editNote(note) {
+  const dir = current.id;
+  let expected = note.text; // 打开编辑时的原文；被别处改过时换成最新内容，再点保存就是有意覆盖
+  const area = h('textarea', 'doc-edit');
+  area.value = note.text;
+  area.maxLength = Math.max(10000, note.text.length);
+  const save = todoButton(S.save, async () => {
+    const text = area.value.trim();
+    if (text === expected) return $('viewer').close();
+    save.disabled = true;
+    try {
+      const res = await call('editNote', { dir, id: note.id, text, expected });
+      if (res.ok) {
+        $('viewer').close();
+        toast(fmt(S.docSaved, { f: `${snap.paths.knowledge}/notes.md` }));
+      } else {
+        expected = res.text ?? expected;
+        toast(res.text === null ? S.noteChanged : S.docChanged);
+      }
+      await load();
+    } catch (err) {
+      toast(fmt(S.failed, { m: err.message }));
+    } finally {
+      save.disabled = !area.value.trim();
+    }
+  }, 'primary');
+  area.addEventListener('input', () => { save.disabled = !area.value.trim(); });
+  showViewer(`${S.edit} · ${note.at}`, area, [todoButton(S.cancel, () => $('viewer').close()), save]);
+  area.focus();
 }
 
 async function removeNote(note) {

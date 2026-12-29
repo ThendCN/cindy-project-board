@@ -339,6 +339,44 @@ test('删除不存在的资料返回 CHANGED，不改文件', async () => {
   assert.deepEqual(await call('project/remove-note', { dir: await project(), id: 'x' }), { ok: false, code: 'CHANGED' });
 });
 
+test('修改资料：只换这一条的正文，标题、别的条目和换行符不变', async () => {
+  const head = '# 资料\r\n\r\n';
+  const ids = ['2026-01-01 08:00 #aaaaaa', '2026-01-02 08:00 #bbbbbb', '2026-01-03 08:00 #cccccc'];
+  const dir = await project({ [NOTES]: `${head}## ${ids[0]}\r\n\r\n甲\r\n\r\n## ${ids[1]}\r\n\r\n乙一\r\n乙二\r\n\r\n## ${ids[2]}\r\n\r\n丙` });
+  assert.deepEqual(await call('project/edit-note', { dir, id: ids[1], text: '  改后一\n\n改后三 \n', expected: '乙一\n乙二' }), { ok: true });
+  assert.equal(await read(dir, NOTES), `${head}## ${ids[0]}\r\n\r\n甲\r\n\r\n## ${ids[1]}\r\n\r\n改后一\r\n\r\n改后三\r\n\r\n## ${ids[2]}\r\n\r\n丙`);
+  await call('project/edit-note', { dir, id: ids[2], text: '丙改', expected: '丙' });
+  assert.deepEqual((await call('project/snapshot', { dir })).notes.map((n) => [n.id, n.text]), [[ids[2], '丙改'], [ids[1], '改后一\n\n改后三'], [ids[0], '甲']]);
+});
+
+test('修改资料：正文是空的也能补上', async () => {
+  const id = '2026-01-01 08:00 #aaaaaa';
+  const dir = await project({ [NOTES]: `## ${id}` });
+  await call('project/edit-note', { dir, id, text: '补上', expected: '' });
+  assert.equal(await read(dir, NOTES), `## ${id}\n\n补上\n`);
+});
+
+test('修改资料：原文被别处改过、条目不在了都不写，并带回最新内容', async () => {
+  const dir = await project();
+  const { id } = await call('project/add-note', { dir, text: '现在的内容' });
+  const before = await read(dir, NOTES);
+  assert.deepEqual(await call('project/edit-note', { dir, id, text: '我的', expected: '打开时的内容' }), { ok: false, code: 'CHANGED', text: '现在的内容' });
+  assert.deepEqual(await call('project/edit-note', { dir, id: '2000-01-01 00:00 #000000', text: '我的', expected: 'x' }), { ok: false, code: 'CHANGED', text: null });
+  assert.equal(await read(dir, NOTES), before);
+  const empty = await project();
+  assert.equal((await call('project/edit-note', { dir: empty, id, text: '我的', expected: 'x' })).ok, false);
+  await assert.rejects(read(empty, NOTES), /ENOENT/);
+});
+
+test('修改资料：不能改成空的或超过一万字；原本就更长的可以改到不超过原长', async () => {
+  const id = '2026-01-01 08:00 #aaaaaa';
+  const long = '长'.repeat(12000);
+  const dir = await project({ [NOTES]: `## ${id}\n\n${long}\n` });
+  assert.match((await rpc('project/edit-note', { dir, id, text: ' \n', expected: long })).error.message, /note text/);
+  assert.match((await rpc('project/edit-note', { dir, id, text: `${long}长`, expected: long })).error.message, /note text/);
+  assert.deepEqual(await call('project/edit-note', { dir, id, text: long.slice(1), expected: long }), { ok: true });
+});
+
 test('snapshot 带上收集的资料：条目按最新在前拆开，多行与 CRLF 都能解析', async () => {
   const dir = await project({ [NOTES]: '# 资料\r\n' });
   const a = await call('project/add-note', { dir, text: '灵感' });
@@ -739,6 +777,7 @@ test('.cindy 目录是指向项目外的软链接：看板读不到外面的内�
     ['project/add-todo', { text: '新待办' }],
     ['project/update-todo', { line: 0, text: '外面的待办', change: { done: true } }],
     ['project/add-note', { text: '新资料' }],
+    ['project/edit-note', { id: '2026-01-01 00:00 #abcdef', text: '改', expected: '外面' }],
     ['project/remove-note', { id: '2026-01-01 00:00 #abcdef' }],
     ['project/write-doc', { id: 'intro', content: '改', expected: '外面的介绍' }],
     ['project/propose-knowledge', { kind: 'term', file: 'a.md', text: 'x', evidence: 'y' }],
