@@ -2518,18 +2518,61 @@ async function readNote({ dir, id }) {
   return { id: note.id, at: note.at, text: buf.toString('utf8', 0, cutUtf8(buf, max)), truncated: true };
 }
 
-/** 手机端轻看板单项目快照：裁剪体量，确保 JSON 远低于 40 KiB。 */
-async function mobileSnapshot({ dir, offset = 0, limit = 60 }) {
+/** 对上查找词的待办，连同它们的各级父项和子待办（只是带出来的标 ctx）。规则和桌面的筛选一致：每个词都要对上，分组名也算。 */
+function findTodos(todos, terms) {
+  const byLine = new Map(todos.map((t) => [t.line, t]));
+  const hits = new Set(todos.filter((t) => snippetOf(`${t.text}\n${t.group || ''}`, terms) !== null).map((t) => t.line));
+  const shown = new Set(hits);
+  for (const t of todos) {
+    for (let p = byLine.get(t.parent); p; p = byLine.get(p.parent)) {
+      if (hits.has(t.line)) shown.add(p.line);
+      else if (hits.has(p.line)) shown.add(t.line);
+    }
+  }
+  const list = todos.filter((t) => shown.has(t.line)).map((t) => {
+    if (!hits.has(t.line)) return { ...t, ctx: true };
+    // 命中的字被短标题折叠掉时，带上命中处的一段。
+    const snippet = t.short && snippetOf(`${t.short}\n${t.group || ''}`, terms) === null ? snippetOf(t.text, terms) : null;
+    return snippet ? { ...t, snippet } : t;
+  });
+  return { list, count: hits.size };
+}
+
+/** 知识库文件：文件名、标题或 Markdown 正文对上查找词的，正文对上时带一段原文。 */
+async function findKnowledge(dir, files, terms) {
+  const out = [];
+  for (const file of files) {
+    const doc = file.kind === 'md' ? await readWhole(dir, `${KNOWLEDGE_DIR}/${file.name}`) : null;
+    const snippet = doc && snippetOf(doc.content, terms);
+    if (snippet) out.push({ ...file, snippet });
+    else if (snippetOf(`${file.name}\n${file.title || ''}`, terms) !== null) out.push(file);
+  }
+  return out;
+}
+
+/** 手机端轻看板单项目快照：裁剪体量，确保 JSON 远低于 40 KiB。find 有内容时只交回对上的待办、资料和文档。 */
+async function mobileSnapshot({ dir, offset = 0, limit = 60, find = '' }) {
   const start = Number.isInteger(offset) && offset >= 0 ? offset : 0;
   const max = Number.isInteger(limit) ? Math.max(1, Math.min(80, limit)) : 60; // main.js 再按大小分页
-  const [todosDoc, notesDoc, knowledge, candidates] = await Promise.all([
+  const terms = String(find ?? '').slice(0, 200).toLowerCase().split(/\s+/).filter(Boolean);
+  const [todosDoc, notesDoc, files, candidates] = await Promise.all([
     readWhole(dir, DOCS.todos), readWhole(dir, DOCS.notes), listKnowledge(dir), readCandidates(dir),
   ]);
   const allTodos = todosDoc ? parseTodos(todosDoc.content) : [];
   const openTodos = allTodos.filter((t) => !t.done);
   const doneTodos = allTodos.filter((t) => t.done);
-  const ordered = [...openTodos.filter((t) => !t.waiting), ...openTodos.filter((t) => t.waiting), ...doneTodos];
-  const notes = notesDoc ? parseNotes(notesDoc.content) : [];
+  let ordered = [...openTodos.filter((t) => !t.waiting), ...openTodos.filter((t) => t.waiting), ...doneTodos];
+  let notes = notesDoc ? parseNotes(notesDoc.content) : [];
+  let knowledge = files;
+  let found = null;
+  if (terms.length) {
+    const todos = findTodos(ordered, terms);
+    ordered = todos.list;
+    notes = notes.filter((n) => snippetOf(`${n.at}\n${n.text}`, terms) !== null);
+    knowledge = await findKnowledge(dir, files, terms);
+    found = { todos: todos.count, docs: notes.length + knowledge.length };
+  }
+  const preview = (text) => (terms.length && snippetOf(text, terms)) || text.slice(0, 180);
   let repo = null;
   if ((await git(dir, ['rev-parse', '--is-inside-work-tree'])) === 'true') {
     const [branchName, porcelain] = await Promise.all([
@@ -2543,10 +2586,11 @@ async function mobileSnapshot({ dir, offset = 0, limit = 60 }) {
     totalTodos: ordered.length,
     openCount: openTodos.length,
     doneCount: doneTodos.length,
-    notes: notes.slice(0, 20).map(({ id, at, text }) => ({ id, at, preview: text.slice(0, 180), more: text.length > 180 })),
+    notes: notes.slice(0, 20).map(({ id, at, text }) => ({ id, at, preview: preview(text), more: !terms.length && text.length > 180 })),
     totalNotes: notes.length,
-    knowledge: knowledge.slice(0, 60).map(({ name, kind, title, size }) => ({ name, kind, title, size })),
+    knowledge: knowledge.slice(0, 60).map(({ name, kind, title, size, snippet }) => ({ name, kind, title, size, ...(snippet ? { snippet } : {}) })),
     totalKnowledge: knowledge.length,
+    ...(found ? { found } : {}),
     candidates: candidates.length,
     git: repo,
   };
