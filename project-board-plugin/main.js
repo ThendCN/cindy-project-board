@@ -2518,11 +2518,11 @@ async function mobileProjects() {
   return { groups: layout.groups, items };
 }
 
-async function mobileProject({ dir, offset = 0 }) {
+async function mobileProject({ dir, offset = 0, find = '' }) {
   await requireProject(dir);
   const [all, snap, list, linksMap] = await Promise.all([
     listProjects(),
-    node('project/mobile-snapshot', { dir, offset, limit: 60 }),
+    node('project/mobile-snapshot', { dir, offset, limit: 60, find }),
     taskList(dir),
     readTodoLinks().catch(() => ({})),
   ]);

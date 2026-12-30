@@ -159,6 +159,11 @@ button { background: transparent; border: 0; padding: 0; cursor: pointer; touch-
 .quick-add button { min-height: 44px; padding: 0 16px; border-radius: 12px; background: var(--accent); color: var(--accent-fg); font-weight: 600; white-space: nowrap; }
 .quick-add button:disabled { opacity: .45; }
 
+.find-bar { max-width: 680px; margin: 0 auto; padding: 8px 14px 0; }
+.find-bar input { display: block; width: 100%; min-height: 44px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); }
+.row.ctx .title { color: var(--muted); }
+.snip { flex: 1 1 100%; overflow-wrap: anywhere; }
+
 .empty { text-align: center; color: var(--muted); padding: 28px 16px; font-size: 14px; }
 .err-box { padding: 14px; border-radius: 12px; background: color-mix(in srgb, var(--err) 10%, transparent); border: 1px solid color-mix(in srgb, var(--err) 35%, transparent); color: var(--err); margin: 10px 0; font-size: 13.5px; }
 .more-btn { width: 100%; min-height: 44px; text-align: center; color: var(--run); font-size: 14px; font-weight: 500; }
@@ -256,6 +261,7 @@ details.arch > summary { list-style: none; padding: 10px 4px; font-size: 13px; c
   <button id="ptab-docs" type="button"></button>
   <button id="ptab-tasks" type="button"></button>
 </nav>
+<div id="find-bar" class="find-bar" hidden><input id="find" type="search" maxlength="200" autocomplete="off" enterkeyhint="search"></div>
 <main id="content" class="main"></main>
 <button id="fab" class="fab" type="button" hidden></button>
 <div id="batch-bar" class="batch-bar" hidden></div>
@@ -282,6 +288,7 @@ const STRINGS = {
     tickable: '任务完成可勾', tickOk: '✓ 勾上', dismiss: '这次不勾',
     attention: '等你处理', running: '运行中', done: '刚完成', other: '其他',
     todosTab: '待办', docsTab: '资料', tasksTab: '任务',
+    find: { ph: '查找待办和资料', todos: '没有符合「{q}」的待办。', docs: '没有符合「{q}」的资料。', clear: '清除筛选' },
     ungrouped: '未分组', archived: '已归档（{n}）', openTodosN: '{n} 条待办', dueN: '{n} 到期',
     notesHead: '收集的资料', knowledgeHead: '知识库文档', desktopOnly: '此文件类型请在电脑端看板打开',
     loadMore: '加载更多', truncated: '已显示前段内容，点击加载更多',
@@ -311,6 +318,7 @@ const STRINGS = {
     tickable: '任務完成可勾', tickOk: '✓ 勾上', dismiss: '這次不勾',
     attention: '等你處理', running: '執行中', done: '剛完成', other: '其他',
     todosTab: '待辦', docsTab: '資料', tasksTab: '任務',
+    find: { ph: '尋找待辦和資料', todos: '沒有符合「{q}」的待辦。', docs: '沒有符合「{q}」的資料。', clear: '清除篩選' },
     ungrouped: '未分組', archived: '已封存（{n}）', openTodosN: '{n} 條待辦', dueN: '{n} 到期',
     notesHead: '收集的資料', knowledgeHead: '知識庫文件', desktopOnly: '此檔案類型請在電腦端看板開啟',
     loadMore: '載入更多', truncated: '已顯示前段內容，點擊載入更多',
@@ -340,6 +348,7 @@ const STRINGS = {
     tickable: 'Ready to tick', tickOk: '✓ Tick', dismiss: 'Not now',
     attention: 'Needs you', running: 'Running', done: 'Just finished', other: 'Other',
     todosTab: 'To-dos', docsTab: 'Docs', tasksTab: 'Tasks',
+    find: { ph: 'Find to-dos and docs', todos: 'No to-dos match "{q}".', docs: 'No notes match "{q}".', clear: 'Clear filter' },
     ungrouped: 'Ungrouped', archived: 'Archived ({n})', openTodosN: '{n} to-dos', dueN: '{n} due',
     notesHead: 'Collected notes', knowledgeHead: 'Knowledge docs', desktopOnly: 'Open this file type on desktop Project Board',
     loadMore: 'Load more', truncated: 'Showing first chunk, tap to load more',
@@ -369,6 +378,7 @@ const STRINGS = {
     tickable: '完了にできる ToDo', tickOk: '✓ 完了', dismiss: '今回は見送る',
     attention: '要対応', running: '実行中', done: '完了したばかり', other: 'その他',
     todosTab: 'ToDo', docsTab: '資料', tasksTab: 'タスク',
+    find: { ph: 'ToDo と資料を検索', todos: '「{q}」に一致する ToDo はありません。', docs: '「{q}」に一致するメモはありません。', clear: '絞り込みを解除' },
     ungrouped: '未分類', archived: 'アーカイブ済み（{n}）', openTodosN: 'ToDo {n} 件', dueN: '期限 {n}',
     notesHead: '集めたメモ', knowledgeHead: 'ナレッジ文書', desktopOnly: 'このファイルはデスクトップ版で開いてください',
     loadMore: 'さらに読み込む', truncated: '先頭部分を表示中。タップで続きを読み込む',
@@ -398,6 +408,7 @@ const STRINGS = {
     tickable: '체크할 수 있음', tickOk: '✓ 완료', dismiss: '나중에',
     attention: '확인 필요', running: '실행 중', done: '방금 완료', other: '기타',
     todosTab: '할 일', docsTab: '자료', tasksTab: '작업',
+    find: { ph: '할 일과 자료 찾기', todos: '"{q}"에 맞는 할 일이 없습니다.', docs: '"{q}"에 맞는 메모가 없습니다.', clear: '필터 지우기' },
     ungrouped: '그룹 없음', archived: '보관됨({n})', openTodosN: '할 일 {n}개', dueN: '마감 {n}',
     notesHead: '모은 자료', knowledgeHead: '지식 문서', desktopOnly: '이 파일 형식은 PC 보드에서 열어 주세요',
     loadMore: '더 불러오기', truncated: '앞부분을 표시 중입니다. 탭하여 더 보기',
@@ -427,6 +438,7 @@ const STRINGS = {
     tickable: 'Listos para marcar', tickOk: '✓ Marcar', dismiss: 'Ahora no',
     attention: 'Te necesita', running: 'En curso', done: 'Recién terminadas', other: 'Otras',
     todosTab: 'Pendientes', docsTab: 'Docs', tasksTab: 'Tareas',
+    find: { ph: 'Buscar pendientes y documentos', todos: 'Ningún pendiente coincide con «{q}».', docs: 'Ninguna nota coincide con «{q}».', clear: 'Quitar filtro' },
     ungrouped: 'Sin grupo', archived: 'Archivados ({n})', openTodosN: '{n} pendientes', dueN: '{n} vencen',
     notesHead: 'Notas recopiladas', knowledgeHead: 'Documentos', desktopOnly: 'Abre este archivo en el escritorio',
     loadMore: 'Cargar más', truncated: 'Mostrando parte inicial, pulsa para ver más',
@@ -456,6 +468,7 @@ const STRINGS = {
     tickable: 'Prêts à cocher', tickOk: '✓ Cocher', dismiss: 'Pas maintenant',
     attention: 'Action requise', running: 'En cours', done: 'Tout juste terminées', other: 'Autres',
     todosTab: 'À faire', docsTab: 'Docs', tasksTab: 'Sessions',
+    find: { ph: 'Chercher des tâches et des documents', todos: 'Aucune tâche ne correspond à « {q} ».', docs: 'Aucune note ne correspond à « {q} ».', clear: 'Effacer le filtre' },
     ungrouped: 'Sans groupe', archived: 'Archivés ({n})', openTodosN: '{n} à faire', dueN: '{n} échéances',
     notesHead: 'Notes recueillies', knowledgeHead: 'Documents', desktopOnly: 'Ouvrez ce fichier sur ordinateur',
     loadMore: 'Charger plus', truncated: 'Début affiché, touchez pour la suite',
@@ -485,6 +498,7 @@ const STRINGS = {
     tickable: 'Abhakbar', tickOk: '✓ Haken', dismiss: 'Später',
     attention: 'Handlung nötig', running: 'Läuft', done: 'Gerade fertig', other: 'Andere',
     todosTab: 'To-dos', docsTab: 'Doku', tasksTab: 'Aufgaben',
+    find: { ph: 'To-dos und Dokumente suchen', todos: 'Keine To-dos passen zu „{q}“.', docs: 'Keine Notizen passen zu „{q}“.', clear: 'Filter löschen' },
     ungrouped: 'Ohne Gruppe', archived: 'Archiviert ({n})', openTodosN: '{n} To-dos', dueN: '{n} fällig',
     notesHead: 'Gesammelte Notizen', knowledgeHead: 'Wissensdokumente', desktopOnly: 'Diesen Dateityp am Desktop öffnen',
     loadMore: 'Mehr laden', truncated: 'Anfang angezeigt, tippen für mehr',
@@ -514,6 +528,7 @@ const STRINGS = {
     tickable: 'Prontos para marcar', tickOk: '✓ Marcar', dismiss: 'Agora não',
     attention: 'Precisa de você', running: 'Em execução', done: 'Recém-concluídas', other: 'Outras',
     todosTab: 'Pendências', docsTab: 'Docs', tasksTab: 'Tarefas',
+    find: { ph: 'Buscar pendências e documentos', todos: 'Nenhuma pendência corresponde a “{q}”.', docs: 'Nenhuma nota corresponde a “{q}”.', clear: 'Limpar filtro' },
     ungrouped: 'Sem grupo', archived: 'Arquivados ({n})', openTodosN: '{n} pendências', dueN: '{n} vencem',
     notesHead: 'Notas coletadas', knowledgeHead: 'Documentos', desktopOnly: 'Abra este arquivo no computador',
     loadMore: 'Carregar mais', truncated: 'Mostrando trecho inicial, toque para mais',
@@ -543,6 +558,7 @@ const STRINGS = {
     tickable: 'Prontas a marcar', tickOk: '✓ Marcar', dismiss: 'Agora não',
     attention: 'Requer atenção', running: 'Em execução', done: 'Acabadas de concluir', other: 'Outras',
     todosTab: 'Tarefas', docsTab: 'Docs', tasksTab: 'Sessões',
+    find: { ph: 'Procurar tarefas e documentos', todos: 'Nenhuma tarefa corresponde a «{q}».', docs: 'Nenhuma nota corresponde a «{q}».', clear: 'Limpar filtro' },
     ungrouped: 'Sem grupo', archived: 'Arquivados ({n})', openTodosN: '{n} tarefas', dueN: '{n} a vencer',
     notesHead: 'Notas recolhidas', knowledgeHead: 'Documentos', desktopOnly: 'Abra este ficheiro no computador',
     loadMore: 'Carregar mais', truncated: 'A mostrar início, toque para ver mais',
@@ -636,6 +652,7 @@ const state = {
   todayData: null,
   projectsData: null,
   projectData: null,
+  find: '', // 在项目里查找的词；换项目时清空
   loading: false,
   error: null,
 };
@@ -649,6 +666,29 @@ function openMobileTask(taskId) {
   const a = document.createElement('a');
   a.href = `cindy://sessions/${encodeURIComponent(taskId)}`;
   a.click();
+}
+
+const FIND_FROM = 10; // 待办或资料多于这个数才显示查找框，和桌面的筛选框一致
+let findTimer = null;
+/** 换查找词；wait 时等停下来再查，免得每打一个字都读一遍文件。 */
+function setFind(value, wait = 0) {
+  clearTimeout(findTimer);
+  const next = value.trim();
+  if ($('find').value.trim() !== next) $('find').value = next;
+  if (next === state.find) return;
+  findTimer = setTimeout(() => { state.find = next; loadCurrent(true); }, wait);
+}
+
+function clearFind() {
+  clearTimeout(findTimer);
+  state.find = '';
+  $('find').value = '';
+}
+
+function noMatch(text) {
+  const p = h('p', 'empty', `${fmt(text, { q: state.find })} `);
+  p.append(linkButton(S.find.clear, () => setFind('')));
+  return p;
 }
 
 function syncNav() {
@@ -670,6 +710,11 @@ function syncNav() {
   $('ptab-todos').classList.toggle('on', state.ptab === 'todos');
   $('ptab-docs').classList.toggle('on', state.ptab === 'docs');
   $('ptab-tasks').classList.toggle('on', state.ptab === 'tasks');
+  const d = state.projectData;
+  $('ptab-todos').textContent = d?.found ? `${S.todosTab} ${d.found.todos}` : S.todosTab;
+  $('ptab-docs').textContent = d?.found ? `${S.docsTab} ${d.found.docs}` : S.docsTab;
+  $('find-bar').hidden = !state.projectDir || Boolean(state.reader || state.sel) || state.ptab === 'tasks'
+    || !(state.find || (d && Math.max(d.totalTodos, d.totalNotes + d.totalKnowledge) > FIND_FROM));
   window.cindyMobile?.setNavigation?.(canBack, title);
 }
 
@@ -677,7 +722,7 @@ function goBack() {
   if (state.sheetOpen) { closeSheet(); return; }
   if (state.sel) { stopSelecting(); return; }
   if (state.reader) { state.reader = null; render(); return; }
-  if (state.projectDir) { state.projectDir = null; state.projectData = null; loadCurrent(); return; }
+  if (state.projectDir) { state.projectDir = null; state.projectData = null; clearFind(); loadCurrent(); return; }
   if (state.stale) { state.stale = null; loadCurrent(); return; }
   if (state.trash) { state.trash = null; loadCurrent(); }
 }
@@ -1445,6 +1490,7 @@ function projectItemRow(p) {
     state.projectLabel = p.label;
     state.ptab = 'todos';
     state.projectData = null;
+    clearFind();
     loadCurrent();
   });
   return btn;
@@ -1506,6 +1552,7 @@ function renderProjectDetail(root) {
       try {
         await call('mAddTodo', { dir: state.projectDir, text });
         input.value = '';
+        clearFind(); // 新记的不一定对得上，清掉才看得到
         toast(S.savedTodo);
         await loadCurrent(true);
       } catch (err) {
@@ -1515,7 +1562,7 @@ function renderProjectDetail(root) {
     });
     if (!state.sel) root.append(form);
 
-    if (!d.todos?.length) { root.append(h('p', 'empty', S.emptyTodos)); return; }
+    if (!d.todos?.length) { root.append(d.found ? noMatch(S.find.todos) : h('p', 'empty', S.emptyTodos)); return; }
     if (state.sel || d.openCount) root.append(selectButton());
     let card = h('div', 'card');
     const today = localDay();
@@ -1532,9 +1579,9 @@ function renderProjectDetail(root) {
         if (now) root.append(h('div', 'sec-head', `⏸ ${S.wait.title}`));
         waiting = now;
       }
-      const row = h('div', `row${t.done ? ' done' : ''}${t.parent !== null && t.parent !== undefined ? ' sub' : ''}`);
+      const row = h('div', `row${t.done ? ' done' : ''}${t.ctx ? ' ctx' : ''}${t.parent !== null && t.parent !== undefined ? ' sub' : ''}`);
       const chk = state.sel ? selectBox(state.projectDir, t, subCount(t)) : makeCheckbox(t.done, () => doToggleTodo(state.projectDir, t, !t.done));
-      if (t.tooLong) chk.disabled = true;
+      if (t.tooLong || (state.sel && t.ctx)) chk.disabled = true; // 只是带出来的没列全子待办，不让一起处理
       const body = h('div', 'body');
       const fold = putTitle(body, state.projectDir, t);
       const meta = h('span', 'meta');
@@ -1550,6 +1597,7 @@ function renderProjectDetail(root) {
       if (t.linkedTask && !t.canTick) meta.append(h('span', '', `${S.status[t.linkedTask.status] || t.linkedTask.status}`));
       meta.append(fold);
       if (!t.done && !state.sel) meta.append(waitLink(state.projectDir, t));
+      if (t.snippet) meta.append(h('span', 'snip', t.snippet));
       if (meta.textContent) body.append(meta);
       row.append(chk, body);
       const acts = h('div', 'acts-col');
@@ -1569,7 +1617,7 @@ function renderProjectDetail(root) {
       more.addEventListener('click', async () => {
         more.disabled = true;
         try {
-          const next = await call('mProject', { dir: state.projectDir, offset: d.nextTodos });
+          const next = await call('mProject', { dir: state.projectDir, offset: d.nextTodos, find: state.find });
           d.todos = [...d.todos, ...next.todos];
           d.nextTodos = next.nextTodos;
           d.hasMoreTodos = next.hasMoreTodos;
@@ -1617,6 +1665,7 @@ function renderProjectDetail(root) {
         btn.type = 'button';
         const body = h('span', 'body');
         body.append(h('span', 'title', k.title || k.name), h('span', 'meta', k.name));
+        if (k.snippet) body.append(h('span', 'meta', k.snippet));
         btn.append(body, h('span', 'chev', k.kind === 'md' ? '›' : 'PC'));
         btn.addEventListener('click', async () => {
           if (k.kind !== 'md') { toast(S.desktopOnly); return; }
@@ -1630,7 +1679,7 @@ function renderProjectDetail(root) {
       }
       root.append(card, moreNote(d.totalKnowledge - d.knowledge.length));
     }
-    if (!any) root.append(h('p', 'empty', S.emptyDocs));
+    if (!any) root.append(d.found ? noMatch(S.find.docs) : h('p', 'empty', S.emptyDocs));
     return;
   }
 
@@ -1703,7 +1752,9 @@ async function loadCurrent(silent = false) {
   if (!silent) { state.loading = true; render(); }
   try {
     if (state.projectDir) {
-      state.projectData = await call('mProject', { dir: state.projectDir, offset: 0 });
+      const { projectDir: dir, find } = state;
+      const data = await call('mProject', { dir, offset: 0, ...(find ? { find } : {}) });
+      if (state.projectDir === dir && state.find === find) state.projectData = data; // 等的时候换了项目或查找词，旧结果不要
     } else if (state.tab === 'today') {
       state.todayData = await call('mToday');
     } else {
@@ -1885,6 +1936,10 @@ async function init() {
   $('ptab-docs').addEventListener('click', () => { state.ptab = 'docs'; state.sel = null; render(); });
   $('ptab-tasks').addEventListener('click', () => { state.ptab = 'tasks'; state.sel = null; render(); });
   $('fab').addEventListener('click', openSheet);
+  $('find').placeholder = S.find.ph;
+  $('find').setAttribute('aria-label', S.find.ph);
+  $('find').addEventListener('input', (e) => { if (!e.isComposing) setFind($('find').value, 300); }); // 拼音没选定时先不找
+  $('find').addEventListener('compositionend', () => setFind($('find').value, 300));
 
   window.cindyMobile?.onBack?.(goBack);
   window.cindyMobile?.onLifecycle?.((active) => { if (active) loadCurrent(true); });

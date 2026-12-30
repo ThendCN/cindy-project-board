@@ -5,8 +5,8 @@
   "name": "Project Board",
   "description": "Per-project tasks, to-dos, docs and Git, plus an overview. Sidebar shows tasks, teammates and chats by status (titles and status only). Once you confirm, it can share a local port via Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to it.",
   "whenToUse": "When the user wants an overview of projects, today's due items and active tasks, to search or list to-dos and notes, to save, edit, postpone or tick off a to-do (including via WeChat), to propose lasting knowledge, or to reserve a local port.",
-  "version": "0.23.0",
-  "releaseNotes": "On the desktop board, collected notes can now be edited in place: hover a note and choose Edit to fix or extend it, and it keeps its original date and position. If the note was changed elsewhere in the meantime, your text stays in the editor and nothing is overwritten until you save again. No new permissions.",
+  "version": "0.24.0",
+  "releaseNotes": "On your phone, a project with more than 10 to-dos or more than 10 notes and docs now has a search box: type a few words to search all of its to-dos, collected notes and documents, including older notes the phone did not list before. The To-dos and Docs tabs show how many matched. No new permissions.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "recommendations": [
