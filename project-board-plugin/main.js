@@ -2548,6 +2548,14 @@ async function mobileProject({ dir, offset = 0, find = '' }) {
   return { ...first, todos: page.items, nextTodos, hasMoreTodos: nextTodos !== null };
 }
 
+/** 资料列表往下翻一页；一条消息装不下的留到下一页。 */
+async function mobileMoreNotes({ dir, from = 0, after = '', find = '' }) {
+  await requireProject(dir);
+  const { notes, more } = await node('project/mobile-notes', { dir, from, after, limit: 60, find });
+  const page = mobileFit(notes, MOBILE_MAX_BYTES - 1024);
+  return { notes: page.items, more: more + page.more };
+}
+
 async function mobileReadDoc({ dir, name, offset = 0 }) {
   await requireProject(dir);
   const doc = await node('project/read-knowledge', { dir, name });
@@ -2594,6 +2602,7 @@ const MOBILE_OPS = {
   mToday: mobileToday,
   mProjects: mobileProjects,
   mProject: mobileProject,
+  mMoreNotes: mobileMoreNotes,
   mReadDoc: mobileReadDoc,
   mReadNote: mobileReadNote,
   mToggleTodo: async ({ dir, line, text, done }) => {

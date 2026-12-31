@@ -718,10 +718,19 @@ function syncNav() {
   window.cindyMobile?.setNavigation?.(canBack, title);
 }
 
+let listTop = 0;
+/** 打开一条资料或文档，从头看起；记下列表看到哪，返回时回到原处。 */
+function openReader(reader) {
+  listTop = document.documentElement.scrollTop;
+  state.reader = reader;
+  render();
+  document.documentElement.scrollTop = 0;
+}
+
 function goBack() {
   if (state.sheetOpen) { closeSheet(); return; }
   if (state.sel) { stopSelecting(); return; }
-  if (state.reader) { state.reader = null; render(); return; }
+  if (state.reader) { state.reader = null; render(); document.documentElement.scrollTop = listTop; return; }
   if (state.projectDir) { state.projectDir = null; state.projectData = null; clearFind(); loadCurrent(); return; }
   if (state.stale) { state.stale = null; loadCurrent(); return; }
   if (state.trash) { state.trash = null; loadCurrent(); }
@@ -1648,13 +1657,13 @@ function renderProjectDetail(root) {
         btn.addEventListener('click', async () => {
           try {
             const full = await call('mReadNote', { dir: state.projectDir, id: n.id });
-            state.reader = { kind: 'note', title: full.at, content: full.text, nextOffset: null, dir: state.projectDir };
-            render();
+            openReader({ kind: 'note', title: full.at, content: full.text, nextOffset: null, dir: state.projectDir });
           } catch (err) { toast(fmt(S.failed, { m: err.message })); }
         });
         card.append(btn);
       }
-      root.append(card, moreNote(d.totalNotes - d.notes.length));
+      if (d.totalNotes > d.notes.length) card.append(moreNotesButton(d));
+      root.append(card);
     }
     if (d.knowledge?.length) {
       any = true;
@@ -1671,8 +1680,7 @@ function renderProjectDetail(root) {
           if (k.kind !== 'md') { toast(S.desktopOnly); return; }
           try {
             const doc = await call('mReadDoc', { dir: state.projectDir, name: k.name, offset: 0 });
-            state.reader = { kind: 'doc', title: k.title || k.name, name: k.name, dir: state.projectDir, content: doc.content, nextOffset: doc.nextOffset, cut: doc.fileTruncated };
-            render();
+            openReader({ kind: 'doc', title: k.title || k.name, name: k.name, dir: state.projectDir, content: doc.content, nextOffset: doc.nextOffset, cut: doc.fileTruncated });
           } catch (err) { toast(fmt(S.failed, { m: err.message })); }
         });
         card.append(btn);
@@ -1744,6 +1752,33 @@ function scheduleRefresh() {
   refreshTimer = setTimeout(() => { if (!state.sheetOpen && !state.reader && !state.stale && !state.trash && !state.sel) loadCurrent(true); }, 450);
 }
 
+/** 资料列表底部的「加载更多」，写明还有几条。 */
+function moreNotesButton(d) {
+  const btn = h('button', 'more-btn', `${S.loadMore} (${d.totalNotes - d.notes.length})`);
+  btn.type = 'button';
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      const next = await call('mMoreNotes', { dir: state.projectDir, from: d.notes.length, after: d.notes.at(-1).id, find: d.find });
+      if (state.projectData !== d) return; // 等的时候列表刷新过或换了项目，这一页不要
+      d.notes = [...d.notes, ...next.notes];
+      d.totalNotes = d.notes.length + next.more;
+      render();
+    } catch (err) {
+      toast(fmt(S.failed, { m: err.message }));
+      btn.disabled = false;
+    }
+  });
+  return btn;
+}
+
+/** 刷新只带回最前面一页资料。下面已经翻出来的如果没变，接着留在列表里；对不上（下面有删改）就从头列。 */
+function keepMoreNotes(old, next) {
+  const moved = next.totalNotes - old.totalNotes; // 上面新记的（负数是删掉的）条数
+  const rest = next.notes.length - moved;
+  if (rest > 0 && old.notes.length > rest && old.notes[rest - 1].id === next.notes.at(-1)?.id) next.notes = [...next.notes, ...old.notes.slice(rest)];
+}
+
 async function loadCurrent(silent = false) {
   if (state.stale) { if (!silent) await openStale(); return; } // 清理页不跟着定时刷新重查
   if (state.trash) { if (!silent) await openTrash(); return; }
@@ -1754,7 +1789,11 @@ async function loadCurrent(silent = false) {
     if (state.projectDir) {
       const { projectDir: dir, find } = state;
       const data = await call('mProject', { dir, offset: 0, ...(find ? { find } : {}) });
-      if (state.projectDir === dir && state.find === find) state.projectData = data; // 等的时候换了项目或查找词，旧结果不要
+      if (state.projectDir === dir && state.find === find) { // 等的时候换了项目或查找词，旧结果不要
+        const old = state.projectData;
+        if (old?.project.id === dir && (old.find || '') === find) keepMoreNotes(old, data);
+        state.projectData = { ...data, find };
+      }
     } else if (state.tab === 'today') {
       state.todayData = await call('mToday');
     } else {
