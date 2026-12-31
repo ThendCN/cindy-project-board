@@ -2550,11 +2550,28 @@ async function findKnowledge(dir, files, terms) {
   return out;
 }
 
+const findTerms = (find) => String(find ?? '').slice(0, 200).toLowerCase().split(/\s+/).filter(Boolean);
+const matchNotes = (notes, terms) => (terms.length ? notes.filter((n) => snippetOf(`${n.at}\n${n.text}`, terms) !== null) : notes);
+/** 手机资料列表里的一条：开头一段；在查找时露出对上的那一段。 */
+const noteRow = ({ id, at, text }, terms) => ({ id, at, preview: (terms.length && snippetOf(text, terms)) || text.slice(0, 180), more: !terms.length && text.length > 180 });
+
+/** 手机端资料列表往下翻：接着 after 那一条往下；它刚被删掉时按已经列出的条数 from 接着。more 是这一页之后还有几条。 */
+async function mobileNotes({ dir, from = 0, after = '', limit = 60, find = '' }) {
+  const max = Number.isInteger(limit) ? Math.max(1, Math.min(80, limit)) : 60; // main.js 再按大小分页
+  const terms = findTerms(find);
+  const doc = await readWhole(dir, DOCS.notes);
+  const notes = matchNotes(doc ? parseNotes(doc.content) : [], terms);
+  const count = Number.isInteger(from) && from > 0 ? from : 0;
+  const start = notes[count - 1]?.id === after ? count : notes.findLastIndex((n) => n.id === after) + 1 || count;
+  const page = notes.slice(start, start + max).map((n) => noteRow(n, terms));
+  return { notes: page, more: Math.max(0, notes.length - start - page.length) };
+}
+
 /** 手机端轻看板单项目快照：裁剪体量，确保 JSON 远低于 40 KiB。find 有内容时只交回对上的待办、资料和文档。 */
 async function mobileSnapshot({ dir, offset = 0, limit = 60, find = '' }) {
   const start = Number.isInteger(offset) && offset >= 0 ? offset : 0;
   const max = Number.isInteger(limit) ? Math.max(1, Math.min(80, limit)) : 60; // main.js 再按大小分页
-  const terms = String(find ?? '').slice(0, 200).toLowerCase().split(/\s+/).filter(Boolean);
+  const terms = findTerms(find);
   const [todosDoc, notesDoc, files, candidates] = await Promise.all([
     readWhole(dir, DOCS.todos), readWhole(dir, DOCS.notes), listKnowledge(dir), readCandidates(dir),
   ]);
@@ -2568,11 +2585,10 @@ async function mobileSnapshot({ dir, offset = 0, limit = 60, find = '' }) {
   if (terms.length) {
     const todos = findTodos(ordered, terms);
     ordered = todos.list;
-    notes = notes.filter((n) => snippetOf(`${n.at}\n${n.text}`, terms) !== null);
+    notes = matchNotes(notes, terms);
     knowledge = await findKnowledge(dir, files, terms);
     found = { todos: todos.count, docs: notes.length + knowledge.length };
   }
-  const preview = (text) => (terms.length && snippetOf(text, terms)) || text.slice(0, 180);
   let repo = null;
   if ((await git(dir, ['rev-parse', '--is-inside-work-tree'])) === 'true') {
     const [branchName, porcelain] = await Promise.all([
@@ -2586,7 +2602,7 @@ async function mobileSnapshot({ dir, offset = 0, limit = 60, find = '' }) {
     totalTodos: ordered.length,
     openCount: openTodos.length,
     doneCount: doneTodos.length,
-    notes: notes.slice(0, 20).map(({ id, at, text }) => ({ id, at, preview: preview(text), more: !terms.length && text.length > 180 })),
+    notes: notes.slice(0, 20).map((n) => noteRow(n, terms)),
     totalNotes: notes.length,
     knowledge: knowledge.slice(0, 60).map(({ name, kind, title, size, snippet }) => ({ name, kind, title, size, ...(snippet ? { snippet } : {}) })),
     totalKnowledge: knowledge.length,
@@ -2666,6 +2682,7 @@ const METHODS = {
   'project/pickable': pickable,
   'project/read-note': readNote,
   'project/mobile-snapshot': mobileSnapshot,
+  'project/mobile-notes': mobileNotes,
   'project/panel': panel,
   'project/branch': branch,
   'project/snapshot': snapshot,
