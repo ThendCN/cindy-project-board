@@ -2590,7 +2590,7 @@ async function mobileSnapshot({ dir, offset = 0, limit = 60, find = '' }) {
     found = { todos: todos.count, docs: notes.length + knowledge.length };
   }
   let repo = null;
-  if ((await git(dir, ['rev-parse', '--is-inside-work-tree'])) === 'true') {
+  if (!start && (await git(dir, ['rev-parse', '--is-inside-work-tree'])) === 'true') { // 往后翻只要待办，不再查 Git
     const [branchName, porcelain] = await Promise.all([
       git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']),
       git(dir, ['status', '--porcelain=v1']),
@@ -2600,6 +2600,7 @@ async function mobileSnapshot({ dir, offset = 0, limit = 60, find = '' }) {
   return {
     todos: ordered.slice(start, start + max),
     totalTodos: ordered.length,
+    todosRev: createHash('sha256').update(todosDoc?.content ?? '').digest('hex').slice(0, 16), // 手机靠它认出几页是不是同一份清单
     openCount: openTodos.length,
     doneCount: doneTodos.length,
     notes: notes.slice(0, 20).map((n) => noteRow(n, terms)),

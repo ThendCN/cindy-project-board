@@ -1621,15 +1621,16 @@ function renderProjectDetail(root) {
       card.append(row);
     }
     if (d.hasMoreTodos) {
-      const more = h('button', 'more-btn', S.loadMore);
+      const more = h('button', 'more-btn', `${S.loadMore} (${d.totalTodos - d.todos.length})`);
       more.type = 'button';
       more.addEventListener('click', async () => {
         more.disabled = true;
         try {
-          const next = await call('mProject', { dir: state.projectDir, offset: d.nextTodos, find: state.find });
-          d.todos = [...d.todos, ...next.todos];
-          d.nextTodos = next.nextTodos;
-          d.hasMoreTodos = next.hasMoreTodos;
+          const next = await call('mProject', { dir: state.projectDir, offset: d.nextTodos, find: d.find });
+          if (state.projectData !== d) return; // 等的时候列表刷新过或换了项目，这一页不要
+          // 清单在电脑上改过，接着排会重复或漏掉：从头取到这一页为止。多选时不重画，照旧接上，改不了的由电脑端列出来。
+          if (next.todosRev !== d.todosRev && !state.sel) { await loadCurrent(true, next.todos.length); return; }
+          addTodoPage(d, next);
           render();
         } catch (err) {
           toast(fmt(S.failed, { m: err.message }));
@@ -1779,7 +1780,31 @@ function keepMoreNotes(old, next) {
   if (rest > 0 && old.notes.length > rest && old.notes[rest - 1].id === next.notes.at(-1)?.id) next.notes = [...next.notes, ...old.notes.slice(rest)];
 }
 
-async function loadCurrent(silent = false) {
+function addTodoPage(d, next) {
+  d.todos = [...d.todos, ...next.todos];
+  d.nextTodos = next.nextTodos;
+  d.hasMoreTodos = next.hasMoreTodos;
+}
+
+/** 取项目内容。待办已经翻开了几页的，照原来的条数补齐，不缩回第一页；补的时候清单变了就重新取一遍。 */
+async function loadProject(dir, find, extra) {
+  const here = () => state.projectDir === dir && state.find === find;
+  const shown = () => (state.projectData?.project.id === dir && (state.projectData.find || '') === find ? state.projectData.todos.length : 0);
+  for (let again = true; ; again = false) {
+    const data = await call('mProject', { dir, offset: 0, ...(find ? { find } : {}) });
+    let same = true;
+    while (here() && data.hasMoreTodos && data.todos.length < shown() + extra) {
+      const next = await call('mProject', { dir, offset: data.nextTodos, ...(find ? { find } : {}) });
+      same = next.todosRev === data.todosRev;
+      if (!same || !next.todos.length) break;
+      addTodoPage(data, next);
+    }
+    if (same || !again) return data;
+  }
+}
+
+/** extra：待办比现在多取几条。 */
+async function loadCurrent(silent = false, extra = 0) {
   if (state.stale) { if (!silent) await openStale(); return; } // 清理页不跟着定时刷新重查
   if (state.trash) { if (!silent) await openTrash(); return; }
   if (state.sel) { if (silent) return; state.sel = null; } // 多选时不重画，免得列表变了选错
@@ -1788,7 +1813,7 @@ async function loadCurrent(silent = false) {
   try {
     if (state.projectDir) {
       const { projectDir: dir, find } = state;
-      const data = await call('mProject', { dir, offset: 0, ...(find ? { find } : {}) });
+      const data = await loadProject(dir, find, extra);
       if (state.projectDir === dir && state.find === find) { // 等的时候换了项目或查找词，旧结果不要
         const old = state.projectData;
         if (old?.project.id === dir && (old.find || '') === find) keepMoreNotes(old, data);
