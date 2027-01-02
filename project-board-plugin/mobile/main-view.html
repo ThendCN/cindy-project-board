@@ -213,6 +213,7 @@ button { background: transparent; border: 0; padding: 0; cursor: pointer; touch-
 .reader h1, .reader h2, .reader h3 { margin: 14px 0 6px; line-height: 1.3; }
 .reader h1 { font-size: 19px; } .reader h2 { font-size: 16.5px; } .reader h3 { font-size: 15px; }
 .reader p { margin: 6px 0; }
+.reader a { color: inherit; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .reader ul { margin: 6px 0; padding-left: 20px; }
 .reader pre { background: var(--chip); padding: 10px; border-radius: 10px; overflow-x: auto; font: 13px/1.45 ui-monospace, monospace; }
 .reader code { background: var(--chip); padding: 1px 4px; border-radius: 4px; font: 13px ui-monospace, monospace; }
@@ -740,15 +741,36 @@ const REP_MAP = { 'every day': 'repDay', 'every weekday': 'repWeekday', 'every w
 const repText = (r) => (r ? `🔁 ${S[REP_MAP[String(r).toLowerCase()]] || r}` : '');
 const prioText = (p) => (p === 'high' ? `⏫ ${S.high}` : p === 'medium' ? `🔼 ${S.medium}` : p === 'low' ? `🔽 ${S.low}` : '');
 
+// ---------- 网址 ----------
+// 只认 https：插件页里点 https 链接时，手机上的 Cindy 会先显示完整网址请用户确认，再用浏览器打开；别的地址宿主不放行。
+// 网址只取到 ASCII 为止：中文里网址后面常常直接跟着正文或全角标点。
+const LINK = /\[([^\]]+)\]\((https:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|https:\/\/[a-z0-9[][!#-;=?-_a-~]*/gi;
+/** 去掉网址末尾属于句子的标点和多出来的右括号。 */
+function trimUrl(url) {
+  const cut = url.replace(/[.,;:!?'*]+$/, '');
+  const open = { ')': '(', ']': '[' }[cut.at(-1)];
+  return open && cut.split(cut.at(-1)).length > cut.split(open).length ? trimUrl(cut.slice(0, -1)) : cut;
+}
+function inline(s) {
+  const held = []; // 先把代码和链接标签换成占位，免得后面的加粗把网址拆开
+  const hold = (html) => `\0${held.push(html) - 1}\0`;
+  const anchor = (url) => hold(`<a href="${esc(url)}" title="${esc(url)}">`);
+  const text = s.replace(/\0/g, '').replace(/`([^`]+)`/g, (_, code) => hold(`<code>${esc(code)}</code>`));
+  return esc(text.replace(LINK, (all, label, url) => {
+    if (label) return `${anchor(url)}${label}${hold('</a>')}`;
+    const bare = trimUrl(all);
+    return `${anchor(bare)}${hold(esc(bare))}${hold('</a>')}${all.slice(bare.length)}`;
+  }))
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\0(\d+)\0/g, (_, i) => held[i]);
+}
+
 function renderMarkdown(md) {
   const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
   const out = [];
   let inCode = false;
   let inList = false;
   const closeList = () => { if (inList) { out.push('</ul>'); inList = false; } };
-  const inline = (s) => esc(s)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   for (const line of lines) {
     if (/^\s*```/.test(line)) {
       closeList();

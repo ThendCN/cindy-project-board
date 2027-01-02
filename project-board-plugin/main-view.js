@@ -90,11 +90,28 @@ async function call(op, args) {
 }
 
 // ---------- 极简 Markdown 渲染（先转义，再加有限的格式） ----------
-function inline(s) {
-  return esc(s)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
+// 只认 https：插件页里点 https 链接时，Cindy 会先显示完整网址请用户确认，再用浏览器打开；别的地址宿主不放行。
+// 网址只取到 ASCII 为止：中文里网址后面常常直接跟着正文或全角标点。
+const LINK = /\[([^\]]+)\]\((https:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|https:\/\/[a-z0-9[][!#-;=?-_a-~]*/gi;
+/** 去掉网址末尾属于句子的标点和多出来的右括号。 */
+function trimUrl(url) {
+  const cut = url.replace(/[.,;:!?'*]+$/, '');
+  const open = { ')': '(', ']': '[' }[cut.at(-1)];
+  return open && cut.split(cut.at(-1)).length > cut.split(open).length ? trimUrl(cut.slice(0, -1)) : cut;
+}
+function inline(s, links = true) {
+  const held = []; // 先把代码和链接标签换成占位，免得后面的加粗把网址拆开
+  const hold = (html) => `\0${held.push(html) - 1}\0`;
+  const anchor = (url) => hold(`<a href="${esc(url)}" title="${esc(url)}">`);
+  const text = s.replace(/\0/g, '').replace(/`([^`]+)`/g, (_, code) => hold(`<code>${esc(code)}</code>`));
+  return esc(links ? text.replace(LINK, (all, label, url) => {
+    if (label) return `${anchor(url)}${label}${hold('</a>')}`;
+    const bare = trimUrl(all);
+    return `${anchor(bare)}${hold(esc(bare))}${hold('</a>')}${all.slice(bare.length)}`;
+  }) : text)
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\0(\d+)\0/g, (_, i) => held[i]);
 }
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
 const TABLE_SEP = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
@@ -318,7 +335,7 @@ const opened = new Set(); // 点开过「全文」的待办（按原文记）
 /** 短标题 + 「全文」：点开后在下面显示这条待办的全部文字。本来就短的只有标题。 */
 function foldedTitle(t) {
   const title = h('span', 'short');
-  title.innerHTML = inline(shortTitle(t));
+  title.innerHTML = inline(shortTitle(t), !t.short); // 短标题可能把网址截断，截断的不能点，看全文再点
   if (!t.short) return [title, null];
   const full = h('div', 'full-text');
   full.innerHTML = inline(todoTitle(t));
