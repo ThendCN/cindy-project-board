@@ -5,8 +5,8 @@
   "name": "Project Board",
   "description": "Per-project tasks, to-dos, docs and Git, plus an overview. Sidebar shows tasks, teammates and chats by status (titles and status only). Once you confirm, it can share a local port via Cloudflare quick tunnel or Tailscale Funnel: anyone with the address and access code can send requests to it.",
   "whenToUse": "When the user wants an overview of projects, today's due items and active tasks, to search or list to-dos and notes, to save, edit, postpone or tick off a to-do (including via WeChat), to propose lasting knowledge, or to reserve a local port.",
-  "version": "0.25.1",
-  "releaseNotes": "On your phone, a long to-do list keeps the items you opened with Load more when you tick one off or the list refreshes, instead of folding back to the first page. If the list changed on your computer in the meantime, nothing is repeated or skipped. No new permissions.",
+  "version": "0.26.0",
+  "releaseNotes": "Web addresses (https) in notes, docs and to-dos can now be clicked, on the computer and in the phone reader. Cindy shows the full address and asks before opening it in your browser. Long addresses wrap instead of pushing the list sideways. No new permissions.",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "recommendations": [

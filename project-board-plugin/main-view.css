@@ -60,12 +60,14 @@ select { font: inherit; color: inherit; background: var(--card); border: 1px sol
 .intro.collapsed .md { flex: none; max-height: 180px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
 button.more { flex: none; align-self: flex-start; border: 0; background: none; padding: 4px 0 0; color: var(--muted); font-size: 12px; }
 button.more:hover { color: var(--fg); background: none; }
+.md { overflow-wrap: anywhere; } /* 很长的网址也换行，不把列表撑出横向滚动条 */
+.md a, .todo .text a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .md h1 { font-size: 17px; margin: 4px 0 8px; } .md h2 { font-size: 15px; margin: 12px 0 6px; } .md h3, .md h4 { font-size: 13px; margin: 10px 0 4px; }
 .md p { margin: 6px 0; } .md ul, .md ol { margin: 6px 0; padding-left: 20px; }
 .md code { background: var(--hover); border-radius: 4px; padding: 0 4px; font-family: ui-monospace, monospace; font-size: 12px; }
 .md pre { background: var(--hover); border-radius: 8px; padding: 8px 10px; overflow: auto; } .md pre code { background: none; padding: 0; }
 .md .table-wrap { overflow-x: auto; margin: 6px 0; }
-.md table { border-collapse: collapse; font-size: 12px; }
+.md table { border-collapse: collapse; font-size: 12px; overflow-wrap: normal; }
 .md th, .md td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
 .md th { background: var(--hover); font-weight: 600; }
 .md blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
